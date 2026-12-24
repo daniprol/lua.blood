@@ -1,0 +1,98 @@
+/// The calls of the operating system behind `io`. A `luna.Stream` has the buffers; here they are filled
+/// from the file and emptied into it.
+///
+/// Blood treats an open file, an `Fd`, as something that must be closed exactly once, and checks that
+/// when it compiles. That can't work here, since the script decides when a file is closed. So a `Stream`
+/// only keeps the number of the file, and each function makes an `Fd` of it for as long as it needs one:
+///
+///     let file = std.os.from_raw(stream.handle)
+///     ..
+///     let _ = std.os.into_raw(move file)        // give it up without closing it
+///
+/// A file that a script never closes stays open until the program ends. What was written to it is saved at
+/// the end of each run.
+namespace luna_os
+
+/// How much is read at once, and how much is kept before it's written.
+const CHUNK: u64 = 65_536
+
+/// Opens a file as `io.open(path, mode)` does.
+fn open_stream(path: str, mode: str) -> luna.Stream needs { std.sys.Fs } fails { std.sys.IoError } {
+    // "b" is for Windows, where text files are changed as they are read.
+    let how: std.sys.OpenHow = match mode.replace("b", "") {
+        "r" => .Read
+        "w" => .Truncate
+        "a" => .Append
+        "r+" => .ReadWrite
+        "w+" => .ReadWriteCreateTrunc
+        "a+" => .ReadWriteCreate
+        _ => fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+    }
+    let file = std.sys.Fs.open(path, how)?
+    let status = try std.sys.Fs.stat_fd(file)
+    let access: luna.Access = if mode.contains("+") { .Both } else if mode.starts_with("r") { .Read } else { .Write }
+    let stream = luna.Stream.new(std.os.into_raw(move file), access)
+    stream.appends = mode.starts_with("a")
+    if status is .Ok(s) { stream.is_regular = s.kind == .File }
+    stream
+}
+
+/// Reads more of the file. It reads at least as much as is waiting already: a line of 100 MB would
+/// otherwise be searched from the start again for every 64 KB.
+fn fill(mut stream: luna.Stream) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    stream.drop_used_input()
+    let size = std.num.max(CHUNK, stream.input.len())
+    let before = stream.input.len()
+    if stream.handle == 0 {
+        if std.sys.Stdio.read_in(mut stream.input)? == 0 { stream.is_at_end = true }
+        return
+    }
+    let file = std.os.from_raw(stream.handle)
+    let done = if stream.is_regular { try std.sys.Fs.read_at(file, stream.position, size, mut stream.input) } else {
+        // A pipe has no positions. It gives what is there, and waits if that is nothing.
+        try std.sys.Fs.read_some(file, mut stream.input)
+    }
+    let _ = std.os.into_raw(move file)
+    let count = done?
+    stream.position += count
+    // Files such as those in /proc say that they are empty. So only an empty answer is the end.
+    if stream.input.len() == before { stream.is_at_end = true }
+}
+
+/// Writes what is waiting to the file.
+fn empty(mut stream: luna.Stream) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    if stream.output.len() == 0 { return }
+    // If this fails, trying the same bytes again later wouldn't help.
+    let bytes = std.mem.replace(mut stream.output, std.bytes.Bytes.new())
+    if stream.handle == 2 { std.sys.Stdio.write_err_bytes(bytes)?; return }
+    let file = std.os.from_raw(stream.handle)
+    let done = try write_bytes(mut stream, file, bytes)
+    let _ = std.os.into_raw(move file)
+    done?
+}
+
+fn write_bytes(mut stream: luna.Stream, file: std.os.Fd, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // With "a" the system finds the end itself, also if other programs write to the same file.
+    if !stream.is_regular || (stream.appends && !stream.can_read) { std.sys.Fs.write_all(file, bytes)?; return }
+    if stream.appends { stream.position = std.sys.Fs.size(file)? }
+    let _ = std.sys.Fs.write_at(file, stream.position, bytes)?
+    stream.position += bytes.len()
+}
+
+/// How long the file is, for `file:seek("end")`.
+fn size_of(stream: luna.Stream) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.os.from_raw(stream.handle)
+    let size = try std.sys.Fs.size(file)
+    let _ = std.os.into_raw(move file)
+    size?
+}
+
+/// Writes what is waiting and closes the file. It's closed also if writing fails.
+fn close_stream(mut stream: luna.Stream) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let written = try empty(mut stream)
+    stream.is_open = false
+    stream.input = std.bytes.Bytes.new()
+    stream.next = 0
+    std.sys.Fs.close(std.os.from_raw(stream.handle))?
+    written?
+}

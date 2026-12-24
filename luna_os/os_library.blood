@@ -1,0 +1,150 @@
+/// `os`: time, the environment, and changing files by name.
+///
+/// `os.execute` isn't here: this package doesn't ask for the right to start other programs.
+namespace luna_os
+
+fn install_os<World>(mut vm: luna.Vm<World>) {
+    for name in ["clock", "date", "getenv", "remove", "rename", "time", "tmpname"] { vm.allow("os.$name") }
+    vm.register("os.difftime") { mut vm => try {
+        let (later, earlier): (f64, Option<f64>) = (vm.arg(1)?, vm.arg(2)?)
+        vm.give(later - (earlier ?? 0.0))?
+    } }
+    vm.register("os.exit") { mut vm => .Err(exit(mut vm)) }
+    vm.register("os.execute") { mut vm => try {
+        // Without an argument, Lua asks whether there is a shell. 0 says no.
+        if vm.arg_count() == 0 { vm.give(0u8)? } else { vm.give((-1i8, "this program can't run commands"))? }
+    } }
+    vm.register("os.setlocale") { mut vm => try {
+        let locale: Option<str> = vm.arg(1)?
+        let name = locale ?? "C"
+        // Only the plain one that every system has.
+        let answer: Option<str> = if name == "" || name == "C" || name == "POSIX" { .Some("C") } else { .None }
+        vm.give(answer)?
+    } }
+}
+
+/// `os.exit(code)` is an error that no `pcall` can catch. So everything ends as it should, and it's up to the
+/// program whether it really exits; see `exit_code`.
+fn exit<World>(mut vm: luna.Vm<World>) -> luna.Error {
+    let code: f64 = match vm.state.argument(1) {
+        .Number(n) => n
+        .Bool(false) => 1.0
+        _ => 0.0
+    }
+    // Like the system, keep the last 8 bits.
+    let last_bits = (code.to_i64() & 255).to_f64()
+    vm.state.heap.set_field(vm.state.registry, "luna_os.exit_code", .Number(last_bits))
+    luna.Error { value: vm.state.heap.text_value("the script called os.exit"), is_limit: true }
+}
+
+/// If the last error came from `os.exit`, this is the code that the script passed. Asking takes it away.
+///
+///     try { vm.run_with(..)? } catch { e => match luna_os.exit_code(mut vm) { .Some(code) => .., .None => .. } }
+pub fn exit_code<World>(mut vm: luna.Vm<World>) -> Option<u8> {
+    let code: Option<u8> = luna.read_field(luna.Value.Table(vm.state.registry), vm.state.heap, "luna_os.exit_code") catch { luna.Wrong { .. } => .None }
+    vm.state.heap.set_field(vm.state.registry, "luna_os.exit_code", .Nil)
+    code
+}
+
+// ---- Files by name ----
+
+/// `os.remove(path)`
+fn remove<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs } fails { luna.Error } {
+    let path: str = vm.arg(1)?
+    match (try std.sys.Fs.remove(path)) { .Ok(_) => vm.give(true)?, .Err(error) => give_failure(mut vm, path, error)? }
+}
+
+/// `os.rename(from, to)`
+fn rename<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs } fails { luna.Error } {
+    let (from, to): (str, str) = (vm.arg(1)?, vm.arg(2)?)
+    match (try std.sys.Fs.rename(from, to)) { .Ok(_) => vm.give(true)?, .Err(error) => give_failure(mut vm, from, error)? }
+}
+
+/// `os.tmpname()`: the name of a new, empty file.
+fn temporary_name<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+    let folder = std.sys.Env.var("TMPDIR") ?? "/tmp"
+    for attempt in 0..100 {
+        // The time makes a good guess. `.CreateNew` refuses if some other program was faster.
+        let path = "$folder/lua_${std.sys.Clock.wall().ns}_$attempt"
+        if (try std.sys.Fs.open(path, .CreateNew)) is .Ok(file) {
+            std.sys.Fs.close_quiet(move file)
+            vm.give(path)?
+            return
+        }
+    }
+    fail vm.fault("unable to generate a unique filename")
+}
+
+// ---- Time ----
+
+/// How far from 1970 a time may be, in seconds: about 280 years, as far as the clock of Blood goes.
+const FARTHEST: f64 = 9e9
+
+/// `os.time()` is now, in seconds since 1970. `os.time(table)` is the time that the table describes.
+fn time<World>(mut vm: luna.Vm<World>) needs { std.sys.Clock } fails { luna.Error } {
+    if vm.state.argument(1).is_nil() {
+        vm.give(std.i64.div_floor(std.sys.Clock.wall().ns, NANOSECONDS))?
+        return
+    }
+    let table = vm.state.table(1)?
+    let (year, month, day) = (date_field(mut vm, table, "year", .None)?, date_field(mut vm, table, "month", .None)?, date_field(mut vm, table, "day", .None)?)
+    let (hour, minute, second) = (date_field(mut vm, table, "hour", .Some(12))?, date_field(mut vm, table, "min", .Some(0))?, date_field(mut vm, table, "sec", .Some(0))?)
+    let seconds = seconds_of(year, month, day) + hour * 3600 + minute * 60 + second
+    if std.num.max(seconds, -seconds) > FARTHEST.to_i64() { vm.give(luna.Value.Nil)?; return }
+    // The table has local time. What to subtract depends on the time that we're looking for, so guess once.
+    let answer = seconds - offset_at(seconds - offset_at(seconds))
+    // When summer time ends, an hour comes twice. With `isdst = false` the table means the second one.
+    let winter = winter_offset(seconds)
+    let summer_time: Option<bool> = luna.read_field(luna.Value.Table(table), vm.state.heap, "isdst") catch { luna.Wrong { .. } => .None }
+    if summer_time is .Some(false) && offset_at(seconds - winter) == winter { answer = seconds - winter }
+    vm.give(answer)?
+}
+
+/// A field of the table for `os.time`. The limits are far beyond any date, and keep the sums from overflowing.
+fn date_field<World>(mut vm: luna.Vm<World>, table: luna.TableId, name: str, fallback: Option<i64>) -> i64 fails { luna.Error } {
+    let key = vm.state.heap.text_value(name)
+    if vm.state.heap.to_number(vm.state.heap.get(table, key)) is .Some(n) { return std.num.clamp(n.to_i64(), -100_000_000_000, 100_000_000_000) }
+    if fallback is .Some(n) { n } else { fail vm.fault("field '$name' missing in date table") }
+}
+
+/// `os.date(format, time)`. A `!` in front asks for UTC. The format `*t` gives a table.
+fn date<World>(mut vm: luna.Vm<World>) needs { std.sys.Clock } fails { luna.Error } {
+    let given: Option<std.bytes.Bytes> = vm.arg(1)?
+    let format: Vec<u8> = if given is .Some(bytes) { bytes.view_of().to_vec() } else { b"%c".to_vec() }
+    let at: Option<f64> = vm.arg(2)?
+    let seconds = if at is .Some(n) { std.f64.floor(n) } else { std.i64.div_floor(std.sys.Clock.wall().ns, NANOSECONDS).to_f64() }
+    // The odd way to write this also catches NaN.
+    if !(std.f64.abs(seconds) <= FARTHEST) { vm.give(luna.Value.Nil)?; return }
+    let is_utc = format.len() > 0 && format[0] == '!'
+    let moment = if is_utc { Moment.at(seconds.to_i64(), .Utc) } else {
+        let offset = offset_at(seconds.to_i64())
+        Moment.at(seconds.to_i64(), .Local { offset, is_summer_time: offset > winter_offset(seconds.to_i64()) })
+    }
+    let pattern = if is_utc { format[1..] } else { format[..] }
+    if pattern.starts_with("*t") { give_moment(mut vm, moment)? } else { vm.give(format_moment(pattern, moment))? }
+}
+
+fn give_moment<World>(mut vm: luna.Vm<World>, moment: Moment) fails { luna.Error } {
+    let fields: Map<str, i64> = Map.new()
+    for (name, value) in [
+        ("year", moment.year), ("month", moment.month), ("day", moment.day), ("hour", moment.hour), ("min", moment.minute)
+        ("sec", moment.second), ("wday", moment.weekday + 1), ("yday", moment.day_of_year + 1)
+    ] { fields.insert(name.clone(), value) }
+    vm.give(fields)?
+    if vm.state.result(0) is .Table(table) { vm.state.heap.set_field(table, "isdst", .Bool(moment.zone is .Local { is_summer_time: true, .. })) }
+}
+
+const NANOSECONDS: i64 = 1_000_000_000
+
+/// How many seconds local time is ahead of UTC. If the system doesn't know, local time is UTC.
+fn offset_at(seconds: i64) -> i64 needs { std.sys.Clock } {
+    let limit = FARTHEST.to_i64()
+    let moment = std.time.Timestamp { ns: std.num.clamp(seconds, -limit, limit) * NANOSECONDS }
+    std.sys.Clock.zone_offset(moment) catch { std.sys.IoError { .. } => 0 }
+}
+
+/// The offset without summer time: the smaller one of those in January and July.
+fn winter_offset(seconds: i64) -> i64 needs { std.sys.Clock } {
+    let year = Moment.at(seconds, .Utc).year
+    std.num.min(offset_at(seconds_of(year, 1, 1)), offset_at(seconds_of(year, 7, 1)))
+}

@@ -1,121 +1,202 @@
-/// What a Blood program uses: `Vm`, with the program's own state in `vm.world`.
+/// What a Blood program uses: `Vm`, an interpreter together with the program's own state.
+///
+///     struct World { score: f64 = 0.0 }
+///
+///     let vm = luna.Vm.new(World {})
+///     vm.register("add_score") { mut vm => try {
+///         vm.world.score += vm.arg(1)?
+///     } }
+///     vm.run("add_score(10)", "game.lua")?
+///
+/// The `Vm` owns the `World`. So a function that a script calls gets everything it may change from one
+/// parameter, and Blood's rule that each thing has one owner never stands in the way.
+///
+/// The files of this folder:
+///
+///     vm.blood              making a `Vm`, and giving scripts functions
+///     run.blood             running scripts, calling their functions, global variables
+///     host_function.blood   what a function of yours does: read arguments, give results, fail
+///     objects.blood         objects with methods, which stay in Blood
+///     convert.blood         Blood values to Lua values and back; also tuples.blood and derive.blood
+///     pin.blood             keeping a Lua value in Blood
+///     wait.blood            scripts that wait, and scripts that run in parts
+///     limits.blood          how much a script may do
+///     call_script.blood     how a call from Blood works inside
+///     stream.blood          what `io` knows about open files
 namespace luna
 
+/// `<World>` stands for a type of yours: whatever scripts may touch. A program that has nothing for them
+/// passes `()`, Blood's empty value: `luna.Vm.new(())`.
 pub struct Vm<World> {
     pub world: World
+    /// The interpreter itself, which doesn't know about `World`. Most programs never need to look inside.
     pub state: State
-    /// Functions of the host, in the order in which they were registered.
-    pub functions: Vec<fn(mut Vm<World>) -> Result<(), Error>> = []
+    /// Open files, for the package `luna_os`.
+    pub streams: Streams = Streams {}
+
+    /// Functions of the program, in the order in which they were registered. `fn(..) -> ..` is the type of
+    /// a function that can be stored. Such a type can't say `fails`, so they answer a `Result`.
+    priv functions: Vec<fn(mut Vm<World>) -> Result<(), Error>> = []
+    /// What happens when the running function of the program is done.
+    priv after: After = After.Return
+
+    priv limits: Limits
+    /// The part of `limits.steps` that the run loop hasn't got yet.
+    priv steps_left: u64 = 0
+    /// How many calls from Blood are going on inside each other.
+    priv nesting: u64 = 0
+    /// Whether the innermost of them has a block that can answer functions from `allow`.
+    priv has_host: bool = false
+
+    /// If there is one, the block also writes the output, whenever it's longer than this.
+    priv flush_at: Option<u64> = .None
+    /// While the block does that. `called` then answers `(flush)`.
+    priv is_flushing: bool = false
+
+    /// Whether a script from `start` isn't done yet.
+    priv is_paused: bool = false
+    /// The table behind `pin`, and the number for the next one.
+    priv pins: TableId
+    priv next_pin: u64 = 1
 }
 
-pub fn Vm.new<World>(move world: World) -> Vm<World> {
-    let vm = Vm { world, state: State.new(0, 200_000, 1 << 30) }
-    vm.state.steps = std.i64.MAX
+pub fn Vm.new<World>(move world: World) -> Vm<World> { Vm.with_options(move world, Options {}) }
+
+pub fn Vm.with_options<World>(move world: World, options: Options) -> Vm<World> {
+    let limits = options.limits
+    limits.nesting = std.num.min(limits.nesting, MAX_NESTING)
+    // No computer has this much. Sums with it can't overflow, unlike with the largest number that there is.
+    limits.memory = std.num.min(limits.memory, 1 << 50)
+    let state = State.new(options.seed, limits.depth, limits.memory)
+    state.heap.collect_at = std.num.min(state.heap.collect_at, limits.memory)
+    // What is in the registry is never garbage.
+    let pins = state.heap.new_table(0)
+    state.heap.set_field(state.registry, "luna.pins", .Table(pins))
+    let vm = Vm { world: move world, state: move state, limits, pins }
     vm.state.install_all()
     vm.install_callbacks()
     vm
 }
 
-pub fn Vm.run<World>(mut vm: Vm<World>, source: [u8], name: str) fails { Error } {
-    let main = vm.state.load(source, name)?
-    let from = vm.state.results_start
-    let _ = vm.call_values(main, [])?
-    vm.state.results.truncate(from)
+// ---- Giving scripts something to call ----
+
+/// Gives scripts a function. `name` may have libraries in it, as in `game.spawn`.
+///
+///     vm.register("add") { mut vm => try {
+///         let (a, b): (f64, f64) = (vm.arg(1)?, vm.arg(2)?)
+///         vm.give(a + b)?
+///     } }
+///
+/// `{ mut vm => .. }` is a function without a name. `try { .. }` turns a failure inside it into the
+/// `Result` that Blood wants here. Leave the `try` away if nothing in it can fail, and end with `.Ok(())`.
+///
+/// The function is stored, so it can't use variables from around it: what it needs goes in `vm.world`.
+/// It can't use services such as `std.sys.Fs` either. For those, see `allow`.
+pub fn Vm.register<World>(mut vm: Vm<World>, name: str, function: fn(mut Vm<World>) -> Result<(), Error>) {
+    let value = vm.new_function(name, function)
+    set_path(mut vm, name, value)
 }
 
-pub fn State.load(mut state: State, source: [u8], name: str) -> Value fails { Error } {
-    let chunk = chunk_label(name)
-    let id = try { compile(parse(source, chunk)?, chunk, mut state.heap, mut state.prototypes)? } catch {
-        SyntaxError { message } => fail Error { value: .Text(state.heap.text(message)) }
-    }
-    state.set_source(id, name)
-    .Function(state.heap.new_closure(id, [], state.globals))
+/// Makes a function without giving it to scripts yet. You can hand it over yourself, or `bind` it.
+pub fn Vm.new_function<World>(mut vm: Vm<World>, name: str, function: fn(mut Vm<World>) -> Result<(), Error>) -> Value {
+    new_member(mut vm, name, .Nil, function)
 }
 
-/// How deep calls from Blood into the script may be nested. Each takes a piece of Blood's own stack, and if that
-/// is used up the whole program ends. An example is a function for `table.sort` that calls `table.sort` itself.
-const MAX_NESTING: u64 = 200
-/// Notes the name of the script in its main function and in all functions inside.
-priv fn State.set_source(mut state: State, main: PrototypeId, name: str) {
-    let source = state.heap.text(name)
-    let waiting: Vec<PrototypeId> = [main]
-    while waiting.try_pop() is .Some(id) {
-        state.prototypes.items[id.index].source = source
-        for inner in state.prototypes.items[id.index].functions { waiting.push(inner) }
-    }
+/// Gives scripts a function that the block of `run_with` does; see there. The block can use files, the
+/// clock and everything else that a stored function can't.
+pub fn Vm.allow<World>(mut vm: Vm<World>, name: str) {
+    let value = new_native(mut vm, name, .Nil, .Allowed)
+    set_path(mut vm, name, value)
 }
 
-/// Calls a function of the script from Blood, and waits until it's done. The answer says where its results
-/// start in `state.results`; whoever calls this truncates them to there when it has read them.
-pub fn Vm.call_values<World>(mut vm: Vm<World>, function: Value, arguments: [Value]) -> u64 fails { Error } {
-    if vm.state.nesting >= MAX_NESTING { fail vm.state.error("C stack overflow") }
-    vm.state.nesting += 1
-    let call = vm.state.call
-    let start = vm.state.results_start
-    let free = vm.state.thread.free
-    vm.state.results_start = vm.state.results.len()
-    let done = try vm.call_nested(function, arguments)
-    let results = vm.state.results_start
-    vm.state.nesting -= 1
-    vm.state.results_start = start
-    vm.state.call = call
-    vm.state.thread.free = free
-    done?
-    results
+/// `kind` is an object of the kind that it's a method of, or nil.
+priv fn new_member<World>(mut vm: Vm<World>, name: str, kind: Value, function: fn(mut Vm<World>) -> Result<(), Error>) -> Value {
+    vm.functions.push(function.clone())
+    new_native(mut vm, name, kind, .Registered((vm.functions.len() - 1).to_u32()))
 }
 
-priv fn Vm.call_nested<World>(mut vm: Vm<World>, function: Value, arguments: [Value]) fails { Error } {
-    // There may be no frame: a coroutine can start with a function that is written in Blood.
-    let top = if vm.state.thread.frames.is_empty() { 0 } else { vm.state.thread.frame().top.to_u64() }
-    let at = std.num.max(vm.state.thread.free, top)
-    vm.state.thread.free = at
-    vm.state.thread.boundaries += 1
-    vm.state.thread.frames.push(Frame { kind: .Boundary, then: .Discard, start: at.to_u32(), base: at.to_u32(), top: at.to_u32() })
-    let step = match (try vm.state.call_with(function, arguments, .Pass)) {
-        .Ok(step) => step
-        .Err(e) => vm.state.unwind(e)?
-    }
-    loop {
-        match step {
-            .Continue => step = vm.state.run()?
-            .Finished => return
-            .OutOfSteps => { vm.state.steps = std.i64.MAX; step = .Continue }
-            .CallHost => step = vm.call_host()?
-        }
-    }
-}
+// What a function of the program keeps in `Native.kept`.
+/// Its whole name, such as `game.spawn`. Error messages only have the last part, as in real Lua.
+const KEPT_NAME: u64 = 0
+/// An object of the kind that it's a method of, or nil.
+const KEPT_KIND: u64 = 1
+/// Values from `bind`.
+const KEPT_VALUES: u64 = 2
 
-priv fn Vm.call_host<World>(mut vm: Vm<World>) -> Step fails { Error } {
-    let call = vm.state.call
-    let done: Result<(), Error> = .Ok(())
-    if vm.state.heap.natives.items[call.native.index].kind is .Registered(i) {
-        let f = vm.functions[i].clone()
-        done = f(mut vm)
-    }
-    match done {
-        .Ok(_) => vm.state.finish(call.then)?
-        .Err(e) => vm.state.unwind(e)?
-    }
-}
-
-pub fn Vm.explain<World>(mut vm: Vm<World>, e: Error) -> str {
-    let shown = vm.state.heap.show(e.value)
-    if shown is .Text(id) { std.text.from_utf8_lossy(vm.state.heap.text_bytes(id)) } else { "?" }
-}
-
-/// Gives scripts a function. `name` may have a library in it, as in `game.spawn`.
-pub fn Vm.register<World>(mut vm: Vm<World>, name: str, f: fn(mut Vm<World>) -> Result<(), Error>) {
-    vm.functions.push(f.clone())
-    let kind: NativeKind = .Registered((vm.functions.len() - 1).to_u32())
+priv fn new_native<World>(mut vm: Vm<World>, name: str, kind: Value, function: NativeKind) -> Value {
     let parts = name.split(".")
-    if parts.len() == 2 { vm.state.install(parts[0], [(parts[1].clone(), kind)]) }
-    else { vm.state.install("", [(name.clone(), kind)]) }
+    let whole = vm.state.heap.text_value(name)
+    vm.state.heap.new_native(parts[parts.len() - 1], function, [whole, kind])
 }
 
-/// Calls a function and answers its first result, or nil.
-pub fn Vm.call_for_one<World>(mut vm: Vm<World>, function: Value, arguments: [Value]) -> Value fails { Error } {
-    let from = vm.call_values(function, arguments)?
-    let first: Value = if from < vm.state.results.len() { vm.state.results[from] } else { .Nil }
-    vm.state.results.truncate(from)
-    first
+/// A new function that does the same as `function`, and remembers `values`, which it finds with `kept`.
+/// This is how a function can answer another function that knows something:
+///
+///     let next = vm.new_function("next_line") { mut vm => .. vm.kept(0) .. }
+///     let next_line_of_a = vm.bind(next, [file_a])
+pub fn Vm.bind<World>(mut vm: Vm<World>, function: Value, values: [Value]) -> Value {
+    let .Native(id) = function else { return function }
+    let native = vm.state.heap.natives.items[id.index].clone()
+    let kept: Vec<Value> = [native.kept[KEPT_NAME], native.kept[KEPT_KIND]]
+    for value in values { kept.push(value) }
+    let name = std.text.from_utf8_lossy(vm.state.heap.text_bytes(native.name))
+    vm.state.heap.new_native(name, native.kind, move kept)
+}
+
+/// `game.spawn = value`, and makes the table `game` if it isn't there yet.
+priv fn set_path<World>(mut vm: Vm<World>, name: str, value: Value) {
+    let table = vm.state.globals
+    let parts = name.split(".")
+    for i in 0..parts.len() - 1 {
+        let key = vm.state.heap.text_value(parts[i])
+        if vm.state.heap.get(table, key) is .Table(id) { table = id; continue }
+        let new = vm.state.heap.new_table(0)
+        vm.state.heap.set(table, key, .Table(new))
+        table = new
+    }
+    vm.state.heap.set_field(table, parts[parts.len() - 1], value)
+}
+
+// ---- Output ----
+
+/// What scripts printed since the last time. `print` only fills a buffer, so that it works everywhere and
+/// a program decides itself where the text goes.
+pub fn Vm.take_output<World>(mut vm: Vm<World>) -> str { std.text.from_utf8_lossy(vm.take_output_bytes()) }
+
+/// The same without a change: a script may print bytes that aren't valid text.
+pub fn Vm.take_output_bytes<World>(mut vm: Vm<World>) -> std.bytes.Bytes {
+    std.mem.replace(mut vm.state.output, std.bytes.Bytes.new())
+}
+
+/// Asks the block of `run_with` to write the output as the script runs: whenever more than `size` bytes are
+/// waiting, and at the end. Then the block is called with the name `(flush)`:
+///
+///     "(flush)" => std.sys.Stdio.write_out(vm.take_output_bytes())
+pub fn Vm.stream_output<World>(mut vm: Vm<World>, size: u64) { vm.flush_at = .Some(size) }
+
+// ---- Errors ----
+
+/// The message of an error. Any value can be an error in Lua. A table may have `__tostring`.
+pub fn Vm.explain<World>(mut vm: Vm<World>, error: Error) -> str {
+    let shown = match (try vm.to_text(error.value)) {
+        .Ok(text) => text
+        .Err(_) => vm.state.heap.show(error.value)
+    }
+    let out = std.bytes.Bytes.new()
+    vm.state.heap.push_shown(shown, mut out)
+    std.text.from_utf8_lossy(out)
+}
+
+/// The functions that the last error went through, innermost first:
+///
+///     stack traceback:
+///             game.lua:3: in function
+///             game.lua:9: in function
+pub fn Vm.traceback<World>(vm: Vm<World>) -> str { trace_text(vm.state) }
+
+/// `State.trace` as text.
+pub fn trace_text(state: State) -> str {
+    let out = std.bytes.Bytes.new()
+    state.push_traceback(state.trace, 0, mut out)
+    out.into_str_lossy()
 }

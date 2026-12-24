@@ -1,0 +1,158 @@
+/// Running scripts, calling their functions, and their global variables.
+///
+///     vm.run("function damage(base, weapon) return base * 2 end", "rules.lua")?
+///     let hit: f64 = vm.call("damage", (12.0f64, "sword"))?
+///     vm.set_global("difficulty", 3u32)?
+///
+/// The type of the result says what the script has to answer. If it answers something else, that's an
+/// error with a clear message, and not a surprise later. `f64` in `12.0f64` is needed because Blood can't
+/// guess here which kind of number is meant.
+///
+/// Every function that runs Lua has a form that ends in `_with`. It takes a block for functions that need
+/// files, the clock or the like:
+///
+///     vm.allow("save")
+///     vm.run_with(source, "game.lua") { mut vm => try {
+///         match vm.called() {
+///             "save" => {
+///                 try { std.sys.Fs.write_atomic(vm.arg(1)?, vm.arg(2)?)? } catch {
+///                     std.sys.IoError { kind, .. } => fail vm.fault(kind.message())
+///                     luna.Error { value, is_limit } => fail luna.Error { value, is_limit }
+///                 }
+///             }
+///             name => fail vm.fault("no function '$name'")
+///         }
+///     } }?
+///
+/// Two rules for such a block:
+///   - It may change a local variable only in the function that made the `Vm`. If the `Vm` is a parameter,
+///     Blood refuses with `view_escapes`: it fears that the `Vm` keeps the block. Use `vm.world` then.
+///     And the variable can only be read after the last use of the `Vm`.
+///   - It can't be reached while Lua runs inside a stored function, such as in a comparison function for
+///     `table.sort`. The script gets an error that says so. `print` works everywhere.
+namespace luna
+
+// ---- Running a script ----
+
+/// Runs a script. Its functions and globals stay, so running another one adds to them, and running a
+/// changed one again replaces its functions.
+///
+/// `name` is what error messages call it, usually the name of its file.
+pub fn Vm.run<World>(mut vm: Vm<World>, source: [u8], name: str) fails { Error } {
+    let main = vm.load(source, name)?
+    let from = vm.call_values(main, [])?
+    vm.state.results.truncate(from)
+}
+
+/// Runs a script, and does the calls of functions from `allow` in the block; see the top of this file.
+pub fn Vm.run_with<World>(mut vm: Vm<World>, source: [u8], name: str, host: (mut Vm<World>) -> Result<(), Error>) fails { Error } {
+    let main = vm.load(source, name)?
+    let from = vm.call_values_with(main, [], host)?
+    vm.state.results.truncate(from)
+}
+
+/// Compiles a script and gives its main function, without running it. For a file of settings that ends in
+/// `return { .. }`:
+///
+///     let main = vm.load(source, "settings.lua")?
+///     let settings: Settings = vm.call_value(main, ())?
+pub fn Vm.load<World>(mut vm: Vm<World>, source: [u8], name: str) -> Value fails { Error } {
+    // Lua marks names of files with an @, and shows other names as pieces of source text.
+    let chunk = if name.starts_with("@") || name.starts_with("=") { name.clone() } else { "@$name" }
+    vm.state.load(source, chunk)?
+}
+
+/// The same for the inside of the interpreter. `name` is as Lua wants it; see `chunk_label`.
+pub fn State.load(mut state: State, source: [u8], name: str) -> Value fails { Error } {
+    let chunk = chunk_label(name)
+    let id = try { compile(parse(source, chunk)?, chunk, mut state.heap, mut state.prototypes)? } catch {
+        SyntaxError { message } => fail Error { value: .Text(state.heap.text(message)) }
+    }
+    state.set_source(id, name)
+    .Function(state.heap.new_closure(id, [], state.globals))
+}
+
+/// Notes the name of the script in its main function and in all functions inside.
+priv fn State.set_source(mut state: State, main: PrototypeId, name: str) {
+    let source = state.heap.text(name)
+    let waiting: Vec<PrototypeId> = [main]
+    while waiting.try_pop() is .Some(id) {
+        state.prototypes.items[id.index].source = source
+        for inner in state.prototypes.items[id.index].functions { waiting.push(inner) }
+    }
+}
+
+// ---- Calling a function of a script ----
+
+/// Calls a global function of the scripts. Several arguments, and several results, are a tuple. None is `()`.
+///
+///     let hit: f64 = vm.call("damage", (12.0f64, "sword"))?
+///     let (x, y): (f64, f64) = vm.call("position", "orc")?
+///     let _: () = vm.call("update", ())?
+///
+/// A function of yours that a script called may use this too, and so may a function that it calls, and so
+/// on, up to `Limits.nesting`.
+pub fn Vm.call<T: FromLua, Args: ToLua, World>(mut vm: Vm<World>, name: str, args: Args) -> T from {} fails { Error } {
+    let function = function_named(mut vm, name)?
+    vm.call_value(function, args)?
+}
+
+/// `call`, with a block for the functions from `allow`.
+pub fn Vm.call_with<T: FromLua, Args: ToLua, World>(
+    mut vm: Vm<World>, name: str, args: Args, host: (mut Vm<World>) -> Result<(), Error>
+) -> T from {} fails { Error } {
+    let function = function_named(mut vm, name)?
+    let given = vm.values_of(args)?
+    let from = vm.call_values_with(function, given, host)?
+    vm.take_results(from)?
+}
+
+/// Like `call`, for a function that you have as a value: a script passed it, or it was in a table.
+pub fn Vm.call_value<T: FromLua, Args: ToLua, World>(mut vm: Vm<World>, function: Value, args: Args) -> T from {} fails { Error } {
+    let given = vm.values_of(args)?
+    let from = vm.call_values(function, given)?
+    vm.take_results(from)?
+}
+
+priv fn function_named<World>(mut vm: Vm<World>, name: str) -> Value fails { Error } {
+    let key = vm.state.heap.text_value(name)
+    let function = vm.state.heap.get(vm.state.globals, key)
+    if function.is_nil() { fail vm.fault("there is no function '$name'") }
+    function
+}
+
+/// The arguments of a call as Lua values.
+pub fn Vm.values_of<Args: ToLua, World>(mut vm: Vm<World>, args: Args) -> Vec<Value> fails { Error } {
+    let given: Vec<Value> = []
+    try { ToLua.to_values(args, mut vm.state.heap, mut given)? } catch { Wrong { text } => fail vm.fault(text) }
+    given
+}
+
+/// Reads the results that start at `from`, and removes them.
+priv fn Vm.take_results<T: FromLua, World>(mut vm: Vm<World>, from: u64) -> T from {} fails { Error } {
+    let converted: Result<T, Wrong> = try FromLua.from_values(vm.state.results.view_of()[from..], vm.state.heap)
+    vm.state.results.truncate(from)
+    match move converted {
+        .Ok(x) => x
+        .Err(wrong) => fail vm.fault("bad result (${wrong.text})")
+    }
+}
+
+// ---- Global variables ----
+
+/// A global variable of the scripts. A `T` of `luna.Value` takes anything, and an `Option` may be nil.
+pub fn Vm.global<T: FromLua, World>(mut vm: Vm<World>, name: str) -> T from {} fails { Error } {
+    let key = vm.state.heap.text_value(name)
+    let value = vm.state.heap.get(vm.state.globals, key)
+    let converted: Result<T, Wrong> = try FromLua.from_lua(value, vm.state.heap)
+    match move converted {
+        .Ok(x) => x
+        .Err(wrong) => fail vm.fault("bad global '$name' (${wrong.text})")
+    }
+}
+
+/// Sets a global variable. `name` may have libraries in it, as in `game.version`.
+pub fn Vm.set_global<T: ToLua, World>(mut vm: Vm<World>, name: str, x: T) fails { Error } {
+    let value = try { ToLua.to_lua(x, mut vm.state.heap)? } catch { Wrong { text } => fail vm.fault("bad global '$name' ($text)") }
+    set_path(mut vm, name, value)
+}

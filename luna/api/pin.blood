@@ -1,0 +1,38 @@
+/// Keeping a Lua value in Blood, such as a function that a script wants to be called later:
+///
+///     vm.register("on_hit") { mut vm => try {
+///         let function: luna.Value = vm.arg(1)?
+///         vm.world.on_hit = .Some(vm.pin(function))
+///     } }
+///     ..
+///     if vm.world.on_hit is .Some(pin) { let _: () = vm.call_value(vm.pinned(pin), 5.0f64)? }
+///
+/// Why not store the `luna.Value` itself? A table, text or function in a `Value` is only a number that says
+/// where it is. The garbage collector looks through everything that scripts can reach, and frees the rest.
+/// It can't see into your `World`. A pin is a place that it does look at.
+///
+/// Garbage is only collected while Lua runs. So without a pin a value is good until the next `run`, `call`
+/// or `resume`. That includes calls inside your own function, but not `vm.arg` and `vm.give`, however many
+/// tables these make.
+namespace luna
+
+/// Stands for a Lua value that is kept. `Copy` means that you can pass it around like a number.
+@derive(Copy, Eq)
+pub struct Pin { priv number: u64 }
+
+/// Keeps a value until `unpin`.
+pub fn Vm.pin<World>(mut vm: Vm<World>, value: Value) -> Pin {
+    let pin = Pin { number: vm.next_pin }
+    // No number is used twice, so an old pin can never stand for a new value.
+    vm.next_pin += 1
+    vm.state.heap.set(vm.pins, pin.key(), value)
+    pin
+}
+
+/// The value of a pin, or nil if it isn't kept any more.
+pub fn Vm.pinned<World>(vm: Vm<World>, pin: Pin) -> Value { vm.state.heap.get(vm.pins, pin.key()) }
+
+/// Lets go of a value. Without this it stays in memory as long as the `Vm`.
+pub fn Vm.unpin<World>(mut vm: Vm<World>, pin: Pin) { vm.state.heap.set(vm.pins, pin.key(), .Nil) }
+
+priv fn Pin.key(pin: Pin) -> Value { .Number(pin.number.to_f64()) }

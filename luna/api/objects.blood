@@ -1,0 +1,74 @@
+/// Objects of the program that scripts can use: `orc:hurt(10)`.
+///
+///     let enemy = vm.new_kind("Enemy")
+///     vm.method(enemy, "hurt") { mut vm => try {
+///         let id = vm.this()?
+///         vm.world.enemies[id].hp -= vm.arg(2)?                // argument 1 is the object itself
+///     } }
+///     vm.set_global("orc", luna.Object { kind: enemy, id: 0 })?
+///
+/// The object itself never leaves Blood. A script only has a handle: which kind, and which number. You
+/// decide what the number means, usually a position in a `Vec`. So a script can't keep something alive
+/// that you want to get rid of, but it can use a number whose object is gone. Check that, or don't use
+/// a number twice.
+namespace luna
+
+/// Makes a kind of object, such as `Enemy`. The answer goes in `luna.Object.kind`.
+pub fn Vm.new_kind<World>(mut vm: Vm<World>, name: str) -> u32 {
+    // In Lua, what a value can do is in its metatable. `__index` says where to look for `orc.hurt`.
+    let metatable = vm.state.heap.new_table(0)
+    let methods = vm.state.heap.new_table(0)
+    vm.state.heap.set_field(metatable, "__index", .Table(methods))
+    let label = vm.state.heap.text_value(name)
+    vm.state.heap.set_field(metatable, "__name", label)
+    vm.state.heap.kind_metatables.push(metatable)
+    (vm.state.heap.kind_metatables.len() - 1).to_u32()
+}
+
+/// Gives the objects of a kind a method.
+///
+/// Names that start with two underscores change what operators and other functions do with the object, as in
+/// any metatable: `__tostring` for `print(orc)`, `__eq`, `__lt`, `__add`, `__call`, `__len`. An `__index` of
+/// your own gets every name that a script asks for, and replaces the methods.
+pub fn Vm.method<World>(mut vm: Vm<World>, kind: u32, name: str, function: fn(mut Vm<World>) -> Result<(), Error>) {
+    let value = new_member(mut vm, "${vm.kind_name(kind)}.$name", .Object(Object { kind, id: 0 }), function)
+    vm.add_member(kind, name, value)
+}
+
+/// Gives the objects of a kind a method that the block of `run_with` does. There, `vm.called()` is the name
+/// of the kind and of the method: `Enemy.save`.
+pub fn Vm.allow_method<World>(mut vm: Vm<World>, kind: u32, name: str) {
+    let value = new_native(mut vm, "${vm.kind_name(kind)}.$name", .Object(Object { kind, id: 0 }), .Allowed)
+    vm.add_member(kind, name, value)
+}
+
+priv fn Vm.add_member<World>(mut vm: Vm<World>, kind: u32, name: str, value: Value) {
+    let table = vm.state.heap.kind_metatables[kind]
+    if !name.starts_with("__") {
+        let index = vm.state.heap.text_value("__index")
+        if vm.state.heap.get(table, index) is .Table(methods) { table = methods }
+    }
+    vm.state.heap.set_field(table, name, value)
+}
+
+/// In a method: the number of the object that it was called on. The first argument can be anything if a
+/// script writes `orc.hurt(something)`, so this checks that it's an object of the right kind.
+pub fn Vm.this<World>(mut vm: Vm<World>) -> u32 fails { Error } {
+    let .Object(own) = kept_by_program(vm, KEPT_KIND) else { fail vm.fault("this function is not a method") }
+    vm.object_arg(1, own.kind)?
+}
+
+/// Argument `i` as the number of an object of `kind`: for `orc:attack(goblin)`.
+pub fn Vm.object_arg<World>(mut vm: Vm<World>, i: u64, kind: u32) -> u32 fails { Error } {
+    let value = vm.state.argument(i)
+    if value is .Object(object) && object.kind == kind { return object.id }
+    let got = if value is .Object(other) { vm.kind_name(other.kind) } else { value.type_name() }
+    fail vm.bad_argument(i, "${vm.kind_name(kind)} expected, got $got")
+}
+
+priv fn Vm.kind_name<World>(mut vm: Vm<World>, kind: u32) -> str {
+    if kind.to_u64() >= vm.state.heap.kind_metatables.len() { return "userdata" }
+    let key = vm.state.heap.text_value("__name")
+    let name = vm.state.heap.get(vm.state.heap.kind_metatables[kind], key)
+    if name is .Text(id) { std.text.from_utf8_lossy(vm.state.heap.text_bytes(id)) } else { "userdata" }
+}

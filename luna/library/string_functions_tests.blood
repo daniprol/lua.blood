@@ -193,7 +193,7 @@ test "wrong arguments give the messages of Lua 5.1" {
 
 test "a function that never ends calling back is an error, not a crash" {
     check_expressions([
-        ("select(2, pcall(function() local function f() return (('x'):gsub('x', f)) end return f() end))", "t:1: C stack overflow")
+        ("select(2, pcall(function() local function f() return (('x'):gsub('x', f)) end return f() end))", "t:1: stack overflow (Blood and Lua call each other too deep)")
     ])
     std.r#test.assert_eq("memory", printed_by("print(pcall(string.rep, 'x', 1e300))"), "error: not enough memory")
 }

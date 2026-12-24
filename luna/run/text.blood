@@ -38,7 +38,7 @@ pub fn TextIndex.new(seed: u64) -> TextIndex {
 /// The id of the text with these bytes. The same bytes always give the same id.
 pub fn Heap.text(mut heap: Heap, bytes: [u8]) -> TextId {
     let hash = heap.hash_text(bytes)
-    let (id, place) = heap.find_text(bytes, hash)
+    let (id, place) = heap.search_text(bytes, hash)
     if id != FREE_PLACE { return TextId { index: id } }
     heap.add_text(bytes.to_vec(), hash, place)
 }
@@ -49,10 +49,16 @@ pub fn Heap.text(mut heap: Heap, bytes: [u8]) -> TextId {
 pub fn Heap.part_of_text(mut heap: Heap, whole: TextId, from: u64, to: u64) -> TextId {
     let part = heap.text_bytes(whole)[from..to]
     let hash = heap.hash_text(part)
-    let (id, place) = heap.find_text(part, hash)
+    let (id, place) = heap.search_text(part, hash)
     if id != FREE_PLACE { return TextId { index: id } }
     let copy = part.to_vec()
     heap.add_text(move copy, hash, place)
+}
+
+/// The id of a text if it is there already, without changing anything.
+pub fn Heap.find_text(heap: Heap, bytes: [u8]) -> Option<TextId> {
+    let (id, _) = heap.search_text(bytes, heap.hash_text(bytes))
+    if id == FREE_PLACE { .None } else { .Some(TextId { index: id }) }
 }
 
 @inline
@@ -64,7 +70,7 @@ priv fn Heap.hash_text(heap: Heap, bytes: [u8]) -> u32 {
 /// The id of a text and its place in the index. If there is no such text, the id is `FREE_PLACE`, and the
 /// place is where it belongs.
 @inline
-priv fn Heap.find_text(heap: Heap, bytes: [u8], hash: u32) -> (u32, u64) {
+priv fn Heap.search_text(heap: Heap, bytes: [u8], hash: u32) -> (u32, u64) {
     let last = heap.text_index.places.len() - 1
     let at = hash.to_u64() & last
     loop {

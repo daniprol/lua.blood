@@ -1,0 +1,57 @@
+/// How much a script may do, for programs that run scripts they didn't write.
+///
+///     let limits = luna.Limits { steps: 1_000_000, memory: 16_000_000 }
+///     let vm = luna.Vm.with_options((), luna.Options { limits })
+///     vm.run("while true do end", "endless.lua")?      // fails: endless.lua:1: too many steps
+///
+/// Steps are counted where a script could go on forever: at each call and at each turn of a loop. The run
+/// loop counts one number down (`State.steps`) and stops at zero, which costs it next to nothing. It
+/// never gets the whole budget. It gets a slice, and here is where it comes for the next one.
+namespace luna
+
+/// The defaults let trusted scripts do what they like, as long as the program itself survives.
+///
+/// `pcall` can't catch an error from `steps` or `memory`, or a script could go on after it. Reaching
+/// `depth` or `nesting` is an ordinary "stack overflow", which `pcall` can catch, as in real Lua.
+@derive(Copy)
+pub struct Limits {
+    /// Calls and loop turns, for each call from Blood such as `Vm.run`, `Vm.call` or `Vm.resume`.
+    pub steps: u64 = std.u64.MAX
+    /// Bytes that the values of the script may take, roughly. The default is 1 GB.
+    pub memory: u64 = 1_073_741_824
+    /// Lua functions that wait for another one to return.
+    pub depth: u64 = 200_000
+    /// How often Blood and Lua may call each other in turn. Unlike `depth` this uses Blood's own stack,
+    /// and nobody can catch the crash when that is full. So values above `MAX_NESTING` count as that.
+    pub nesting: u64 = MAX_NESTING
+}
+
+/// This many levels fit in the usual 8 MB stack many times over, also in a build without optimization.
+pub const MAX_NESTING: u64 = 200
+
+@derive(Copy)
+pub struct Options {
+    /// Mixes up the hash of texts, and starts `math.random`. If you run scripts of people you don't trust,
+    /// pass a random number. With a known seed, they can choose texts that make tables very slow.
+    pub seed: u64 = 0
+    pub limits: Limits = Limits {}
+}
+
+/// How many steps the run loop gets at a time.
+const SLICE: u64 = 100_000
+
+/// Gives the run loop up to `wanted` steps of what is left. Answers false if nothing is left.
+priv fn grant_steps<World>(mut vm: Vm<World>, wanted: u64) -> bool {
+    let steps = std.num.min(wanted, vm.steps_left)
+    if steps == 0 && wanted > 0 { return false }
+    vm.steps_left -= steps
+    vm.state.steps = std.num.min(steps, SLICE * SLICE).to_i64()
+    true
+}
+
+@cold
+priv fn too_many_steps<World>(mut vm: Vm<World>) -> Error {
+    let error = vm.fault("too many steps")
+    error.is_limit = true
+    error
+}

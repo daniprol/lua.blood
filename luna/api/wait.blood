@@ -1,0 +1,141 @@
+/// Scripts that wait, and scripts that run in parts.
+///
+/// **Waiting.** In a script, `wait(2)` should look as if it blocked for two seconds, while the game goes on
+/// around it. That is a coroutine, a function that can pause:
+///
+///     function guard() say("Halt!") wait(2) say("Pass, friend.") end
+///
+///     vm.register("wait") { mut vm => vm.yields(); vm.give(vm.arg(1)?) .. }
+///
+///     let guard = vm.spawn("guard")?                       makes the coroutine
+///     vm.resume(guard, ())?        .Yielded(.Number(2.0))  it said Halt!, and wants to wait
+///     vm.resume(guard, ())?        .Done(.Nil)             two seconds later it said the rest
+///
+/// The program decides when to resume. So the same works for anything that takes time: an answer from the
+/// network, a click, the end of an animation.
+///
+/// **In parts.** `start` and `go_on` run any script a few steps at a time. In between the program can look at
+/// a clock, draw a picture, or give up:
+///
+///     vm.start(source, "long.lua")?
+///     while !vm.go_on(100_000)? { if is_too_late() { vm.abandon(); break } }
+namespace luna
+
+/// What a coroutine did when it was resumed.
+@derive(Copy, Eq)
+pub enum Progress {
+    /// It waits. This is the first value that it yielded.
+    Yielded(Value)
+    /// It's over. This is the first value that its function returned.
+    Done(Value)
+}
+
+/// Makes a coroutine of a global function, for `resume`. It is kept until it's done, or until `unpin`.
+pub fn Vm.spawn<World>(mut vm: Vm<World>, name: str) -> Pin fails { Error } {
+    let function = function_named(mut vm, name)?
+    vm.spawn_value(function)?
+}
+
+/// The same for a function that you have as a value.
+pub fn Vm.spawn_value<World>(mut vm: Vm<World>, function: Value) -> Pin fails { Error } {
+    if !(function is .Function(_) | .Native(_)) { fail vm.fault("attempt to make a coroutine of a ${function.type_name()} value") }
+    let id = vm.state.heap.new_coroutine(function, false)
+    vm.pin(.Coroutine(id))
+}
+
+/// Goes on with a coroutine until it waits or ends. The first time, `args` are the arguments of its function.
+/// After that they are what its `coroutine.yield`, or your own `wait`, answers in the script.
+pub fn Vm.resume<Args: ToLua, World>(mut vm: Vm<World>, coroutine: Pin, args: Args) -> Progress fails { Error } {
+    let id = vm.waiting_coroutine(coroutine)?
+    let given = vm.values_of(args)?
+    let done = try nest(mut vm, .Coroutine(id), given, false) { mut vm => .Err(no_host(mut vm)) }
+    vm.progress_of(coroutine, id, done)?
+}
+
+/// `resume`, with a block for the functions from `allow`.
+pub fn Vm.resume_with<Args: ToLua, World>(
+    mut vm: Vm<World>, coroutine: Pin, args: Args, host: (mut Vm<World>) -> Result<(), Error>
+) -> Progress fails { Error } {
+    let id = vm.waiting_coroutine(coroutine)?
+    let given = vm.values_of(args)?
+    let done = try nest(mut vm, .Coroutine(id), given, true, host)
+    vm.progress_of(coroutine, id, done)?
+}
+
+priv fn Vm.waiting_coroutine<World>(mut vm: Vm<World>, coroutine: Pin) -> CoroutineId fails { Error } {
+    // It's gone from the pins as soon as it's done.
+    let .Coroutine(id) = vm.pinned(coroutine) else { fail vm.fault("cannot resume dead coroutine") }
+    if vm.state.heap.coroutines.items[id.index].status != .Suspended { fail vm.fault("cannot resume non-suspended coroutine") }
+    id
+}
+
+/// Reads what is in `results` after a resume. That is what `coroutine.resume` answers in Lua: `true` and
+/// values, or `false` and an error.
+priv fn Vm.progress_of<World>(mut vm: Vm<World>, coroutine: Pin, id: CoroutineId, done: Result<u64, Error>) -> Progress fails { Error } {
+    let is_over = vm.state.heap.coroutines.items[id.index].status != .Suspended
+    if is_over { vm.unpin(coroutine) }
+    let from = done?
+    let count = vm.state.results.len() - from
+    let went_well = count > 0 && vm.state.results[from].is_true()
+    let value: Value = if count > 1 { vm.state.results[from + 1] } else { .Nil }
+    vm.state.results.truncate(from)
+    if !went_well { fail Error { value } }
+    if is_over { .Done(value) } else { .Yielded(value) }
+}
+
+// ---- In parts ----
+
+/// Gets a script ready without running it. `go_on` runs it, a part at a time. There can only be one.
+pub fn Vm.start<World>(mut vm: Vm<World>, source: [u8], name: str) fails { Error } {
+    if vm.is_paused { fail vm.fault("the last script from `start` isn't done yet; use `abandon` to stop it") }
+    if vm.nesting > 0 { fail vm.fault("a script can't `start` another one") }
+    let main = vm.load(source, name)?
+    vm.steps_left = vm.limits.steps
+    vm.state.steps = 1
+    let _ = enter(mut vm, .Function(main), [])?
+    vm.is_paused = true
+}
+
+/// Goes on with the script from `start` for about `steps` calls and loop turns, and answers whether it's
+/// done. Meanwhile you may use `call`, `global` and everything else.
+pub fn Vm.go_on<World>(mut vm: Vm<World>, steps: u64) -> bool fails { Error } {
+    vm.next_part(steps, false) { mut vm => .Err(no_host(mut vm)) }?
+}
+
+/// `go_on`, with a block for the functions from `allow`.
+pub fn Vm.go_on_with<World>(mut vm: Vm<World>, steps: u64, host: (mut Vm<World>) -> Result<(), Error>) -> bool fails { Error } {
+    vm.next_part(steps, true, host)?
+}
+
+/// Stops a script that isn't done, with everything that it was doing.
+pub fn Vm.abandon<World>(mut vm: Vm<World>) {
+    if !vm.is_paused || vm.nesting > 0 { return }
+    // An error that nobody can catch already does all that is needed.
+    let step = try vm.state.unwind(Error { value: .Nil, is_limit: true })
+    if step.is_err() { vm.end_parts() }
+}
+
+priv fn Vm.next_part<World>(mut vm: Vm<World>, steps: u64, has_host: bool, host: (mut Vm<World>) -> Result<(), Error>) -> bool fails { Error } {
+    if !vm.is_paused { return true }
+    if vm.nesting > 0 { fail vm.fault("a script can't go on with itself") }
+    vm.nesting = 1
+    vm.has_host = has_host
+    // If the whole budget is used up, `drive` turns this into an error.
+    let step: Step = if grant_steps(mut vm, steps) { .Continue } else { .OutOfSteps }
+    let done = try drive(mut vm, step, true, host)
+    let flushed: Result<(), Error> = .Ok(())
+    if has_host { flushed = try flush(mut vm, host) }
+    vm.nesting = 0
+    vm.has_host = false
+    if !(done is .Ok(false)) { vm.end_parts() }
+    let is_done = done?
+    flushed?
+    is_done
+}
+
+priv fn Vm.end_parts<World>(mut vm: Vm<World>) {
+    vm.is_paused = false
+    vm.state.results.truncate(vm.state.results_start)
+    vm.state.scratch.truncate(0)
+    vm.state.thread.free = 0
+}

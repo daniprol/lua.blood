@@ -35,6 +35,11 @@ pub fn State.collect_or_fail(mut state: State) fails { Error } {
     // The limit counts even if the script has stopped the collector.
     if !state.collector_stopped || state.heap.bytes > state.max_bytes { state.collect() }
     else { state.heap.collect_at = state.heap.bytes * 2 }
+    if state.heap.bytes > state.max_bytes && !state.trace.is_empty() {
+        // The traceback of the last error keeps functions alive, and whatever these refer to. It has to go.
+        state.trace.truncate(0)
+        state.collect()
+    }
     if state.heap.bytes > state.max_bytes { fail state.out_of_memory() }
 }
 

@@ -1,0 +1,37 @@
+/// Changing a script while the program runs.
+///
+///     blood run examples.reload.main
+///
+/// Then edit examples/reload/counter.lua, for example the text in `print`, and watch. It ends after 20 seconds.
+///
+/// There is no special function for this. Running the new text in the same `Vm` replaces the functions,
+/// and all other global variables stay. If the new text has a mistake, the old functions go on working.
+namespace examples.reload
+
+const PATH: str = "examples/reload/counter.lua"
+
+/// Runs the script if it has changed since the last time. Answers whether it did.
+fn reload_if_changed(mut vm: luna.Vm<()>, mut last: Vec<u8>) -> bool needs { std.sys.Fs } fails { std.sys.IoError, luna.Error } {
+    let source = std.sys.Fs.read(PATH)?
+    if source == last { return false }
+    last = source.clone()
+    vm.run(source, PATH)?
+    true
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, luna.Error } {
+    let vm = luna.Vm.new(())
+    let last: Vec<u8> = []
+    for _ in 0..20 {
+        try {
+            if reload_if_changed(mut vm, mut last)? { std.sys.Stdio.write_out("(loaded $PATH)\n")? }
+        } catch {
+            // While somebody is typing, the file may be half finished. Tell them, and keep the old version.
+            luna.Error { value, is_limit } => std.sys.Stdio.eprintln(vm.explain(luna.Error { value, is_limit }))
+            std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("$path: ${kind.message()}")
+        }
+        let _: () = vm.call("tick", ())?
+        std.sys.Stdio.write_out(vm.take_output())?
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+}
