@@ -87,7 +87,7 @@ priv fn Compiler.one_expression(mut compiler: Compiler, expression: Expression, 
         .Parenthesized(_) => return left
         .Local(id) => return compiler.variable(id, to, line)?
         .Global(name) => {
-            let name = compiler.global_name(name)?
+            let name = compiler.global_name(name)
             compiler.emit(.GetGlobal { to, name }, line)
         }
         .Varargs => compiler.emit(.Varargs { to, count: 1 }, line)
@@ -131,6 +131,10 @@ pub fn Compiler.get_index(mut compiler: Compiler, to: u16, object: Operand, inde
         return
     }
     let table = compiler.in_register(object, line)?
+    if item_number(index) is .Some(number) {
+        compiler.emit(.GetItem { to, table, number }, line)
+        return
+    }
     let key = compiler.in_register(index, line)?
     compiler.emit(.GetIndex { to, table, key }, line)
 }
@@ -143,13 +147,20 @@ pub fn Compiler.field_name(mut compiler: Compiler, key: Operand) -> Option<u16> 
     }
 }
 
+/// If the key is a number from 1 to 65535, as in `t[1]`, that number.
+pub fn item_number(key: Operand) -> Option<u16> {
+    let .Constant(.Number(x)) = key else { return .None }
+    let number = x.to_u16()
+    if number > 0 && number.to_f64() == x { .Some(number) } else { .None }
+}
+
 // ---- Operators ----
 
 priv fn Compiler.unary(mut compiler: Compiler, operator: UnaryOperator, inner: Expression, to: u16, line: u32) -> Operand fails { SyntaxError } {
     if operator == .Not && needs_jumps(inner) {
         let jumps: Vec<u64> = []
         compiler.jump_when(inner, true, mut jumps)?
-        compiler.true_unless(jumps, to, line)?
+        compiler.true_unless(jumps, to, line)
         return .Register(to)
     }
     let operand = compiler.operand(inner)?
@@ -176,7 +187,7 @@ priv fn Compiler.binary(mut compiler: Compiler, expression: Expression, operator
     if is_comparison(operator) {
         let jumps: Vec<u64> = []
         compiler.jump_on_comparison(operator, left, right, false, expression.line, mut jumps)?
-        compiler.true_unless(jumps, to, expression.line)?
+        compiler.true_unless(jumps, to, expression.line)
         return .Register(to)
     }
     compiler.arithmetic(operator, left, right, to, expression.line)?

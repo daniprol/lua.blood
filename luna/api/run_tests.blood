@@ -56,6 +56,8 @@ test "errors have the file and the line" {
         ("error(setmetatable({}, { __tostring = function() return 'an object' end }))", "an object")
         ("error(12)", "12")
         ("nothing()", "game.lua:1: attempt to call global 'nothing' (a nil value)")
+        // Either `a` or `t.b` may be to blame, so the message names neither.
+        ("local a, t = {}, {}\nreturn (a or t.b) + 1", "game.lua:2: attempt to perform arithmetic on a table value")
     ]
     for case in cases {
         let result = try vm.run(case.0, "game.lua")

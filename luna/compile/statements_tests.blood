@@ -43,10 +43,9 @@ test "a key keeps its old value" {
         3 LoadConstant: i = 2
         4 SetIndex: t[r2] = r3
         5 LoadConstant: r2 = 1
-        6 LoadConstant: r3 = 2
-        7 SetIndex: t[i] = r3
-        8 Move: i = r2
-        9 Return: return
+        6 SetIndexConstant: t[i] = 2
+        7 Move: i = r2
+        8 Return: return
         """)?
 }
 

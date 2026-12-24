@@ -104,23 +104,23 @@ priv fn push_row(mut out: str, cells: [str; 5]) {
 /// For each instruction, whether some jump goes to it.
 priv fn jump_targets(prototype: Prototype) -> Vec<bool> {
     let targets: Vec<bool> = [false for _ in 0..prototype.code.len()]
-    for instruction in prototype.code {
-        if instruction.target() is .Some(target) { targets[target] = true }
+    for at in 0..prototype.code.len() {
+        if prototype.code[at].target(at) is .Some(target) { targets[target] = true }
     }
     targets
 }
 
-/// Where the instruction may jump to.
-pub fn Instruction.target(instruction: Instruction) -> Option<u16> {
+/// Where the instruction may jump to, if it's number `at` of its function.
+pub fn Instruction.target(instruction: Instruction, at: u64) -> Option<u64> {
     match instruction {
-        .Jump { target } | .JumpBack { target } => .Some(target)
-        .JumpIfFalse { target, .. } | .JumpIfTrue { target, .. } => .Some(target)
-        .JumpUnlessLess { target, .. } | .JumpUnlessLessEqual { target, .. } | .JumpUnlessEqual { target, .. } => .Some(target)
-        .JumpIfLess { target, .. } | .JumpIfLessEqual { target, .. } | .JumpIfEqual { target, .. } => .Some(target)
-        .JumpUnlessLessConstant { target, .. } | .JumpUnlessLessEqualConstant { target, .. } => .Some(target)
-        .JumpUnlessGreaterConstant { target, .. } | .JumpUnlessGreaterEqualConstant { target, .. } => .Some(target)
-        .JumpUnlessEqualConstant { target, .. } | .JumpIfEqualConstant { target, .. } => .Some(target)
-        .ForStart { target, .. } | .ForNext { target, .. } | .ForCheck { target, .. } => .Some(target)
+        .Jump { target } | .JumpBack { target } => .Some(target.to_u64())
+        .JumpIfFalse { target, .. } | .JumpIfTrue { target, .. } => .Some(target.to_u64())
+        .ForStart { target, .. } | .ForNext { target, .. } | .ForCheck { target, .. } => .Some(target.to_u64())
+        .JumpUnlessLess { skip, .. } | .JumpUnlessLessEqual { skip, .. } | .JumpUnlessEqual { skip, .. }
+        | .JumpIfLess { skip, .. } | .JumpIfLessEqual { skip, .. } | .JumpIfEqual { skip, .. }
+        | .JumpUnlessLessConstant { skip, .. } | .JumpUnlessLessEqualConstant { skip, .. }
+        | .JumpUnlessGreaterConstant { skip, .. } | .JumpUnlessGreaterEqualConstant { skip, .. }
+        | .JumpUnlessEqualConstant { skip, .. } | .JumpIfEqualConstant { skip, .. } => .Some(at + 1 + skip.to_u64())
         _ => .None
     }
 }

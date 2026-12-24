@@ -19,11 +19,13 @@ pub fn State.run_slowly(mut state: State) -> Step fails { Error } {
     match instruction {
         .GetGlobal { to, name } => {
             let globals = state.heap.functions.items[frame.function.index].globals
-            state.get_index(.Table(globals), state.constant(name), .None, to)?
+            let key = state.prototype_of(frame.function).constants[name.to_u64()]
+            state.get_index(.Table(globals), key, .None, to)?
         }
         .SetGlobal { name, from } => {
             let globals = state.heap.functions.items[frame.function.index].globals
-            state.set_index(.Table(globals), state.constant(name), state.register(from), .None)?
+            let key = state.prototype_of(frame.function).constants[name.to_u64()]
+            state.set_index(.Table(globals), key, state.register(from), .None)?
         }
         .GetIndex { to, table, key } => state.get_index(state.register(table), state.register(key), .Some(table), to)?
         .GetField { to, table, name } => state.get_index(state.register(table), state.constant(name), .Some(table), to)?
@@ -34,6 +36,9 @@ pub fn State.run_slowly(mut state: State) -> Step fails { Error } {
         }
         .SetIndex { table, key, from } => state.set_index(state.register(table), state.register(key), state.register(from), .Some(table))?
         .SetField { table, name, from } => state.set_index(state.register(table), state.constant(name), state.register(from), .Some(table))?
+        .GetItem { to, table, number } => state.get_index(state.register(table), .Number(number.to_f64()), .Some(table), to)?
+        .SetItem { table, number, from } => state.set_index(state.register(table), .Number(number.to_f64()), state.register(from), .Some(table))?
+        .SetIndexConstant { table, key, constant } => state.set_index(state.register(table), state.register(key), state.constant(constant), .Some(table))?
         .SetList { table, count, batch } => { state.set_list(table, count, batch); .Continue }
 
         .Add { to, left, right } => state.arithmetic(.Add, to, left, state.register(right), .Some(right))?
@@ -53,17 +58,17 @@ pub fn State.run_slowly(mut state: State) -> Step fails { Error } {
         .Length { to, from } => state.length(to, from)?
         .Concat { count, .. } => state.go_on_joining_registers(count)?
 
-        .JumpUnlessLess { left, right, target } => state.less(state.register(left), state.register(right), false, target)?
-        .JumpIfLess { left, right, target } => state.less(state.register(left), state.register(right), true, target)?
-        .JumpUnlessLessEqual { left, right, target } => state.less_equal(state.register(left), state.register(right), false, target)?
-        .JumpIfLessEqual { left, right, target } => state.less_equal(state.register(left), state.register(right), true, target)?
-        .JumpUnlessLessConstant { left, constant, target } => state.less(state.register(left), state.constant(constant), false, target)?
-        .JumpUnlessLessEqualConstant { left, constant, target } => state.less_equal(state.register(left), state.constant(constant), false, target)?
+        .JumpUnlessLess { left, right, skip } => state.less(state.register(left), state.register(right), false, skip)?
+        .JumpIfLess { left, right, skip } => state.less(state.register(left), state.register(right), true, skip)?
+        .JumpUnlessLessEqual { left, right, skip } => state.less_equal(state.register(left), state.register(right), false, skip)?
+        .JumpIfLessEqual { left, right, skip } => state.less_equal(state.register(left), state.register(right), true, skip)?
+        .JumpUnlessLessConstant { left, constant, skip } => state.less(state.register(left), state.constant(constant), false, skip)?
+        .JumpUnlessLessEqualConstant { left, constant, skip } => state.less_equal(state.register(left), state.constant(constant), false, skip)?
         // a > b is b < a
-        .JumpUnlessGreaterConstant { left, constant, target } => state.less(state.constant(constant), state.register(left), false, target)?
-        .JumpUnlessGreaterEqualConstant { left, constant, target } => state.less_equal(state.constant(constant), state.register(left), false, target)?
-        .JumpUnlessEqual { left, right, target } => state.equal(state.register(left), state.register(right), false, target)?
-        .JumpIfEqual { left, right, target } => state.equal(state.register(left), state.register(right), true, target)?
+        .JumpUnlessGreaterConstant { left, constant, skip } => state.less(state.constant(constant), state.register(left), false, skip)?
+        .JumpUnlessGreaterEqualConstant { left, constant, skip } => state.less_equal(state.constant(constant), state.register(left), false, skip)?
+        .JumpUnlessEqual { left, right, skip } => state.equal(state.register(left), state.register(right), false, skip)?
+        .JumpIfEqual { left, right, skip } => state.equal(state.register(left), state.register(right), true, skip)?
 
         .ForStart { base, target } => state.start_for(base, target)?
         .ForCall { base, count } => {
@@ -76,7 +81,7 @@ pub fn State.run_slowly(mut state: State) -> Step fails { Error } {
         .Varargs { to, count } => { state.varargs(to, count)?; .Continue }
 
         // The loop always does these itself.
-        .Move { .. } | .LoadConstant { .. } | .LoadConstantWide { .. } | .LoadNil { .. } | .LoadBool { .. }
+        .Move { .. } | .LoadConstant { .. } | .LoadNil { .. } | .LoadBool { .. }
         | .NewCell { .. } | .GetCell { .. } | .SetCell { .. } | .GetCaptured { .. } | .SetCaptured { .. } | .NewTable { .. }
         | .Not { .. } | .Jump { .. } | .JumpBack { .. } | .JumpIfFalse { .. } | .JumpIfTrue { .. }
         | .JumpUnlessEqualConstant { .. } | .JumpIfEqualConstant { .. } | .ForNext { .. } | .ForCheck { .. }
@@ -272,46 +277,46 @@ priv fn State.join(mut state: State, from: u64, to: u64) -> Value fails { Error 
 }
 
 // ---- Comparisons ----
-// `expected` and `target` are those of the jump: it jumps to `target` if the answer is `expected`.
+// `expected` and `skip` are those of the jump: if the answer is `expected`, it skips `skip` instructions.
 
-priv fn State.answer(mut state: State, answer: bool, expected: bool, target: u16) -> Step {
+priv fn State.answer(mut state: State, answer: bool, expected: bool, skip: u16) -> Step {
     let here = state.thread.frames.len() - 1
-    if answer == expected { state.thread.frames[here].next = target.to_u32() }
+    if answer == expected { state.thread.frames[here].next += skip.to_u32() }
     .Continue
 }
 
 /// x < y
-priv fn State.less(mut state: State, x: Value, y: Value, expected: bool, target: u16) -> Step fails { Error } {
+priv fn State.less(mut state: State, x: Value, y: Value, expected: bool, skip: u16) -> Step fails { Error } {
     match (x, y) {
-        (.Number(a), .Number(b)) => return state.answer(a < b, expected, target)
-        (.Text(a), .Text(b)) => return state.answer(state.heap.text_less(a, b), expected, target)
+        (.Number(a), .Number(b)) => return state.answer(a < b, expected, skip)
+        (.Text(a), .Text(b)) => return state.answer(state.heap.text_less(a, b), expected, skip)
         _ => {}
     }
     let handler = state.shared_metamethod(x, y, .Less)
     if handler.is_nil() { fail state.not_comparable(x, y) }
-    state.call_with(handler, [x, y], .Branch { expected, target })?
+    state.call_with(handler, [x, y], .Branch { expected, skip })?
 }
 
 /// x <= y
-priv fn State.less_equal(mut state: State, x: Value, y: Value, expected: bool, target: u16) -> Step fails { Error } {
+priv fn State.less_equal(mut state: State, x: Value, y: Value, expected: bool, skip: u16) -> Step fails { Error } {
     match (x, y) {
-        (.Number(a), .Number(b)) => return state.answer(a <= b, expected, target)
-        (.Text(a), .Text(b)) => return state.answer(!state.heap.text_less(b, a), expected, target)
+        (.Number(a), .Number(b)) => return state.answer(a <= b, expected, skip)
+        (.Text(a), .Text(b)) => return state.answer(!state.heap.text_less(b, a), expected, skip)
         _ => {}
     }
     let handler = state.shared_metamethod(x, y, .LessEqual)
-    if !handler.is_nil() { return state.call_with(handler, [x, y], .Branch { expected, target })? }
+    if !handler.is_nil() { return state.call_with(handler, [x, y], .Branch { expected, skip })? }
     // Without `__le`, Lua 5.1 takes `x <= y` for `not (y < x)`.
     handler = state.shared_metamethod(x, y, .Less)
     if handler.is_nil() { fail state.not_comparable(x, y) }
-    state.call_with(handler, [y, x], .Branch { expected: !expected, target })?
+    state.call_with(handler, [y, x], .Branch { expected: !expected, skip })?
 }
 
 /// x == y, for two tables or objects that aren't the same one.
-priv fn State.equal(mut state: State, x: Value, y: Value, expected: bool, target: u16) -> Step fails { Error } {
+priv fn State.equal(mut state: State, x: Value, y: Value, expected: bool, skip: u16) -> Step fails { Error } {
     let handler = state.shared_metamethod(x, y, .Equal)
-    if handler.is_nil() { return state.answer(false, expected, target) }
-    state.call_with(handler, [x, y], .Branch { expected, target })?
+    if handler.is_nil() { return state.answer(false, expected, skip) }
+    state.call_with(handler, [x, y], .Branch { expected, skip })?
 }
 
 /// Comparisons only use a metamethod if both values are of one type and have the same one.
@@ -324,7 +329,7 @@ pub fn State.shared_metamethod(state: State, x: Value, y: Value, event: Event) -
 // ---- Loops and functions ----
 
 /// `for` accepts texts such as "10" too. Afterwards the registers hold numbers, as the loop expects.
-priv fn State.start_for(mut state: State, base: u16, target: u16) -> Step fails { Error } {
+priv fn State.start_for(mut state: State, base: u16, target: Wide) -> Step fails { Error } {
     let names = ["initial value", "limit", "step"]
     let numbers: [f64; 3] = [0.0, 0.0, 0.0]
     for i in 0..3 {
@@ -336,15 +341,18 @@ priv fn State.start_for(mut state: State, base: u16, target: u16) -> Step fails 
         state.set_register(register, .Number(n))
     }
     if in_range(numbers[0], numbers[1], numbers[2]) { state.set_register(base + 3, .Number(numbers[0])) }
-    else { let _ = state.answer(true, true, target) }
+    else {
+        let here = state.thread.frames.len() - 1
+        state.thread.frames[here].next = target.to_u64().to_u32()
+    }
     .Continue
 }
 
 /// `function ... end` as a value: the code, together with the variables that it captures.
-priv fn State.make_closure(mut state: State, to: u16, number: u16) {
+priv fn State.make_closure(mut state: State, to: u16, number: Wide) {
     let frame = state.thread.frame()
     let outer = frame.function.index
-    let id = state.prototype_of(frame.function).functions[number]
+    let id = state.prototype_of(frame.function).functions[number.to_u64()]
     let cells: Vec<CellId> = []
     for capture in state.prototypes.items[id.index].captures {
         match capture.source {

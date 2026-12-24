@@ -98,9 +98,9 @@ pub fn find_name(prototype: Prototype, at: u32, register: u16, heap: Heap) -> Op
     if local_name(prototype, at, register) is .Some(text) { return .Some(Name { kind: "local", text }) }
     let .Some(origin) = last_write(prototype, at, register) else { return .None }
     match prototype.code[origin] {
-        .GetGlobal { name, .. } => .Some(Name { kind: "global", text: constant_name(prototype, name, heap) })
-        .GetField { name, .. } => .Some(Name { kind: "field", text: constant_name(prototype, name, heap) })
-        .GetMethod { name, .. } => .Some(Name { kind: "method", text: constant_name(prototype, name, heap) })
+        .GetGlobal { name, .. } => .Some(Name { kind: "global", text: constant_name(prototype, name.to_u64(), heap) })
+        .GetField { name, .. } => .Some(Name { kind: "field", text: constant_name(prototype, name.to_u64(), heap) })
+        .GetMethod { name, .. } => .Some(Name { kind: "method", text: constant_name(prototype, name.to_u64(), heap) })
         .GetCaptured { index, .. } => .Some(Name { kind: "upvalue", text: prototype.captures[index].name.clone() })
         .GetCell { cell, .. } => name_of_variable(prototype, origin, cell)
         // Only a copy of a local variable. Of a scratch register we wouldn't learn more.
@@ -122,42 +122,31 @@ pub fn local_name(prototype: Prototype, at: u32, register: u16) -> Option<str> {
     .None
 }
 
-priv fn constant_name(prototype: Prototype, constant: u16, heap: Heap) -> str {
+priv fn constant_name(prototype: Prototype, constant: u64, heap: Heap) -> str {
     if prototype.constants[constant] is .Text(id) { std.text.from_utf8_lossy(heap.text_bytes(id)) } else { "?" }
 }
 
-/// The last instruction before `end` that writes `register`. It goes through the code from the start and
-/// follows jumps forward, because code that is jumped over didn't write anything.
+/// The last instruction before `end` that writes `register`. None if a jump may have gone over it, as in
+/// `(a and b) + 1`, where the value can be that of `a` or of `b`.
 priv fn last_write(prototype: Prototype, end: u32, register: u16) -> Option<u32> {
     let found: Option<u32> = .None
-    let at: u32 = 0
-    while at < end {
+    // Code before this instruction may have been jumped over.
+    let unsure_until: u64 = 0
+    for at in 0..end.to_u64() {
         let instruction = prototype.code[at]
-        if instruction.writes(register) { found = .Some(at) }
-        let target = instruction.jump_target()
-        at = if target is .Some(t) && t.to_u32() > at && t.to_u32() <= end { t.to_u32() } else { at + 1 }
+        if instruction.writes(register) { found = if at < unsure_until { .None } else { .Some(at.to_u32()) } }
+        let target = instruction.target(at) ?? 0
+        if target <= end.to_u64() { unsure_until = std.num.max(unsure_until, target) }
     }
     found
-}
-
-priv fn Instruction.jump_target(instruction: Instruction) -> Option<u16> {
-    match instruction {
-        .Jump { target } | .JumpIfFalse { target, .. } | .JumpIfTrue { target, .. }
-        | .JumpUnlessLess { target, .. } | .JumpUnlessLessEqual { target, .. } | .JumpUnlessEqual { target, .. }
-        | .JumpIfLess { target, .. } | .JumpIfLessEqual { target, .. } | .JumpIfEqual { target, .. }
-        | .JumpUnlessLessConstant { target, .. } | .JumpUnlessLessEqualConstant { target, .. }
-        | .JumpUnlessGreaterConstant { target, .. } | .JumpUnlessGreaterEqualConstant { target, .. }
-        | .JumpUnlessEqualConstant { target, .. } | .JumpIfEqualConstant { target, .. } => .Some(target)
-        _ => .None
-    }
 }
 
 /// Whether an instruction changes a register.
 priv fn Instruction.writes(instruction: Instruction, register: u16) -> bool {
     match instruction {
-        .Move { to, .. } | .LoadConstant { to, .. } | .LoadConstantWide { to, .. } | .LoadBool { to, .. }
+        .Move { to, .. } | .LoadConstant { to, .. } | .LoadBool { to, .. }
         | .GetGlobal { to, .. } | .GetCell { to, .. } | .GetCaptured { to, .. } | .NewTable { to, .. }
-        | .GetIndex { to, .. } | .GetField { to, .. }
+        | .GetIndex { to, .. } | .GetItem { to, .. } | .GetField { to, .. }
         | .Add { to, .. } | .Subtract { to, .. } | .Multiply { to, .. } | .Divide { to, .. } | .Modulo { to, .. }
         | .Power { to, .. } | .FloorDivide { to, .. } | .AddConstant { to, .. } | .SubtractConstant { to, .. }
         | .MultiplyConstant { to, .. } | .DivideConstant { to, .. } | .ModuloConstant { to, .. }

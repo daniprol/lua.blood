@@ -114,9 +114,9 @@ pub fn State.finish(mut state: State, first_then: Then) -> Step fails { Error } 
                 return .Continue
             }
             .Discard => return .Continue
-            .Branch { expected, target } => {
+            .Branch { expected, skip } => {
                 let here = state.thread.frames.len() - 1
-                if state.result(0).is_true() == expected { state.thread.frames[here].next = target.to_u32() }
+                if state.result(0).is_true() == expected { state.thread.frames[here].next += skip.to_u32() }
                 return .Continue
             }
             .Concat { count } => return state.go_on_joining(count)?

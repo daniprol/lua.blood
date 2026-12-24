@@ -65,7 +65,7 @@ pub fn compile(tree: Tree, chunk: str, mut heap: Heap, mut prototypes: Pool<Prot
 }
 
 /// Compiles a function inside the current one. Answers its number for `MakeClosure`.
-pub fn Compiler.inner_function(mut compiler: Compiler, function: FunctionBody) -> u16 fails { SyntaxError } {
+pub fn Compiler.inner_function(mut compiler: Compiler, function: FunctionBody) -> Wide fails { SyntaxError } {
     let line = compiler.line
     // `replace` puts the new emitter in `current` and answers what was there.
     let around = std.mem.replace(mut compiler.current, move Emitter.new(function, compiler.chunk))
@@ -78,10 +78,9 @@ pub fn Compiler.inner_function(mut compiler: Compiler, function: FunctionBody) -
     }
     compiler.line = line
 
-    let number = compiler.current.prototype.functions.len()
-    if number > std.u16.MAX.to_u64() { fail compiler.over_limit(compiler.current, "65536 functions inside it") }
+    let number = Wide.from(compiler.current.prototype.functions.len())
     compiler.current.prototype.functions.push(PrototypeId { index: (compiler.finished.len() - 1).to_u32() })
-    number.to_u16()
+    number
 }
 
 priv fn Compiler.function_body(mut compiler: Compiler, function: FunctionBody) fails { SyntaxError } {
@@ -94,7 +93,8 @@ priv fn Compiler.function_body(mut compiler: Compiler, function: FunctionBody) f
     // Also when the script ends with `return` itself. So a jump to the end always has a place to go.
     compiler.emit(.Return { first: 0, count: 0 }, function.end_line)
     compiler.close_scope(scope)
-    compiler.resolve_gotos()?
+    compiler.resolve_gotos()
+    compiler.move_far_jumps()
 }
 
 /// Puts everything in the heap, with the ids that it has there.

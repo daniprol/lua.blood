@@ -61,11 +61,7 @@ priv fn State.execute(mut state: State) -> Step fails { Error } {
                 // ---- Moving values ----
 
                 .Move { to, from } => { registers[to] = registers[from]; continue }
-                .LoadConstant { to, constant } => { registers[to] = constants[constant]; continue }
-                .LoadConstantWide { to, high, low } => {
-                    registers[to] = constants[high.to_u64() * 65536 + low.to_u64()]
-                    continue
-                }
+                .LoadConstant { to, constant } => { registers[to] = constants[constant.to_u64()]; continue }
                 .LoadNil { first, count } => {
                     for i in 0..count.to_u64() { registers[first.to_u64() + i] = .Nil }
                     continue
@@ -75,7 +71,7 @@ priv fn State.execute(mut state: State) -> Step fails { Error } {
                 // ---- Variables ----
 
                 .GetGlobal { to, name } => {
-                    if constants[name] is .Text(text) {
+                    if constants[name.to_u64()] is .Text(text) {
                         let value = state.heap.tables.items[globals].get_text(text)
                         if !value.is_nil() || state.heap.tables.items[globals].metatable == NO_TABLE {
                             registers[to] = value
@@ -84,7 +80,7 @@ priv fn State.execute(mut state: State) -> Step fails { Error } {
                     }
                 }
                 .SetGlobal { name, from } => {
-                    if constants[name] is .Text(text) && state.heap.tables.items[globals].replace_text(text, registers[from]) { continue }
+                    if constants[name.to_u64()] is .Text(text) && state.heap.tables.items[globals].replace_text(text, registers[from]) { continue }
                 }
                 .NewCell { register } => {
                     registers[register] = .Cell(state.heap.new_cell(registers[register]))
@@ -133,6 +129,27 @@ priv fn State.execute(mut state: State) -> Step fails { Error } {
                     if registers[table] is .Table(id) {
                         if state.heap.tables.items[id.index].replace(registers[key], registers[from]) { continue }
                         if state.heap.set_new(id, registers[key], registers[from]) { continue }
+                    }
+                }
+                .GetItem { to, table, number } => {
+                    if registers[table] is .Table(id) {
+                        let value = state.heap.tables.items[id.index].item(number)
+                        if !value.is_nil() || state.heap.tables.items[id.index].metatable == NO_TABLE {
+                            registers[to] = value
+                            continue
+                        }
+                    }
+                }
+                .SetItem { table, number, from } => {
+                    if registers[table] is .Table(id) {
+                        if state.heap.tables.items[id.index].replace_item(number, registers[from]) { continue }
+                        if state.heap.set_new(id, .Number(number.to_f64()), registers[from]) { continue }
+                    }
+                }
+                .SetIndexConstant { table, key, constant } => {
+                    if registers[table] is .Table(id) {
+                        if state.heap.tables.items[id.index].replace(registers[key], constants[constant]) { continue }
+                        if state.heap.set_new(id, registers[key], constants[constant]) { continue }
                     }
                 }
                 .GetField { to, table, name } => {
@@ -229,69 +246,69 @@ priv fn State.execute(mut state: State) -> Step fails { Error } {
                     if registers[condition].is_true() { pc = target.to_u64() }
                     continue
                 }
-                .JumpUnlessLess { left, right, target } => {
+                .JumpUnlessLess { left, right, skip } => {
                     if registers[left] is .Number(x) && registers[right] is .Number(y) {
-                        if !(x < y) { pc = target.to_u64() }
+                        if !(x < y) { pc += skip.to_u64() }
                         continue
                     }
                 }
-                .JumpUnlessLessEqual { left, right, target } => {
+                .JumpUnlessLessEqual { left, right, skip } => {
                     if registers[left] is .Number(x) && registers[right] is .Number(y) {
-                        if !(x <= y) { pc = target.to_u64() }
+                        if !(x <= y) { pc += skip.to_u64() }
                         continue
                     }
                 }
-                .JumpIfLess { left, right, target } => {
+                .JumpIfLess { left, right, skip } => {
                     if registers[left] is .Number(x) && registers[right] is .Number(y) {
-                        if x < y { pc = target.to_u64() }
+                        if x < y { pc += skip.to_u64() }
                         continue
                     }
                 }
-                .JumpIfLessEqual { left, right, target } => {
+                .JumpIfLessEqual { left, right, skip } => {
                     if registers[left] is .Number(x) && registers[right] is .Number(y) {
-                        if x <= y { pc = target.to_u64() }
+                        if x <= y { pc += skip.to_u64() }
                         continue
                     }
                 }
-                .JumpUnlessLessConstant { left, constant, target } => {
+                .JumpUnlessLessConstant { left, constant, skip } => {
                     if registers[left] is .Number(x) && constants[constant] is .Number(y) {
-                        if !(x < y) { pc = target.to_u64() }
+                        if !(x < y) { pc += skip.to_u64() }
                         continue
                     }
                 }
-                .JumpUnlessLessEqualConstant { left, constant, target } => {
+                .JumpUnlessLessEqualConstant { left, constant, skip } => {
                     if registers[left] is .Number(x) && constants[constant] is .Number(y) {
-                        if !(x <= y) { pc = target.to_u64() }
+                        if !(x <= y) { pc += skip.to_u64() }
                         continue
                     }
                 }
-                .JumpUnlessGreaterConstant { left, constant, target } => {
+                .JumpUnlessGreaterConstant { left, constant, skip } => {
                     if registers[left] is .Number(x) && constants[constant] is .Number(y) {
-                        if !(x > y) { pc = target.to_u64() }
+                        if !(x > y) { pc += skip.to_u64() }
                         continue
                     }
                 }
-                .JumpUnlessGreaterEqualConstant { left, constant, target } => {
+                .JumpUnlessGreaterEqualConstant { left, constant, skip } => {
                     if registers[left] is .Number(x) && constants[constant] is .Number(y) {
-                        if !(x >= y) { pc = target.to_u64() }
+                        if !(x >= y) { pc += skip.to_u64() }
                         continue
                     }
                 }
                 // Only two different tables or two different objects can have an `__eq` that matters.
-                .JumpUnlessEqual { left, right, target } => {
+                .JumpUnlessEqual { left, right, skip } => {
                     if registers[left] == registers[right] { continue }
-                    if !may_have_equal(registers[left], registers[right]) { pc = target.to_u64(); continue }
+                    if !may_have_equal(registers[left], registers[right]) { pc += skip.to_u64(); continue }
                 }
-                .JumpIfEqual { left, right, target } => {
-                    if registers[left] == registers[right] { pc = target.to_u64(); continue }
+                .JumpIfEqual { left, right, skip } => {
+                    if registers[left] == registers[right] { pc += skip.to_u64(); continue }
                     if !may_have_equal(registers[left], registers[right]) { continue }
                 }
-                .JumpUnlessEqualConstant { left, constant, target } => {
-                    if registers[left] != constants[constant] { pc = target.to_u64() }
+                .JumpUnlessEqualConstant { left, constant, skip } => {
+                    if registers[left] != constants[constant] { pc += skip.to_u64() }
                     continue
                 }
-                .JumpIfEqualConstant { left, constant, target } => {
-                    if registers[left] == constants[constant] { pc = target.to_u64() }
+                .JumpIfEqualConstant { left, constant, skip } => {
+                    if registers[left] == constants[constant] { pc += skip.to_u64() }
                     continue
                 }
 

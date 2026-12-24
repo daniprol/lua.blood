@@ -147,15 +147,36 @@ test "fields and items" {
         local t, i
         t.name = t[i]
         t["two words"] = t[1].x
+        t[2] = i
+        t[i] = true
         """, """
         0 LoadNil: t, i = nil
         1 GetIndex: r2 = t[i]
         2 SetField: t.name = r2
-        3 LoadConstant: r3 = 1
-        4 GetIndex: r2 = t[r3]
-        5 GetField: r2 = r2.x
-        6 SetField: t["two words"] = r2
-        7 Return: return
+        3 GetItem: r2 = t[1]
+        4 GetField: r2 = r2.x
+        5 SetField: t["two words"] = r2
+        6 SetItem: t[2] = i
+        7 SetIndexConstant: t[i] = true
+        8 Return: return
+        """)?
+}
+
+test "only whole numbers from 1 to 65535 are items" {
+    expect_code("""
+        local t
+        return t[65535], t[0], t[1.5], t[65536]
+        """, """
+        0 LoadNil: t = nil
+        1 GetItem: r1 = t[65535]
+        2 LoadConstant: r3 = 0
+        3 GetIndex: r2 = t[r3]
+        4 LoadConstant: r4 = 1.5
+        5 GetIndex: r3 = t[r4]
+        6 LoadConstant: r5 = 65536
+        7 GetIndex: r4 = t[r5]
+        8 Return: return r1, r2, r3, r4
+        9 Return: return
         """)?
 }
 
@@ -260,12 +281,11 @@ test "constructors" {
         3 LoadConstant: r3 = 30
         4 SetField: r0.x = r3
         5 GetGlobal: r3 = global f
-        6 LoadConstant: r4 = 40
-        7 SetIndex: r0[r3] = r4
-        8 GetGlobal: r3 = global f
-        9 Call: r3 and up = r3()
-        10 SetList: r0[1] and up = r1 and up
-        11 Return: return
+        6 SetIndexConstant: r0[r3] = 40
+        7 GetGlobal: r3 = global f
+        8 Call: r3 and up = r3()
+        9 SetList: r0[1] and up = r1 and up
+        10 Return: return
         """)?
 }
 
