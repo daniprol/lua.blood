@@ -1,0 +1,137 @@
+/// Calls, and lists of values such as arguments.
+///
+/// A call wants the function and its arguments side by side, on top of all other registers:
+///
+///     f(a, g())
+///
+///     register   3   4   5    6 ...
+///                f   a   g                Call  function 5, arguments 0, results OPEN
+///                f   a   all of g()       Call  function 3, arguments OPEN, results 0
+///
+/// The last value of a list can stand for any number of values: a call gives all its results, and
+/// `...` all its values. Such a value is called open here. How many there are is only known when the
+/// script runs. The instruction that makes them notes it in the thread, and the very next instruction
+/// uses it.
+namespace luna
+
+/// Whether an expression gives as many values as it has when it's last in a list. `(f())` doesn't.
+pub fn is_open(expression: Expression) -> bool {
+    match expression.kind {
+        .Call { .. } | .MethodCall { .. } | .Varargs => true
+        _ => false
+    }
+}
+
+/// Puts all values of a list in new registers, side by side. Answers how many there are, or `OPEN`.
+pub fn Compiler.values(mut compiler: Compiler, expressions: Vec<Expression>) -> u16 fails { SyntaxError } {
+    let count = expressions.len()
+    for i in 0..count {
+        if i + 1 == count && is_open(expressions[i]) {
+            compiler.open_value(expressions[i], OPEN)?
+            return OPEN
+        }
+        let _ = compiler.new_value(expressions[i])?
+    }
+    count.to_u16()
+}
+
+/// Puts exactly `wanted` values in new registers, as for `local a, b = f()`: nil for values that are
+/// missing, and values too many are computed, because that may do something, and dropped.
+pub fn Compiler.exactly(mut compiler: Compiler, expressions: Vec<Expression>, wanted: u64) fails { SyntaxError } {
+    let end = compiler.current.free + wanted
+    let count = expressions.len()
+    for i in 0..count {
+        let missing = end - compiler.current.free
+        if i + 1 == count && is_open(expressions[i]) && missing != 1 {
+            compiler.open_value(expressions[i], missing.to_u16())?
+            compiler.current.free = end
+            return
+        }
+        let _ = compiler.new_value(expressions[i])?
+        if missing == 0 { compiler.current.free = end }
+    }
+    if compiler.current.free < end {
+        let missing = end - compiler.current.free
+        let first = compiler.take(missing)?
+        compiler.emit(.LoadNil { first, count: missing.to_u16() }, compiler.line)
+    }
+}
+
+/// Puts `count` values of a call or of `...` in new registers.
+pub fn Compiler.open_value(mut compiler: Compiler, expression: Expression, count: u16) fails { SyntaxError } {
+    if !(expression.kind is .Varargs) { return compiler.call(expression, count)? }
+    let to = compiler.take(if count == OPEN { 1 } else { count.to_u64() })?
+    compiler.emit(.Varargs { to, count }, expression.line)
+}
+
+/// Emits a call that is a whole statement or an open value. Its first `results` results start at the
+/// first free register.
+pub fn Compiler.call(mut compiler: Compiler, call: Expression, results: u16) fails { SyntaxError } {
+    let base = compiler.take(1)?
+    let left = compiler.function_or_object(call, base)?
+    compiler.call_with(call, left, base, results)?
+    compiler.current.free = base.to_u64() + if results == OPEN { 0 } else { results.to_u64() }
+}
+
+/// `return f(x)`, where the called function takes the place of the running one.
+pub fn Compiler.tail_call(mut compiler: Compiler, call: Expression) fails { SyntaxError } {
+    let base = compiler.take(1)?
+    let left = compiler.function_or_object(call, base)?
+    let arguments = compiler.arguments(call, left, base)?
+    compiler.emit(.TailCall { function: base, arguments }, call.line)
+}
+
+/// What a call starts with: `f` of `f(x)`, `object` of `object:name(x)`.
+priv fn Compiler.function_or_object(mut compiler: Compiler, call: Expression, to: u16) -> Operand fails { SyntaxError } {
+    match call.kind {
+        .Call { function, .. } => compiler.value(function, to)?
+        .MethodCall { object, .. } => compiler.value(object, to)?
+        _ => .Constant(.Nil)
+    }
+}
+
+/// Emits a call of which the function or object, `left`, was computed already. `base` is the topmost
+/// scratch register. The results start there.
+pub fn Compiler.call_with(mut compiler: Compiler, call: Expression, left: Operand, base: u16, results: u16) fails { SyntaxError } {
+    let arguments = compiler.arguments(call, left, base)?
+    // The results may need more registers than the arguments did.
+    let end = base.to_u64() + if results == OPEN { 0 } else { results.to_u64() }
+    if end > compiler.current.free { let _ = compiler.take(end - compiler.current.free)? }
+    // The line of the call, although the arguments may have taken more lines.
+    compiler.emit(.Call { function: base, arguments, results }, call.line)
+}
+
+/// Puts the function in `base`, and the arguments after it. Answers how many, or `OPEN`.
+priv fn Compiler.arguments(mut compiler: Compiler, call: Expression, left: Operand, base: u16) -> u16 fails { SyntaxError } {
+    match call.kind {
+        .Call { arguments, .. } => {
+            compiler.load(left, base, call.line)
+            compiler.values(arguments)?
+        }
+        .MethodCall { name, arguments, .. } => {
+            compiler.method(left, name, base, call.line)?
+            let count = compiler.values(arguments)?
+            // The object is an argument too.
+            if count == OPEN { OPEN } else { count + 1 }
+        }
+        _ => 0
+    }
+}
+
+/// base = object.name, and the register after it = object.
+priv fn Compiler.method(mut compiler: Compiler, object: Operand, name: str, base: u16, line: u32) fails { SyntaxError } {
+    let key: Operand = .Constant(compiler.text(name))
+    if compiler.field_name(key) is .Some(constant) {
+        // The object isn't needed after this, so if it has to be loaded, `base` will do.
+        let register = if object is .Register(own) { own } else { base }
+        compiler.load(object, register, line)
+        compiler.emit(.GetMethod { to: base, object: register, name: constant }, line)
+        compiler.take(1)?
+        return
+    }
+    let argument = compiler.take(1)?
+    compiler.load(object, argument, line)
+    let kept = compiler.current.free
+    compiler.get_index(base, .Register(argument), key, line)?
+    compiler.current.free = kept
+}

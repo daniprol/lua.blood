@@ -1,0 +1,126 @@
+/// The compiler: from the syntax tree to instructions for the virtual machine.
+///
+///     local function add(a, b) return a + b end
+///
+///     Add      to 2, left 0, right 1       a is in register 0, b in 1
+///     Return   first 2, count 1
+///
+/// It walks over the tree once and emits instructions on the way. Where to read on:
+///
+///     emitter.blood        the function being compiled: its instructions, constants and jumps
+///     registers.blood      which registers are in use, and which variable lives in which
+///     statements.blood     one function for each kind of statement; loops are in loops.blood
+///     expressions.blood    values; calls.blood and constructors.blood have the longer cases
+///     conditions.blood     `if`, `and`, `or`, comparisons: code that jumps instead of making a value
+///     listing.blood        prints the result
+///
+/// The walk doesn't touch the heap. Until it's done, a `TextId` is a position in `Compiler.texts` and
+/// a `PrototypeId` a position in `Compiler.finished`. `move_to_heap` then puts the real ids there. So
+/// a script with a mistake leaves nothing behind.
+namespace luna
+
+/// The state of the walk. Only the files in this folder use it; `compile` is the way in.
+pub struct Compiler {
+    /// What error messages call the script.
+    pub chunk: str
+    /// All local variables of the script. A `LocalId` is a position in this list.
+    pub variables: Vec<Variable>
+    /// The function being compiled.
+    pub current: Emitter
+    /// The functions around it, the outermost first.
+    pub outer: Vec<Emitter> = []
+    /// Functions that are done. An inner function is done before the one around it.
+    pub finished: Vec<Prototype> = []
+    /// Every text of the script, numbered in the order in which they came.
+    pub texts: Map<Vec<u8>, ()> = Map.new()
+    /// The line of the statement being compiled, to report that a limit was reached.
+    pub line: u32 = 0
+}
+
+/// A local variable of the script, and where it lives once its declaration was compiled.
+priv struct Variable {
+    pub name: str
+    /// If so its register holds a cell, and the cell holds the value.
+    pub is_captured: bool
+    /// How many functions are around the one that declares it.
+    pub depth: u64 = 0
+    pub register: u16 = 0
+}
+
+/// Compiles a script and stores its functions in `prototypes`. The answer is the main function.
+pub fn compile(tree: Tree, chunk: str, mut heap: Heap, mut prototypes: Pool<Prototype>) -> PrototypeId fails { SyntaxError } {
+    let variables: Vec<Variable> = []
+    for local in tree.locals {
+        variables.push(Variable { name: local.name.clone(), is_captured: local.is_captured })
+    }
+    let compiler = Compiler {
+        chunk: chunk.clone()
+        variables: move variables
+        current: Emitter.new(tree.main, chunk)
+    }
+    compiler.function_body(tree.main)?
+    let Compiler { current, finished, texts, .. } = move compiler
+    finished.push(move current.prototype)
+    move_to_heap(move finished, texts.keys_view(), mut heap, mut prototypes)
+}
+
+/// Compiles a function inside the current one. Answers its number for `MakeClosure`.
+pub fn Compiler.inner_function(mut compiler: Compiler, function: FunctionBody) -> u16 fails { SyntaxError } {
+    let line = compiler.line
+    // `replace` puts the new emitter in `current` and answers what was there.
+    let around = std.mem.replace(mut compiler.current, move Emitter.new(function, compiler.chunk))
+    compiler.outer.push(move around)
+    compiler.function_body(function)?
+    // Now the other way round: the function around this one is the current one again.
+    if compiler.outer.try_pop() is .Some(around) {
+        let done = std.mem.replace(mut compiler.current, move around)
+        compiler.finished.push(move done.prototype)
+    }
+    compiler.line = line
+
+    let number = compiler.current.prototype.functions.len()
+    if number > std.u16.MAX.to_u64() { fail compiler.over_limit(compiler.current, "65536 functions inside it") }
+    compiler.current.prototype.functions.push(PrototypeId { index: (compiler.finished.len() - 1).to_u32() })
+    number.to_u16()
+}
+
+priv fn Compiler.function_body(mut compiler: Compiler, function: FunctionBody) fails { SyntaxError } {
+    compiler.line = function.line
+    let scope = compiler.open_scope()
+    // The caller has put the arguments in the first registers.
+    let first = compiler.take(function.parameters.len())?
+    compiler.declare(function.parameters, first, function.line)
+    compiler.statements(function.body)?
+    // Also when the script ends with `return` itself. So a jump to the end always has a place to go.
+    compiler.emit(.Return { first: 0, count: 0 }, function.end_line)
+    compiler.close_scope(scope)
+    compiler.resolve_gotos()?
+}
+
+/// Puts everything in the heap, with the ids that it has there.
+priv fn move_to_heap(move finished: Vec<Prototype>, all_texts: [Vec<u8>], mut heap: Heap, mut prototypes: Pool<Prototype>) -> PrototypeId {
+    let texts: Vec<TextId> = []
+    for bytes in all_texts { texts.push(heap.text(bytes)) }
+
+    let ids: Vec<PrototypeId> = []
+    for prototype in move finished {
+        for constant in mut prototype.constants {
+            if constant is .Text(id) { constant = .Text(texts[id.index]) }
+        }
+        // Inner functions come first in `finished`, so their real ids are known already.
+        for function in mut prototype.functions { function = ids[function.index] }
+        ids.push(PrototypeId { index: prototypes.add(move prototype) })
+    }
+    ids[ids.len() - 1]
+}
+
+/// The error for a function that is right, but too big for the operands of the instructions.
+pub fn Compiler.over_limit(compiler: Compiler, emitter: Emitter, limit: str) -> SyntaxError {
+    let line = emitter.prototype.line
+    let who = if line == 0 { "main function" } else { "function at line $line" }
+    compiler.mistake(compiler.line, "$who has more than $limit")
+}
+
+pub fn Compiler.mistake(compiler: Compiler, line: u32, message: str) -> SyntaxError {
+    syntax_error(compiler.chunk, line, message, .None)
+}

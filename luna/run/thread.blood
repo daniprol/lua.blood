@@ -1,0 +1,101 @@
+/// One line of execution: the main script or a coroutine. It has a stack of values and a list of the
+/// calls that are going on.
+///
+/// Every Lua function works on a row of registers. The rows of all running calls lie on one stack. A
+/// call lays the new row over the arguments, so passing them copies nothing. While `f(1, 2)` runs:
+///
+///     caller's registers:  | 0 | 1 | f | 1 | 2 | ...
+///     registers of f:                  | 0 | 1 | 2 | 3 | ...
+///                                  ^start
+///                                      ^base            ^top
+///
+/// **A Lua call never makes Blood call itself.** It adds a `Frame` to the list, and the same loop goes on
+/// with it. So the state of a script is plain data. That is why a coroutine can be put aside, an error
+/// can jump out of ten functions, and a deep recursion can't overflow Blood's own stack.
+namespace luna
+
+pub struct Thread {
+    pub stack: Vec<Value> = []
+    pub frames: Vec<Frame> = []
+    /// Where the values of the last instruction with an `OPEN` count end.
+    pub open_end: u64 = 0
+    /// The first stack slot that nothing uses, while a function written in Blood runs. If it calls a
+    /// function in turn, that one goes here.
+    pub free: u64 = 0
+    /// How many of the frames are `.Boundary`. The coroutine can't yield while there are any.
+    pub boundaries: u64 = 0
+}
+
+/// A call that is going on.
+@derive(Copy)
+pub struct Frame {
+    pub kind: FrameKind
+    /// What to do with the results when it's done.
+    pub then: Then
+    /// Which function runs, and the number of its next instruction.
+    pub function: FunctionId = FunctionId { index: 0 }
+    pub next: u32 = 0
+    /// Where the function itself lies on the stack.
+    pub start: u32
+    /// Its registers are `stack[base..top]`.
+    pub base: u32
+    pub top: u32
+}
+
+@derive(Copy, Eq)
+pub enum FrameKind {
+    /// A Lua function.
+    Script
+    /// A `pcall` or `xpcall` that waits for the function that it called. Errors stop here. The message
+    /// handler of `xpcall` is in `stack[base]`; for `pcall` that is nil.
+    Protected
+    /// Blood called the function above, and waits. Results and errors go there.
+    Boundary
+}
+
+/// What happens with the results of a call.
+@derive(Copy)
+pub enum Then {
+    /// Put them in the caller's registers from `first` on. `count` may be `OPEN`.
+    Store { first: u16, count: u16 }
+    /// It was a metamethod for a comparison. The caller jumps to `target` if the answer is `expected`.
+    Branch { expected: bool, target: u16 }
+    /// It was `__concat` for the last two of several values. Put the result in their place and join the
+    /// `count` values that are left.
+    Concat { count: u16 }
+    /// It was `__newindex`, which gives no result.
+    Discard
+    /// The caller has nothing more to do itself: its own results are those of this call. `pcall` puts
+    /// `true` in front. This is also how `return f(x)` works if `f` is written in Blood.
+    Pass
+    /// It was the message handler of `xpcall`, called on top of the frames that failed. Now remove those.
+    Handled
+}
+
+/// How many values the stack has room for at first.
+const FIRST_STACK: u64 = 256
+
+pub fn Thread.new() -> Thread { Thread { stack: Vec.filled(FIRST_STACK, .Nil) } }
+
+/// The frame that runs now. There has to be one.
+@inline
+pub fn Thread.frame(thread: Thread) -> Frame { thread.frames[thread.frames.len() - 1] }
+
+/// Makes sure that `stack[0..size]` exists.
+@inline
+pub fn Thread.reserve(mut thread: Thread, size: u64) {
+    if size > thread.stack.len() { thread.grow(size) }
+}
+
+@cold
+priv fn Thread.grow(mut thread: Thread, size: u64) {
+    // Twice as much as asked for, so that this happens rarely.
+    thread.stack.reserve(size * 2 - thread.stack.len())
+    while thread.stack.len() < size * 2 { thread.stack.push(.Nil) }
+}
+
+/// Where the values that are in use end. The garbage collector looks at everything below.
+pub fn Thread.used(thread: Thread) -> u64 {
+    let top = if thread.frames.is_empty() { 0 } else { thread.frame().top.to_u64() }
+    std.num.min(std.num.max(top, std.num.max(thread.free, thread.open_end)), thread.stack.len())
+}

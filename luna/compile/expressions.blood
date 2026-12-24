@@ -1,0 +1,207 @@
+/// Expressions: code that makes a value.
+///
+///     x = a.b + 1             x is in register 0, a in 1
+///
+///     GetField      to 2, table 1, name "b"
+///     AddConstant   to 0, left 2, constant 1
+///
+/// The result goes straight to where it's wanted, here `x`, without a detour over a scratch register.
+/// Every function that takes `to` follows one rule for that:
+///
+///     Either `to` is the topmost scratch register, and may be used halfway. Or it's the register of a
+///     variable. The expression may still read that, so only the last instruction may write to it.
+namespace luna
+
+/// Works out `expression` and puts it in register `to`.
+pub fn Compiler.expression(mut compiler: Compiler, expression: Expression, to: u16) fails { SyntaxError } {
+    let value = compiler.value(expression, to)?
+    compiler.load(value, to, expression.line)
+}
+
+/// Works out `expression`. If that takes instructions, the result is in `to`. If not, because it's a
+/// constant or a variable, the answer says where the value is.
+///
+/// Expressions can be long on the left side: a file may have thousands of terms in one sum. In the
+/// tree each of them is one level deeper:
+///
+///     1 + a + b + c       is       ((1 + a) + b) + c
+///
+/// Blood ends the whole program if functions call each other too deeply. So this first walks down the
+/// left side in a loop and notes what it passes, then computes from the innermost one to the outermost.
+pub fn Compiler.value(mut compiler: Compiler, expression: Expression, to: u16) -> Operand fails { SyntaxError } {
+    let chain: Vec<view Expression> = []
+    let inner: view Expression = without_parentheses(expression)
+    chain.push(inner)
+    while left_side(inner) is .Some(left) {
+        inner = left
+        chain.push(inner)
+    }
+
+    let before = compiler.current.free
+    let left: Operand = .Constant(.Nil)      // The innermost has no left side and doesn't look at this.
+    let position = chain.len()
+    while position > 0 {
+        position -= 1
+        let target = if position == 0 { to } else { compiler.top_register(left, to)? }
+        left = compiler.one_expression(chain[position], left, target)?
+        // Free everything except the result.
+        let is_on_top = left is .Register(register) && register.to_u64() >= before
+        compiler.current.free = if is_on_top { before + 1 } else { before }
+    }
+    compiler.current.free = before
+    left
+}
+
+/// The part of an expression that is computed first, if there is one.
+priv fn left_side(expression: Expression) -> Option<view Expression> {
+    match expression.kind {
+        // `..` has a rule of its own, see `concat`.
+        .Binary { operator, left, .. } => if operator == .Concat { .None } else { .Some(left) }
+        .Index { object, .. } => .Some(object)
+        .Call { function, .. } => .Some(function)
+        .MethodCall { object, .. } => .Some(object)
+        .Parenthesized(inner) => .Some(inner)
+        _ => .None
+    }
+}
+
+pub fn without_parentheses(expression: Expression) -> view Expression {
+    let inner: view Expression = expression
+    while inside_parentheses(inner) is .Some(next) { inner = next }
+    inner
+}
+
+priv fn inside_parentheses(expression: Expression) -> Option<view Expression> {
+    if expression.kind is .Parenthesized(inner) { .Some(inner) } else { .None }
+}
+
+/// One step of `value`: computes `expression`, of which the left side was computed already.
+priv fn Compiler.one_expression(mut compiler: Compiler, expression: Expression, left: Operand, to: u16) -> Operand fails { SyntaxError } {
+    let line = expression.line
+    match expression.kind {
+        .Nil => return .Constant(.Nil)
+        .True => return .Constant(.Bool(true))
+        .False => return .Constant(.Bool(false))
+        .Number(x) => return .Constant(.Number(x))
+        .Text(bytes) => return .Constant(compiler.text(bytes))
+        .Parenthesized(_) => return left
+        .Local(id) => return compiler.variable(id, to, line)?
+        .Global(name) => {
+            let name = compiler.global_name(name)?
+            compiler.emit(.GetGlobal { to, name }, line)
+        }
+        .Varargs => compiler.emit(.Varargs { to, count: 1 }, line)
+        .Function(function) => {
+            let number = compiler.inner_function(function)?
+            compiler.emit(.MakeClosure { to, function: number }, function.line)
+        }
+        .Index { key, .. } => {
+            let key = compiler.operand(key)?
+            compiler.get_index(to, left, key, line)?
+        }
+        .Call { .. } | .MethodCall { .. } => {
+            let base = compiler.top_register(left, to)?
+            compiler.call_with(expression, left, base, 1)?
+            compiler.load(.Register(base), to, line)
+        }
+        .Table(items) => compiler.table(items, to, line)?
+        .Unary { operator, operand } => return compiler.unary(operator, operand, to, line)?
+        .Binary { operator, right, .. } => return compiler.binary(expression, operator, left, right, to)?
+        .And { .. } | .Or { .. } => compiler.logical(expression, to)?
+    }
+    .Register(to)
+}
+
+/// Where the value of a local variable is.
+priv fn Compiler.variable(mut compiler: Compiler, id: LocalId, to: u16, line: u32) -> Operand fails { SyntaxError } {
+    if !compiler.is_own(id) {
+        let index = compiler.capture(id)?
+        compiler.emit(.GetCaptured { to, index }, line)
+        return .Register(to)
+    }
+    let variable: view Variable = compiler.variables[id.index]
+    if variable.is_captured { .Cell(variable.register) } else { .Register(variable.register) }
+}
+
+/// to = object[index]
+pub fn Compiler.get_index(mut compiler: Compiler, to: u16, object: Operand, index: Operand, line: u32) fails { SyntaxError } {
+    if compiler.field_name(index) is .Some(name) {
+        let table = compiler.in_register(object, line)?
+        compiler.emit(.GetField { to, table, name }, line)
+        return
+    }
+    let table = compiler.in_register(object, line)?
+    let key = compiler.in_register(index, line)?
+    compiler.emit(.GetIndex { to, table, key }, line)
+}
+
+/// If the key is a text, as in `t.name`, the number of its constant.
+pub fn Compiler.field_name(mut compiler: Compiler, key: Operand) -> Option<u16> {
+    match key {
+        .Constant(.Text(id)) => compiler.small_constant(.Text(id))
+        _ => .None
+    }
+}
+
+// ---- Operators ----
+
+priv fn Compiler.unary(mut compiler: Compiler, operator: UnaryOperator, inner: Expression, to: u16, line: u32) -> Operand fails { SyntaxError } {
+    if operator == .Not && needs_jumps(inner) {
+        let jumps: Vec<u64> = []
+        compiler.jump_when(inner, true, mut jumps)?
+        compiler.true_unless(jumps, to, line)?
+        return .Register(to)
+    }
+    let operand = compiler.operand(inner)?
+    match (operator, operand) {
+        (.Negate, .Constant(.Number(x))) => return .Constant(.Number(-x))
+        (.Not, .Constant(value)) => return .Constant(.Bool(!value.is_true()))
+        _ => {}
+    }
+    let from = compiler.in_register(operand, line)?
+    compiler.emit(match operator {
+        .Negate => .Negate { to, from }
+        .Not => .Not { to, from }
+        .Length => .Length { to, from }
+    }, line)
+    .Register(to)
+}
+
+priv fn Compiler.binary(mut compiler: Compiler, expression: Expression, operator: BinaryOperator, left: Operand, right_side: Expression, to: u16) -> Operand fails { SyntaxError } {
+    if operator == .Concat {
+        compiler.concat(expression, to)?
+        return .Register(to)
+    }
+    let right = compiler.operand(right_side)?
+    if is_comparison(operator) {
+        let jumps: Vec<u64> = []
+        compiler.jump_on_comparison(operator, left, right, false, expression.line, mut jumps)?
+        compiler.true_unless(jumps, to, expression.line)?
+        return .Register(to)
+    }
+    compiler.arithmetic(operator, left, right, to, expression.line)?
+}
+
+/// `a .. b .. c` groups to the right, `a .. (b .. c)`. But it's one instruction for all of them, with
+/// its operands side by side. Joining two at a time would copy the long text at the end again and again.
+priv fn Compiler.concat(mut compiler: Compiler, expression: Expression, to: u16) fails { SyntaxError } {
+    let first = if compiler.is_scratch(to) { to } else { compiler.take(1)? }
+    let register = first
+    let count: u16 = 1
+    let rest: view Expression = expression
+    while sides_of_concat(rest) is .Some((left, right)) {
+        compiler.expression(left, register)?
+        register = compiler.take(1)?
+        count += 1
+        rest = right
+    }
+    compiler.expression(rest, register)?
+    compiler.emit(.Concat { to, first, count }, expression.line)
+}
+
+priv fn sides_of_concat(expression: Expression) -> Option<(view Expression, view Expression)> {
+    match expression.kind {
+        .Binary { operator, left, right } if operator == .Concat => .Some((left, right))
+        _ => .None
+    }
+}

@@ -1,0 +1,429 @@
+/// The lexer: turns the source text into tokens, one at a time.
+///
+///     let lexer = Lexer.new(b"x = 1 -- one", "game.lua")
+///     lexer.next()?        // Name
+///     lexer.next()?        // Assign
+///     lexer.next()?        // Number(1.0)
+///     lexer.next()?        // EndOfFile, from now on
+///
+/// It walks through the bytes from start to end and never goes back. Most of this file is about
+/// texts, since `"..."` has many escapes and `[[...]]` can hold anything.
+///
+/// Relies on `token.blood` for what a token is and `number.blood` for reading numbers.
+namespace luna
+
+pub struct Lexer {
+    /// Borrowed, not copied: `[u8]` is a view of bytes that someone else owns. Blood checks that a
+    /// lexer isn't used any longer than its source.
+    pub source: [u8]
+    /// The label of the script, for error messages.
+    priv chunk: str
+    /// Where the next byte to read is.
+    priv position: u64 = 0
+    priv line: u32 = 1
+}
+
+pub fn Lexer.new(source: [u8], chunk: str) -> Lexer {
+    let lexer = Lexer { source, chunk: chunk.clone() }
+    // Some editors put three invisible bytes in front to say that the file is UTF-8.
+    if source.starts_with(b"\xef\xbb\xbf") { lexer.position = 3 }
+    // Unix systems read a first line such as `#!/usr/bin/lua` to know which program runs the file.
+    if lexer.peek(0) == '#' { lexer.skip_line() }
+    lexer
+}
+
+/// Reads the next token.
+pub fn Lexer.next(mut lexer: Lexer) -> Token fails { SyntaxError } {
+    lexer.skip_spaces_and_comments()?
+    let start = lexer.position
+    if start >= lexer.source.len() {
+        return Token { kind: .EndOfFile, line: lexer.line, start, end: start }
+    }
+    let byte = lexer.source[start]
+    if byte == '"' || byte == '\'' { return lexer.quoted_text(byte)? }
+    if byte == '[' {
+        if lexer.long_bracket_level()? is .Some(level) { return lexer.long_text(level)? }
+    }
+
+    let kind = if is_digit(byte) || (byte == '.' && is_digit(lexer.peek(1))) {
+        lexer.number()?
+    } else if is_name_byte(byte) {
+        lexer.word()
+    } else {
+        lexer.sign(byte)
+    }
+    Token { kind, line: lexer.line, start, end: lexer.position }
+}
+
+/// The byte that is `distance` further on, or 0 after the end.
+///
+/// A script may contain a real 0 as well. That does no harm where this is used: neither can be part
+/// of a number, a name or a sign. Where it does matter, look at `position` too.
+@inline
+priv fn Lexer.peek(lexer: Lexer, distance: u64) -> u8 {
+    let at = lexer.position + distance
+    if at < lexer.source.len() { lexer.source[at] } else { 0 }
+}
+
+// ---- Between tokens ----
+
+priv fn Lexer.skip_spaces_and_comments(mut lexer: Lexer) fails { SyntaxError } {
+    loop {
+        let byte = lexer.peek(0)
+        if byte == '\n' || byte == '\r' {
+            lexer.skip_line_end()
+        } else if is_space(byte) {
+            lexer.position += 1
+        } else if byte == '-' && lexer.peek(1) == '-' {
+            lexer.skip_comment()?
+        } else {
+            return
+        }
+    }
+}
+
+/// Skips `-- to the end of the line` or `--[[ to the closing brackets ]]`.
+priv fn Lexer.skip_comment(mut lexer: Lexer) fails { SyntaxError } {
+    lexer.position += 2
+    if lexer.peek(0) == '[' && lexer.bracket_after_equals_signs('[') is .Some(level) {
+        lexer.skip_long_brackets(level, "comment")?
+        return
+    }
+    lexer.skip_line()
+}
+
+/// Skips what is left of this line, but not the line end itself.
+priv fn Lexer.skip_line(mut lexer: Lexer) {
+    let rest = lexer.source[lexer.position..]
+    lexer.position += std.bytes.find_any2(rest, '\n', '\r') ?? rest.len()
+}
+
+/// Skips one line end. Windows ends a line with two bytes, `\r\n`, and that counts as one.
+priv fn Lexer.skip_line_end(mut lexer: Lexer) {
+    let first = lexer.peek(0)
+    let second = lexer.peek(1)
+    let is_pair = (second == '\n' || second == '\r') && second != first
+    lexer.position += if is_pair { 2 } else { 1 }
+    lexer.line += 1
+}
+
+// ---- Words, numbers and signs ----
+
+priv fn Lexer.word(mut lexer: Lexer) -> TokenKind {
+    let start = lexer.position
+    while is_name_byte(lexer.peek(0)) { lexer.position += 1 }
+    kind_of_word(lexer.ascii(start, lexer.position))
+}
+
+/// The name that a token of kind `.Name` or `.Goto` stands for.
+pub fn Lexer.name_of(lexer: Lexer, token: Token) -> str { lexer.ascii(token.start, token.end) }
+
+/// Part of the source as a `str`, which has to be valid Unicode. Names only have ASCII characters,
+/// and those always are.
+priv fn Lexer.ascii(lexer: Lexer, start: u64, end: u64) -> str {
+    std.bytes.to_str_ascii(lexer.source[start..end]) ?? ""
+}
+
+/// Takes everything that could belong to a number and then looks if it is one. So `3x` is one wrong
+/// number, not the number 3 and the name x.
+priv fn Lexer.number(mut lexer: Lexer) -> TokenKind fails { SyntaxError } {
+    let start = lexer.position
+    let is_hexadecimal = lexer.peek(0) == '0' && (lexer.peek(1) == 'x' || lexer.peek(1) == 'X')
+    loop {
+        let byte = lexer.peek(0)
+        if !(is_name_byte(byte) || byte == '.') { break }
+        lexer.position += 1
+        // A sign belongs to the number only after the letter of an exponent, as in `1e-5`.
+        let starts_exponent = if is_hexadecimal { byte == 'p' || byte == 'P' } else { byte == 'e' || byte == 'E' }
+        let sign = lexer.peek(0)
+        if starts_exponent && (sign == '+' || sign == '-') { lexer.position += 1 }
+    }
+    let written = lexer.source[start..lexer.position]
+    let .Some(number) = parse_number(written) else {
+        fail lexer.error("malformed number", std.text.from_utf8_lossy(written))
+    }
+    .Number(number)
+}
+
+/// Reads an operator or a bracket. The longest one wins: `<=` is one sign, not `<` and `=`.
+priv fn Lexer.sign(mut lexer: Lexer, first: u8) -> TokenKind {
+    let second = lexer.peek(1)
+    let (kind, length): (TokenKind, u64) = match first {
+        '+' => (.Plus, 1)
+        '-' => (.Minus, 1)
+        '*' => (.Star, 1)
+        '/' if second == '/' => (.DoubleSlash, 2)
+        '/' => (.Slash, 1)
+        '%' => (.Percent, 1)
+        '^' => (.Caret, 1)
+        '#' => (.Hash, 1)
+        '=' if second == '=' => (.Equal, 2)
+        '=' => (.Assign, 1)
+        '~' if second == '=' => (.NotEqual, 2)
+        '<' if second == '=' => (.LessEqual, 2)
+        '<' => (.Less, 1)
+        '>' if second == '=' => (.GreaterEqual, 2)
+        '>' => (.Greater, 1)
+        '.' if second == '.' && lexer.peek(2) == '.' => (.ThreeDots, 3)
+        '.' if second == '.' => (.TwoDots, 2)
+        '.' => (.Dot, 1)
+        ':' if second == ':' => (.DoubleColon, 2)
+        ':' => (.Colon, 1)
+        ',' => (.Comma, 1)
+        ';' => (.Semicolon, 1)
+        '(' => (.OpenParenthesis, 1)
+        ')' => (.CloseParenthesis, 1)
+        '{' => (.OpenBrace, 1)
+        '}' => (.CloseBrace, 1)
+        '[' => (.OpenBracket, 1)
+        ']' => (.CloseBracket, 1)
+        _ => (.Unknown, 1)
+    }
+    lexer.position += length
+    kind
+}
+
+// ---- Texts in quotes ----
+
+/// Reads `"text"` or `'text'`.
+priv fn Lexer.quoted_text(mut lexer: Lexer, quote: u8) -> Token fails { SyntaxError } {
+    let start = lexer.position
+    lexer.position += 1
+    let text = std.bytes.Bytes.new()
+    loop {
+        // Most of a text is ordinary characters. Copying a run of them at once is faster.
+        let run_start = lexer.position
+        while is_ordinary(lexer.peek(0), quote) { lexer.position += 1 }
+        text.push_bytes(lexer.source[run_start..lexer.position])
+
+        if lexer.position >= lexer.source.len() { fail lexer.error("unfinished string", "<eof>") }
+        let byte = lexer.peek(0)
+        if byte == quote {
+            lexer.position += 1
+            return Token { kind: .Text, line: lexer.line, start, end: lexer.position, text: text.into_vec() }
+        }
+        if byte == '\\' {
+            lexer.escape(mut text, quote)?
+        } else if byte == 0 {
+            // A real 0 in the source. `is_ordinary` stops there, because `peek` says 0 at the end.
+            text.push_byte(0)
+            lexer.position += 1
+        } else {
+            fail lexer.error("unfinished string", text_so_far(quote, text))
+        }
+    }
+}
+
+priv fn is_ordinary(byte: u8, quote: u8) -> bool {
+    byte != quote && byte != '\\' && byte != '\n' && byte != '\r' && byte != 0
+}
+
+/// What an error message shows of a text that isn't finished.
+priv fn text_so_far(quote: u8, text: [u8]) -> str {
+    let shown = std.bytes.Bytes.new()
+    shown.push_byte(quote)
+    shown.push_bytes(text)
+    printable(shown)
+}
+
+/// Reads an escape, from the `\` on, and adds what it stands for to `text`.
+priv fn Lexer.escape(mut lexer: Lexer, mut text: std.bytes.Bytes, quote: u8) fails { SyntaxError } {
+    lexer.position += 1
+    let byte = lexer.peek(0)
+    if is_digit(byte) { return lexer.decimal_escape(mut text, quote)? }
+    if byte == '\n' || byte == '\r' {
+        // The text goes on on the next line. However the file ends its lines, Lua sees `\n`.
+        text.push_byte('\n')
+        lexer.skip_line_end()
+        return
+    }
+    // The script stops right after the `\`. `quoted_text` sees that too, and reports it.
+    if lexer.position >= lexer.source.len() { return }
+
+    lexer.position += 1
+    match byte {
+        'a' => text.push_byte(7)
+        'b' => text.push_byte(8)
+        'f' => text.push_byte(12)
+        'n' => text.push_byte('\n')
+        'r' => text.push_byte('\r')
+        't' => text.push_byte('\t')
+        'v' => text.push_byte(11)
+        '\\' | '"' | '\'' => text.push_byte(byte)
+        'x' => lexer.hexadecimal_escape(mut text, quote)?
+        'u' => lexer.unicode_escape(mut text, quote)?
+        'z' => lexer.skip_spaces()
+        _ => fail lexer.invalid_escape(quote, text)
+    }
+}
+
+priv fn Lexer.invalid_escape(lexer: Lexer, quote: u8, text: std.bytes.Bytes) -> SyntaxError {
+    lexer.error("invalid escape sequence", text_so_far(quote, text))
+}
+
+/// `\65`: the byte with that number. One to three digits, and at most 255.
+priv fn Lexer.decimal_escape(mut lexer: Lexer, mut text: std.bytes.Bytes, quote: u8) fails { SyntaxError } {
+    let value: u32 = 0
+    let count: u64 = 0
+    while count < 3 && is_digit(lexer.peek(0)) {
+        value = value * 10 + (lexer.peek(0) - '0').to_u32()
+        lexer.position += 1
+        count += 1
+    }
+    if value > 255 { fail lexer.invalid_escape(quote, text) }
+    text.push_byte(value.to_u8())
+}
+
+/// `\x41`: the byte with that number. Always two digits.
+priv fn Lexer.hexadecimal_escape(mut lexer: Lexer, mut text: std.bytes.Bytes, quote: u8) fails { SyntaxError } {
+    let .Some(high) = hexadecimal_value(lexer.peek(0)) else { fail lexer.invalid_escape(quote, text) }
+    let .Some(low) = hexadecimal_value(lexer.peek(1)) else { fail lexer.invalid_escape(quote, text) }
+    lexer.position += 2
+    text.push_byte(high * 16 + low)
+}
+
+/// The last character that Unicode has room for.
+priv const LAST_CHARACTER: u32 = 0x10ffff
+
+/// `\u{20ac}`: the character with that number in Unicode, here the euro sign, as UTF-8.
+priv fn Lexer.unicode_escape(mut lexer: Lexer, mut text: std.bytes.Bytes, quote: u8) fails { SyntaxError } {
+    if lexer.peek(0) != '{' { fail lexer.invalid_escape(quote, text) }
+    lexer.position += 1
+    let character: u32 = 0
+    loop {
+        let .Some(digit) = hexadecimal_value(lexer.peek(0)) else { fail lexer.invalid_escape(quote, text) }
+        lexer.position += 1
+        character = character * 16 + digit.to_u32()
+        if character > LAST_CHARACTER { fail lexer.invalid_escape(quote, text) }
+        if lexer.peek(0) == '}' { break }
+    }
+    lexer.position += 1
+    // These numbers are halves of a character in UTF-16, and mean nothing alone.
+    let is_half = character >= 0xd800 && character <= 0xdfff
+    if is_half { fail lexer.invalid_escape(quote, text) }
+    let _ = text.push_scalar(character)
+}
+
+/// `\z` leaves out all spaces and line ends that come after it.
+priv fn Lexer.skip_spaces(mut lexer: Lexer) {
+    while is_space(lexer.peek(0)) {
+        if lexer.peek(0) == '\n' || lexer.peek(0) == '\r' { lexer.skip_line_end() } else { lexer.position += 1 }
+    }
+}
+
+// ---- Texts in long brackets ----
+//
+// `[[ ... ]]` holds anything, over several lines and without escapes. For a text that contains `]]`
+// there is `[=[ ... ]=]`, with as many `=` as you like. Their number is called the level.
+
+/// Whether a long bracket starts here, at a `[`, and of which level. It doesn't move the lexer.
+priv fn Lexer.long_bracket_level(lexer: Lexer) -> Option<u64> fails { SyntaxError } {
+    if lexer.bracket_after_equals_signs('[') is .Some(level) { return .Some(level) }
+    // `[=` can't be anything else, so tell what is wrong. Real Lua shows the brackets so far.
+    if lexer.peek(1) == '=' {
+        let end = lexer.position + 1
+        while end < lexer.source.len() && lexer.source[end] == '=' { end += 1 }
+        fail lexer.error("invalid long string delimiter", printable(lexer.source[lexer.position..end]))
+    }
+    .None
+}
+
+/// Whether `bracket` follows on the byte here, with only `=` signs between them, and how many.
+priv fn Lexer.bracket_after_equals_signs(lexer: Lexer, bracket: u8) -> Option<u64> {
+    let level: u64 = 0
+    while lexer.peek(level + 1) == '=' { level += 1 }
+    if lexer.peek(level + 1) == bracket { .Some(level) } else { .None }
+}
+
+priv fn Lexer.long_text(mut lexer: Lexer, level: u64) -> Token fails { SyntaxError } {
+    let start = lexer.position
+    let inside = lexer.skip_long_brackets(level, "string")?
+    let text = with_plain_line_ends(inside)
+    Token { kind: .Text, line: lexer.line, start, end: lexer.position, text: move text }
+}
+
+/// Moves from the first `[` to after the last `]`, and lends what is between the brackets.
+///
+/// `what` is what the brackets hold, a "string" or a "comment", for the error message.
+priv fn Lexer.skip_long_brackets(mut lexer: Lexer, level: u64, what: str) -> [u8] fails { SyntaxError } {
+    lexer.position += level + 2
+    // A line end right after the brackets doesn't count, so that the text can start on its own line.
+    if lexer.peek(0) == '\n' || lexer.peek(0) == '\r' { lexer.skip_line_end() }
+    let start = lexer.position
+    while lexer.position < lexer.source.len() {
+        let byte = lexer.peek(0)
+        if byte == '\n' || byte == '\r' {
+            lexer.skip_line_end()
+        } else if byte == ']' && lexer.bracket_after_equals_signs(']') == .Some(level) {
+            let end = lexer.position
+            lexer.position += level + 2
+            return lexer.source[start..end]
+        } else {
+            lexer.position += 1
+        }
+    }
+    fail lexer.error("unfinished long $what", "<eof>")
+}
+
+/// Turns `\r\n` and `\r` into `\n`, so that a script means the same on every system.
+priv fn with_plain_line_ends(text: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let rest = text
+    while std.bytes.find_byte_opt(rest, '\r') is .Some(at) {
+        out.push_bytes(rest[..at])
+        out.push_byte('\n')
+        let is_pair = at + 1 < rest.len() && rest[at + 1] == '\n'
+        rest = rest[at + (if is_pair { 2 } else { 1 })..]
+    }
+    out.push_bytes(rest)
+    out.into_vec()
+}
+
+// ---- Errors ----
+
+/// An error on the line where the lexer is now.
+priv fn Lexer.error(lexer: Lexer, problem: str, near: str) -> SyntaxError {
+    syntax_error(lexer.chunk, lexer.line, problem, .Some(near.clone()))
+}
+
+/// How an error message shows a token: as it is in the source, but a text with its escapes replaced.
+pub fn Lexer.quote(lexer: Lexer, token: Token) -> str {
+    match token.kind {
+        .Name | .Number(_) => std.text.from_utf8_lossy(lexer.source[token.start..token.end])
+        .Text => lexer.quote_text(token)
+        .Unknown => lexer.quote_unknown(token)
+        _ => token.kind.spelling()
+    }
+}
+
+/// `"abc"` or `[==[abc]==]`: the text between the marks that it has in the source.
+priv fn Lexer.quote_text(lexer: Lexer, token: Token) -> str {
+    // The marks at both ends have the same length: a quote, or two brackets and the `=` signs.
+    let length: u64 = 1
+    if lexer.source[token.start] == '[' {
+        while lexer.source[token.start + length] == '=' { length += 1 }
+        length += 1
+    }
+    let shown = std.bytes.Bytes.new()
+    shown.push_bytes(lexer.source[token.start..token.start + length])
+    shown.push_bytes(token.text)
+    shown.push_bytes(lexer.source[token.end - length..token.end])
+    printable(shown)
+}
+
+/// A character that Lua doesn't know. The token is its first byte. Characters outside ASCII, such as
+/// a curly quote, have more, and are only readable with all of them.
+priv fn Lexer.quote_unknown(lexer: Lexer, token: Token) -> str {
+    let byte = lexer.source[token.start]
+    let is_control = byte < ' ' || byte == 127
+    if is_control { return "char($byte)" }
+    let length = std.bytes.utf8_step(lexer.source, token.start) ?? 1
+    std.text.from_utf8_lossy(lexer.source[token.start..token.start + length])
+}
+
+/// Bytes as a `str` for an error message. It stops at a 0, as real Lua does, and shows bytes that
+/// aren't valid Unicode as replacement characters.
+priv fn printable(bytes: [u8]) -> str {
+    let end = std.bytes.find_byte_opt(bytes, 0) ?? bytes.len()
+    std.text.from_utf8_lossy(bytes[..end])
+}

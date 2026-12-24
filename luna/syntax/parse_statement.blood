@@ -1,0 +1,378 @@
+/// Parsing statements: everything that does something, from `x = 1` to `while ... do ... end`.
+///
+/// `parse_statements` reads a list of them up to the word that ends the block, and calls one
+/// function for each kind of statement:
+///
+///     while x do        parse_statement sees `while` and calls parse_while, which reads
+///         x = f(x)        the condition with parse_expression, and
+///     end                 the body with parse_block, which calls parse_statements again
+///
+/// Relies on `parse_expression.blood` for the values, and on `scope.blood` and `label.blood` for what
+/// names and jumps mean.
+namespace luna
+
+/// Reads statements up to the end of the block, but not the word that ends it: `end`, `else`,
+/// `elseif`, `until`, or the end of the script. The caller knows which one has to be there.
+priv fn parse_statements(mut parser: Parser) -> Block fails { SyntaxError } {
+    parser.enter()?
+    let statements: Vec<Statement> = []
+    // Labels that nothing but other labels came after so far; see `check_jumps`.
+    let new_labels: Vec<LabelId> = []
+    loop {
+        if parser.accept(.Semicolon)? { continue }
+        let line = parser.token.line
+        if parser.is_at(.DoubleColon) {
+            let label = parse_label(mut parser)?
+            new_labels.push(label)
+            statements.push(Statement { line, kind: .Label(label) })
+            continue
+        }
+        check_jumps(parser, new_labels)?
+        new_labels.clear()
+        if is_at_block_end(parser) { break }
+
+        let kind = parse_statement(mut parser)?
+        let is_return = kind is .Return(_)
+        statements.push(Statement { line, kind: move kind })
+        if is_return {
+            // Nothing can come after `return`, so the caller will complain if the block goes on.
+            let _ = parser.accept(.Semicolon)?
+            break
+        }
+    }
+    parser.leave()
+    Block { statements: move statements, end_line: parser.token.line }
+}
+
+priv fn is_at_block_end(parser: Parser) -> bool {
+    match parser.token.kind {
+        .End | .Else | .ElseIf | .Until | .EndOfFile => true
+        _ => false
+    }
+}
+
+/// Reads the statements of a block with its own local variables.
+priv fn parse_block(mut parser: Parser, use: BlockUse) -> Block fails { SyntaxError } {
+    parser.scopes.open_block(use)
+    let block = parse_statements(mut parser)?
+    parser.scopes.close_block()
+    block
+}
+
+priv fn parse_statement(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    match parser.token.kind {
+        .Local => parse_local(mut parser)?
+        .If => parse_if(mut parser)?
+        .For => parse_for(mut parser)?
+        .While => parse_while(mut parser)?
+        .Repeat => parse_repeat(mut parser)?
+        .Do => parse_do(mut parser)?
+        .Function => parse_function_statement(mut parser)?
+        .Return => parse_return(mut parser)?
+        .Break => parse_break(mut parser)?
+        .Goto => if parser.peek()? == .Name { parse_goto(mut parser)? } else { parse_call_or_assignment(mut parser)? }
+        _ => parse_call_or_assignment(mut parser)?
+    }
+}
+
+// ---- Blocks and loops ----
+
+/// `do ... end`
+priv fn parse_do(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    let line = parser.token.line
+    parser.expect(.Do)?
+    let body = parse_block(mut parser, .Plain)?
+    parser.expect_closing(.End, .Do, line)?
+    .Do(move body)
+}
+
+/// `while condition do ... end`
+priv fn parse_while(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    let line = parser.token.line
+    parser.expect(.While)?
+    let condition = parse_expression(mut parser)?
+    parser.expect(.Do)?
+    let body = parse_block(mut parser, .LoopBody)?
+    parser.expect_closing(.End, .While, line)?
+    .While { condition: move condition, body: move body }
+}
+
+/// `repeat ... until condition`
+priv fn parse_repeat(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    let line = parser.token.line
+    parser.expect(.Repeat)?
+    // The block ends after the condition, because that can use the local variables of the body.
+    parser.scopes.open_block(.LoopBody)
+    let body = parse_statements(mut parser)?
+    parser.expect_closing(.Until, .Repeat, line)?
+    let condition = parse_expression(mut parser)?
+    parser.scopes.close_block()
+    .Repeat { body: move body, condition: move condition }
+}
+
+/// `if a then ... elseif b then ... else ... end`
+priv fn parse_if(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    let line = parser.token.line
+    let branches: Vec<Branch> = []
+    // Each turn begins at an `if` or an `elseif`.
+    loop {
+        parser.advance()?
+        let condition = parse_expression(mut parser)?
+        parser.expect(.Then)?
+        let body = parse_block(mut parser, .Plain)?
+        branches.push(Branch { condition: move condition, body: move body })
+        if !parser.is_at(.ElseIf) { break }
+    }
+    let otherwise = if parser.accept(.Else)? {
+        parse_block(mut parser, .Plain)?
+    } else {
+        Block { statements: [], end_line: parser.token.line }
+    }
+    parser.expect_closing(.End, .If, line)?
+    .If { branches: move branches, otherwise: move otherwise }
+}
+
+/// `for i = 1, 10 do ... end` or `for k, v in pairs(t) do ... end`. The token after the first name
+/// tells which.
+priv fn parse_for(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    let line = parser.token.line
+    parser.expect(.For)?
+    let name = parser.expect_name()?
+    match parser.token.kind {
+        .Assign => parse_numeric_for(mut parser, move name, line)?
+        .Comma | .In => parse_generic_for(mut parser, move name, line)?
+        _ => fail parser.error("'=' or 'in' expected")
+    }
+}
+
+priv fn parse_numeric_for(mut parser: Parser, move name: str, line: u32) -> StatementKind fails { SyntaxError } {
+    parser.expect(.Assign)?
+    let start = parse_expression(mut parser)?
+    parser.expect(.Comma)?
+    let limit = parse_expression(mut parser)?
+    let step = if parser.accept(.Comma)? {
+        parse_expression(mut parser)?
+    } else {
+        Expression { line, kind: .Number(1.0) }
+    }
+    let (variables, body) = parse_for_body(mut parser, [move name], line)?
+    .NumericFor { variable: variables[0], start: move start, limit: move limit, step: move step, body: move body }
+}
+
+priv fn parse_generic_for(mut parser: Parser, move first_name: str, line: u32) -> StatementKind fails { SyntaxError } {
+    let names: Vec<str> = [move first_name]
+    while parser.accept(.Comma)? {
+        parser.check_room_for_local(names.len())?
+        names.push(parser.expect_name()?)
+    }
+    parser.expect(.In)?
+    let values = parse_expressions(mut parser)?
+    let (variables, body) = parse_for_body(mut parser, move names, line)?
+    .GenericFor { variables: move variables, values: move values, body: move body }
+}
+
+/// Reads `do ... end`, with new variables that only this part can see.
+priv fn parse_for_body(mut parser: Parser, move names: Vec<str>, line: u32) -> (Vec<LocalId>, Block) fails { SyntaxError } {
+    parser.expect(.Do)?
+    parser.check_room_for_local(names.len() - 1)?
+    parser.scopes.open_block(.LoopBody)
+    let variables = declare_all(mut parser, move names)
+    let body = parse_statements(mut parser)?
+    parser.scopes.close_block()
+    parser.expect_closing(.End, .For, line)?
+    (move variables, move body)
+}
+
+priv fn declare_all(mut parser: Parser, move names: Vec<str>) -> Vec<LocalId> {
+    let variables: Vec<LocalId> = []
+    for name in move names { variables.push(parser.scopes.declare(move name)) }
+    variables
+}
+
+// ---- Local variables and functions ----
+
+/// `local a, b = 1, 2` or `local function f() ... end`
+priv fn parse_local(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    parser.expect(.Local)?
+    let function_line = parser.token.line
+    if parser.accept(.Function)? {
+        let name = parser.expect_name()?
+        parser.check_room_for_local(0)?
+        // Declared before its body, so that the function can call itself.
+        let id = parser.scopes.declare(name.clone())
+        return .LocalFunction { name: id, function: parse_function(mut parser, move name, function_line, false)? }
+    }
+
+    let names: Vec<str> = []
+    loop {
+        names.push(parser.expect_name()?)
+        parser.check_room_for_local(names.len() - 1)?
+        if !parser.accept(.Comma)? { break }
+    }
+    let values: Vec<Expression> = []
+    if parser.accept(.Assign)? {
+        loop {
+            let name = if values.len() < names.len() { names[values.len()].clone() } else { "" }
+            values.push(parse_named_expression(mut parser, move name)?)
+            if !parser.accept(.Comma)? { break }
+        }
+    }
+    // Declared after the values, because in `local x = x` the right one is another variable.
+    .Local { names: declare_all(mut parser, move names), values: move values }
+}
+
+/// `function a.b:c() ... end`. It means `a.b.c = function(self) ... end`.
+priv fn parse_function_statement(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    let line = parser.token.line
+    parser.expect(.Function)?
+    let chain_before = parser.begin_chain()
+    let target = parse_variable(mut parser)?
+    let name = name_of_target(target, parser.scopes)
+    let is_method = false
+    while !is_method && (parser.is_at(.Dot) || parser.is_at(.Colon)) {
+        is_method = parser.is_at(.Colon)
+        let dot_line = parser.token.line
+        parser.advance()?
+        let key_line = parser.token.line
+        let key = parser.expect_name()?
+        name.push(if is_method { ":" } else { "." })
+        name.push(key)
+        let kind: ExpressionKind = .Index { object: move target, key: text_expression(key, key_line) }
+        target = Expression { line: dot_line, kind: move kind }
+        parser.lengthen_chain()?
+    }
+    parser.end_chain(chain_before)
+    let function = Expression { line, kind: .Function(parse_function(mut parser, move name, line, is_method)?) }
+    .Assign { targets: [move target], values: [move function] }
+}
+
+// ---- Calls and assignments ----
+
+/// `f(x)` or `a, t.b = 1, 2`. Both begin in the same way: only what comes later tells them apart.
+priv fn parse_call_or_assignment(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    let first = parse_suffixed(mut parser)?
+    if first.kind is .Call { .. } || first.kind is .MethodCall { .. } { return .Call(move first) }
+
+    check_can_assign(parser, first)?
+    let targets: Vec<Expression> = [move first]
+    while parser.accept(.Comma)? {
+        let target = parse_suffixed(mut parser)?
+        check_can_assign(parser, target)?
+        targets.push(move target)
+    }
+    parser.expect(.Assign)?
+    let values: Vec<Expression> = []
+    loop {
+        let has_target = values.len() < targets.len()
+        let needs_name = has_target && parser.is_at(.Function)
+        let name = if needs_name { name_of_target(targets[values.len()], parser.scopes) } else { "" }
+        values.push(parse_named_expression(mut parser, move name)?)
+        if !parser.accept(.Comma)? { break }
+    }
+    .Assign { targets: move targets, values: move values }
+}
+
+/// Only variables and fields can get a value, and not `f()` or `(x)`.
+priv fn check_can_assign(parser: Parser, target: Expression) fails { SyntaxError } {
+    match target.kind {
+        .Local(_) | .Global(_) | .Index { .. } => ()
+        _ => fail parser.error("syntax error")
+    }
+}
+
+/// How to call a function that is assigned to `target`: `t.x` in `t.x = function() ... end`. Empty
+/// if there is no good name, as for `t[1]`.
+priv fn name_of_target(target: Expression, scopes: Scopes) -> str {
+    let name = ""
+    push_name(mut name, target, scopes)
+    name
+}
+
+/// In the tree of `a.b.c` the last field is on top. Each call first lets another one add what is
+/// below, and then adds its own part.
+priv fn push_name(mut name: str, target: Expression, scopes: Scopes) {
+    match target.kind {
+        .Local(id) => name.push(scopes.locals[id.index].name)
+        .Global(variable) => name.push(variable)
+        .Index { object, key } => {
+            let .Text(field) = key.kind else { return }
+            push_name(mut name, object, scopes)
+            if !name.is_empty() { name.push(".") }
+            name.push(std.text.from_utf8_lossy(field))
+        }
+        _ => ()
+    }
+}
+
+// ---- Jumps ----
+
+/// `return a, b`
+priv fn parse_return(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    parser.expect(.Return)?
+    if is_at_block_end(parser) || parser.is_at(.Semicolon) { return .Return([]) }
+    .Return(parse_expressions(mut parser)?)
+}
+
+priv fn parse_break(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    parser.expect(.Break)?
+    if !parser.scopes.is_in_loop() { fail parser.error("no loop to break") }
+    .Break
+}
+
+/// `goto name`
+priv fn parse_goto(mut parser: Parser) -> StatementKind fails { SyntaxError } {
+    let line = parser.token.line
+    let position = parser.token.start
+    parser.expect(.Goto)?
+    let name = parser.expect_name()?
+    parser.find_labels()
+    let .Some(target) = parser.labels.target_of(position) else {
+        // Not reported yet. Someone may be typing this at a prompt, and the label could be in the
+        // next line. If the function isn't finished, that is the message they need.
+        parser.scopes.note_missing_label(MissingLabel { name: move name, line })
+        return .Goto(LabelId { index: 0 })
+    }
+    let visible = parser.scopes.count_visible_outside(target.blocks_left)
+    parser.labels.note_jump(target.label, ForwardJump { line, visible })
+    .Goto(target.label)
+}
+
+/// `::name::`
+priv fn parse_label(mut parser: Parser) -> LabelId fails { SyntaxError } {
+    let position = parser.token.start
+    parser.expect(.DoubleColon)?
+    let line = parser.token.line
+    let name = parser.expect_name()?
+    parser.find_labels()
+    let .Some(label) = parser.labels.label_at(position) else {
+        fail parser.error_on_line(line, "duplicate label '$name'")
+    }
+    parser.expect(.DoubleColon)?
+    label
+}
+
+/// Checks that no jump to these labels skips the start of a local variable. `Labels.bad_jump_to`
+/// tells why that can't be.
+///
+/// This happens at the first token after the labels, because it depends on that token. A label at
+/// the very end of a block counts as outside the reach of the block's variables: nothing can use
+/// them there. That is what makes the usual `goto continue` work:
+///
+///     for i = 1, 10 do
+///         if i % 2 == 0 then goto continue end
+///         local half = i / 2
+///         ::continue::
+///     end
+///
+/// Not so before `until`, whose condition can use those variables.
+priv fn check_jumps(parser: Parser, labels: Vec<LabelId>) fails { SyntaxError } {
+    let is_last = is_at_block_end(parser) && !parser.is_at(.Until)
+    let visible = parser.scopes.count_visible_outside(if is_last { 1 } else { 0 })
+    for label in labels {
+        if parser.labels.bad_jump_to(label, visible) is .Some(jump) {
+            let name = parser.labels.name_of(label)
+            let variable = parser.scopes.name_at(jump.visible)
+            fail parser.error_on_line(jump.line, "<goto $name> jumps into the scope of local '$variable'")
+        }
+    }
+}

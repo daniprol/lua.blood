@@ -1,0 +1,376 @@
+/// Instructions with all of Lua's rules: metamethods, texts that count as numbers, and errors.
+///
+/// The loop in `loop.blood` only does the common cases, and comes here for the rest. Nothing here has
+/// to be fast, but everything has to be right. If a metamethod is needed, it gets a frame like any other
+/// call, and a `Then` that says what its result is for. Then the loop runs it.
+///
+///     v = a + b       a is a table with __add
+///
+///         run_slowly  finds .Add, calls __add(a, b), then .Store { first: v }
+///         loop        runs __add; its result goes to v; on with the next instruction
+namespace luna
+
+/// Does the instruction before `next` of the topmost frame.
+@inline(never)
+pub fn State.run_slowly(mut state: State) -> Step fails { Error } {
+    let frame = state.thread.frame()
+    state.thread.free = frame.top.to_u64()
+    let instruction = state.prototype_of(frame.function).code[frame.next - 1]
+    match instruction {
+        .GetGlobal { to, name } => {
+            let globals = state.heap.functions.items[frame.function.index].globals
+            state.get_index(.Table(globals), state.constant(name), .None, to)?
+        }
+        .SetGlobal { name, from } => {
+            let globals = state.heap.functions.items[frame.function.index].globals
+            state.set_index(.Table(globals), state.constant(name), state.register(from), .None)?
+        }
+        .GetIndex { to, table, key } => state.get_index(state.register(table), state.register(key), .Some(table), to)?
+        .GetField { to, table, name } => state.get_index(state.register(table), state.constant(name), .Some(table), to)?
+        .GetMethod { to, object, name } => {
+            let receiver = state.register(object)
+            state.set_register(to + 1, receiver)
+            state.get_index(receiver, state.constant(name), .Some(object), to)?
+        }
+        .SetIndex { table, key, from } => state.set_index(state.register(table), state.register(key), state.register(from), .Some(table))?
+        .SetField { table, name, from } => state.set_index(state.register(table), state.constant(name), state.register(from), .Some(table))?
+        .SetList { table, count, batch } => { state.set_list(table, count, batch); .Continue }
+
+        .Add { to, left, right } => state.arithmetic(.Add, to, left, state.register(right), .Some(right))?
+        .Subtract { to, left, right } => state.arithmetic(.Subtract, to, left, state.register(right), .Some(right))?
+        .Multiply { to, left, right } => state.arithmetic(.Multiply, to, left, state.register(right), .Some(right))?
+        .Divide { to, left, right } => state.arithmetic(.Divide, to, left, state.register(right), .Some(right))?
+        .Modulo { to, left, right } => state.arithmetic(.Modulo, to, left, state.register(right), .Some(right))?
+        .Power { to, left, right } => state.arithmetic(.Power, to, left, state.register(right), .Some(right))?
+        .FloorDivide { to, left, right } => state.arithmetic(.FloorDivide, to, left, state.register(right), .Some(right))?
+        .AddConstant { to, left, constant } => state.arithmetic(.Add, to, left, state.constant(constant), .None)?
+        .SubtractConstant { to, left, constant } => state.arithmetic(.Subtract, to, left, state.constant(constant), .None)?
+        .MultiplyConstant { to, left, constant } => state.arithmetic(.Multiply, to, left, state.constant(constant), .None)?
+        .DivideConstant { to, left, constant } => state.arithmetic(.Divide, to, left, state.constant(constant), .None)?
+        .ModuloConstant { to, left, constant } => state.arithmetic(.Modulo, to, left, state.constant(constant), .None)?
+        // Lua gives `__unm` the operand twice.
+        .Negate { to, from } => state.arithmetic(.Negate, to, from, state.register(from), .Some(from))?
+        .Length { to, from } => state.length(to, from)?
+        .Concat { count, .. } => state.go_on_joining_registers(count)?
+
+        .JumpUnlessLess { left, right, target } => state.less(state.register(left), state.register(right), false, target)?
+        .JumpIfLess { left, right, target } => state.less(state.register(left), state.register(right), true, target)?
+        .JumpUnlessLessEqual { left, right, target } => state.less_equal(state.register(left), state.register(right), false, target)?
+        .JumpIfLessEqual { left, right, target } => state.less_equal(state.register(left), state.register(right), true, target)?
+        .JumpUnlessLessConstant { left, constant, target } => state.less(state.register(left), state.constant(constant), false, target)?
+        .JumpUnlessLessEqualConstant { left, constant, target } => state.less_equal(state.register(left), state.constant(constant), false, target)?
+        // a > b is b < a
+        .JumpUnlessGreaterConstant { left, constant, target } => state.less(state.constant(constant), state.register(left), false, target)?
+        .JumpUnlessGreaterEqualConstant { left, constant, target } => state.less_equal(state.constant(constant), state.register(left), false, target)?
+        .JumpUnlessEqual { left, right, target } => state.equal(state.register(left), state.register(right), false, target)?
+        .JumpIfEqual { left, right, target } => state.equal(state.register(left), state.register(right), true, target)?
+
+        .ForStart { base, target } => state.start_for(base, target)?
+        .ForCall { base, count } => {
+            // The call replaces the function and its arguments, but the next turn needs them again.
+            let first = base.to_u64()
+            for i in 0..3 { state.set_register((first + 3 + i).to_u16(), state.register((first + i).to_u16())) }
+            state.call_value(frame.base.to_u64() + first + 3, 2, .Store { first: base + 3, count })?
+        }
+        .MakeClosure { to, function } => { state.make_closure(to, function); .Continue }
+        .Varargs { to, count } => { state.varargs(to, count)?; .Continue }
+
+        // The loop always does these itself.
+        .Move { .. } | .LoadConstant { .. } | .LoadConstantWide { .. } | .LoadNil { .. } | .LoadBool { .. }
+        | .NewCell { .. } | .GetCell { .. } | .SetCell { .. } | .GetCaptured { .. } | .SetCaptured { .. } | .NewTable { .. }
+        | .Not { .. } | .Jump { .. } | .JumpBack { .. } | .JumpIfFalse { .. } | .JumpIfTrue { .. }
+        | .JumpUnlessEqualConstant { .. } | .JumpIfEqualConstant { .. } | .ForNext { .. } | .ForCheck { .. }
+        | .Call { .. } | .TailCall { .. } | .Return { .. } => .Continue
+    }
+}
+
+// ---- Registers and constants of the topmost frame ----
+
+pub fn State.register(state: State, number: u16) -> Value {
+    state.thread.stack[state.thread.frame().base.to_u64() + number.to_u64()]
+}
+
+pub fn State.set_register(mut state: State, number: u16, value: Value) {
+    let at = state.thread.frame().base.to_u64() + number.to_u64()
+    state.thread.stack[at] = value
+}
+
+priv fn State.constant(state: State, number: u16) -> Value {
+    state.prototype_of(state.thread.frame().function).constants[number]
+}
+
+// ---- Tables ----
+
+/// to = object[key]. `source` is the register that `object` came from, to name it in an error message.
+priv fn State.get_index(mut state: State, object: Value, key: Value, source: Option<u16>, to: u16) -> Step fails { Error } {
+    let from = object
+    for turn in 0..MAX_CHAIN_OF_TABLES {
+        if from is .Table(id) {
+            let value = state.heap.get(id, key)
+            if !value.is_nil() { state.set_register(to, value); return .Continue }
+        }
+        let handler = state.heap.metamethod(from, .Index)
+        match handler {
+            .Nil => {
+                if !(from is .Table(_)) { fail state.wrong_operand("index", from, if turn == 0 { source } else { .None }) }
+                state.set_register(to, .Nil)
+                return .Continue
+            }
+            .Function(_) | .Native(_) => return state.call_with(handler, [from, key], .Store { first: to, count: 1 })?
+            _ => from = handler      // look there instead
+        }
+    }
+    fail state.error("loop in gettable")
+}
+
+/// object[key] = value
+priv fn State.set_index(mut state: State, object: Value, key: Value, value: Value, source: Option<u16>) -> Step fails { Error } {
+    let target = object
+    for turn in 0..MAX_CHAIN_OF_TABLES {
+        let handler: Value = .Nil
+        if target is .Table(id) {
+            // `__newindex` is only for keys that the table doesn't have.
+            if state.heap.get(id, key).is_nil() { handler = state.heap.metamethod(target, .NewIndex) }
+            if handler.is_nil() {
+                if key.is_nil() { fail state.error("table index is nil") }
+                if !is_valid_key(key) { fail state.error("table index is NaN") }
+                state.heap.set(id, key, value)
+                return .Continue
+            }
+        } else {
+            handler = state.heap.metamethod(target, .NewIndex)
+            if handler.is_nil() { fail state.wrong_operand("index", target, if turn == 0 { source } else { .None }) }
+        }
+        if handler is .Function(_) | .Native(_) { return state.call_with(handler, [target, key, value], .Discard)? }
+        target = handler
+    }
+    fail state.error("loop in settable")
+}
+
+/// Fills a new table with the values of `{ 1, 2, 3 }`, which are in the registers after it.
+priv fn State.set_list(mut state: State, table: u16, count: u16, batch: u16) {
+    let first = state.thread.frame().base.to_u64() + table.to_u64() + 1
+    let total = if count == OPEN { state.thread.open_end - first } else { count.to_u64() }
+    let .Table(id) = state.register(table) else { return }
+    let key = batch.to_u64() * ITEMS_PER_BATCH + 1
+    for i in 0..total { state.heap.set(id, .Number((key + i).to_f64()), state.thread.stack[first + i]) }
+}
+
+// ---- Operators ----
+
+/// The number that a value stands for in arithmetic: `"10" + 1` is 11.
+pub fn Heap.to_number(heap: Heap, v: Value) -> Option<f64> {
+    match v {
+        .Number(n) => .Some(n)
+        .Text(id) => parse_number(heap.text_bytes(id))
+        _ => .None
+    }
+}
+
+priv fn State.arithmetic(mut state: State, event: Event, to: u16, left: u16, y: Value, right: Option<u16>) -> Step fails { Error } {
+    let x = state.register(left)
+    let a = state.heap.to_number(x)
+    let b = state.heap.to_number(y)
+    if a is .Some(m) && b is .Some(n) {
+        state.set_register(to, .Number(compute(event, m, n)))
+        return .Continue
+    }
+    let handler = state.heap.metamethod(x, event)
+    if handler.is_nil() { handler = state.heap.metamethod(y, event) }
+    if handler.is_nil() {
+        // Blame the operand that isn't a number.
+        if a is .None { fail state.wrong_operand("perform arithmetic on", x, .Some(left)) }
+        fail state.wrong_operand("perform arithmetic on", y, right)
+    }
+    state.call_with(handler, [x, y], .Store { first: to, count: 1 })?
+}
+
+priv fn compute(event: Event, x: f64, y: f64) -> f64 {
+    match event {
+        .Add => x + y
+        .Subtract => x - y
+        .Multiply => x * y
+        .Divide => x / y
+        .Modulo => modulo(x, y)
+        .Power => power(x, y)
+        .FloorDivide => std.f64.floor(x / y)
+        _ => -x
+    }
+}
+
+priv fn State.length(mut state: State, to: u16, from: u16) -> Step fails { Error } {
+    let value = state.register(from)
+    if value is .Text(id) {
+        state.set_register(to, .Number(state.heap.text_bytes(id).len().to_f64()))
+        return .Continue
+    }
+    let handler = state.heap.metamethod(value, .Length)
+    if !handler.is_nil() { return state.call_with(handler, [value], .Store { first: to, count: 1 })? }
+    let .Table(id) = value else { fail state.wrong_operand("get length of", value, .Some(from)) }
+    state.set_register(to, .Number(state.heap.tables.items[id.index].length().to_f64()))
+    .Continue
+}
+
+/// Joins the first `count` registers of the running `.Concat`. If all are texts or numbers, that's one
+/// step. If not, the last two are joined first, with `__concat`, and `Then.Concat` comes back for the rest.
+priv fn State.go_on_joining_registers(mut state: State, count: u16) -> Step fails { Error } {
+    let .Concat { to, first, .. } = state.running_instruction() else { return .Continue }
+    let base = state.thread.frame().base.to_u64() + first.to_u64()
+    let left = count.to_u64()
+    while left > 1 {
+        // How many values at the end can be joined at once?
+        let from = left
+        while from > 0 && state.thread.stack[base + from - 1] is .Text(_) | .Number(_) { from -= 1 }
+        if left - from >= 2 {
+            let joined = state.join(base + from, base + left)?
+            state.thread.stack[base + from] = joined
+            left = from + 1
+            continue
+        }
+        let (x, y) = (state.thread.stack[base + left - 2], state.thread.stack[base + left - 1])
+        let handler = state.heap.metamethod(x, .Concat)
+        if handler.is_nil() { handler = state.heap.metamethod(y, .Concat) }
+        if handler.is_nil() {
+            let is_left = !(x is .Text(_) | .Number(_))
+            let register = first + (left - if is_left { 2 } else { 1 }).to_u16()
+            fail state.wrong_operand("concatenate", if is_left { x } else { y }, .Some(register))
+        }
+        return state.call_with(handler, [x, y], .Concat { count: (left - 1).to_u16() })?
+    }
+    state.set_register(to, state.thread.stack[base])
+    .Continue
+}
+
+/// `__concat` has returned: puts its result in the place of the two values, and goes on.
+pub fn State.go_on_joining(mut state: State, count: u16) -> Step fails { Error } {
+    let .Concat { first, .. } = state.running_instruction() else { return .Continue }
+    state.set_register(first + count - 1, state.result(0))
+    state.thread.free = state.thread.frame().top.to_u64()
+    state.go_on_joining_registers(count)?
+}
+
+/// The instruction that the topmost frame is busy with.
+priv fn State.running_instruction(state: State) -> Instruction {
+    let frame = state.thread.frame()
+    state.prototype_of(frame.function).code[frame.next - 1]
+}
+
+/// The texts and numbers in `stack[from..to]` as one new text.
+priv fn State.join(mut state: State, from: u64, to: u64) -> Value fails { Error } {
+    let size: u64 = 0
+    for i in from..to { if state.thread.stack[i] is .Text(id) { size += state.heap.text_bytes(id).len() } }
+    state.check_room(size)?
+    let bytes = std.bytes.Bytes.with_capacity(size + 16)
+    for i in from..to {
+        match state.thread.stack[i] {
+            .Text(id) => bytes.push_bytes(state.heap.text_bytes(id))
+            .Number(n) => push_number(mut bytes, n)
+            _ => {}
+        }
+    }
+    state.heap.text_value(bytes)
+}
+
+// ---- Comparisons ----
+// `expected` and `target` are those of the jump: it jumps to `target` if the answer is `expected`.
+
+priv fn State.answer(mut state: State, answer: bool, expected: bool, target: u16) -> Step {
+    let here = state.thread.frames.len() - 1
+    if answer == expected { state.thread.frames[here].next = target.to_u32() }
+    .Continue
+}
+
+/// x < y
+priv fn State.less(mut state: State, x: Value, y: Value, expected: bool, target: u16) -> Step fails { Error } {
+    match (x, y) {
+        (.Number(a), .Number(b)) => return state.answer(a < b, expected, target)
+        (.Text(a), .Text(b)) => return state.answer(state.heap.text_less(a, b), expected, target)
+        _ => {}
+    }
+    let handler = state.shared_metamethod(x, y, .Less)
+    if handler.is_nil() { fail state.not_comparable(x, y) }
+    state.call_with(handler, [x, y], .Branch { expected, target })?
+}
+
+/// x <= y
+priv fn State.less_equal(mut state: State, x: Value, y: Value, expected: bool, target: u16) -> Step fails { Error } {
+    match (x, y) {
+        (.Number(a), .Number(b)) => return state.answer(a <= b, expected, target)
+        (.Text(a), .Text(b)) => return state.answer(!state.heap.text_less(b, a), expected, target)
+        _ => {}
+    }
+    let handler = state.shared_metamethod(x, y, .LessEqual)
+    if !handler.is_nil() { return state.call_with(handler, [x, y], .Branch { expected, target })? }
+    // Without `__le`, Lua 5.1 takes `x <= y` for `not (y < x)`.
+    handler = state.shared_metamethod(x, y, .Less)
+    if handler.is_nil() { fail state.not_comparable(x, y) }
+    state.call_with(handler, [y, x], .Branch { expected: !expected, target })?
+}
+
+/// x == y, for two tables or objects that aren't the same one.
+priv fn State.equal(mut state: State, x: Value, y: Value, expected: bool, target: u16) -> Step fails { Error } {
+    let handler = state.shared_metamethod(x, y, .Equal)
+    if handler.is_nil() { return state.answer(false, expected, target) }
+    state.call_with(handler, [x, y], .Branch { expected, target })?
+}
+
+/// Comparisons only use a metamethod if both values are of one type and have the same one.
+pub fn State.shared_metamethod(state: State, x: Value, y: Value, event: Event) -> Value {
+    if x.type_name() != y.type_name() { return .Nil }
+    let handler = state.heap.metamethod(x, event)
+    if handler == state.heap.metamethod(y, event) { handler } else { .Nil }
+}
+
+// ---- Loops and functions ----
+
+/// `for` accepts texts such as "10" too. Afterwards the registers hold numbers, as the loop expects.
+priv fn State.start_for(mut state: State, base: u16, target: u16) -> Step fails { Error } {
+    let names = ["initial value", "limit", "step"]
+    let numbers: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3 {
+        let register = base + i.to_u16()
+        let .Some(n) = state.heap.to_number(state.register(register)) else {
+            fail state.error("'for' ${names[i]} must be a number")
+        }
+        numbers[i] = n
+        state.set_register(register, .Number(n))
+    }
+    if in_range(numbers[0], numbers[1], numbers[2]) { state.set_register(base + 3, .Number(numbers[0])) }
+    else { let _ = state.answer(true, true, target) }
+    .Continue
+}
+
+/// `function ... end` as a value: the code, together with the variables that it captures.
+priv fn State.make_closure(mut state: State, to: u16, number: u16) {
+    let frame = state.thread.frame()
+    let outer = frame.function.index
+    let id = state.prototype_of(frame.function).functions[number]
+    let cells: Vec<CellId> = []
+    for capture in state.prototypes.items[id.index].captures {
+        match capture.source {
+            .Register(register) => {
+                if state.thread.stack[frame.base.to_u64() + register.to_u64()] is .Cell(cell) { cells.push(cell) }
+            }
+            .Captured(index) => cells.push(state.heap.functions.items[outer].cells[index])
+        }
+    }
+    let globals = state.heap.functions.items[outer].globals
+    let closure = state.heap.new_closure(id, move cells, globals)
+    state.set_register(to, .Function(closure))
+}
+
+/// The values of `...`, which lie between the function and its registers; see `push_script`.
+priv fn State.varargs(mut state: State, to: u16, count: u16) fails { Error } {
+    let frame = state.thread.frame()
+    let from = frame.start.to_u64() + 1 + state.prototype_of(frame.function).parameters.to_u64()
+    let base = frame.base.to_u64()
+    let available = if base > from { base - from } else { 0 }
+    let first = base + to.to_u64()
+    let wanted = if count == OPEN { available } else { count.to_u64() }
+    if count == OPEN {
+        if first + wanted > MAX_STACK { fail state.stack_overflow() }
+        state.thread.reserve(first + wanted)
+        state.thread.open_end = first + wanted
+    }
+    for i in 0..wanted { state.thread.stack[first + i] = if i < available { state.thread.stack[from + i] } else { .Nil } }
+}

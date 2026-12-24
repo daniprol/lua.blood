@@ -1,0 +1,248 @@
+/// The decimal digits of a number, correctly rounded.
+///
+/// A computer stores 0.1 in binary, as 3602879701896397 / 2^55. Written out, that is
+///
+///     0.1000000000000000055511151231257827021181583404541015625
+///
+/// Every `f64` has such an exact, finite decimal form, because a division by 2 is a multiplication by 5
+/// and a shift of the decimal point: 1/2 = 5/10, 1/4 = 25/100, and so on. So the simple way to get
+/// any number of correct digits is to compute all of them and to round the result. That is `Decimal.exact`.
+///
+/// It takes a while for numbers such as 1e-300, which has hundreds of digits. Most scripts print
+/// 3.14, so there is also a quick way that uses ordinary arithmetic and knows when it can't be sure.
+///
+/// `number_text.blood` turns a `Decimal` into text such as `3.14` or `1e-05`.
+namespace luna
+
+/// The number `0.DIGITS * 10^point`: `point` says how many digits stand before the decimal point.
+///
+///     314.15     digits "31415"  point  3
+///     0.00314    digits "314"    point -2      two zeros between the point and the digits
+///     3000       digits "3"      point  4      zeros at the end are left out
+///     0          digits ""       point  0
+///
+/// The first and the last digit are never '0'.
+pub struct Decimal {
+    pub digits: Vec<u8> = []
+    pub point: i64 = 0
+}
+
+/// `10^0` to `10^22`: all the powers of ten that an `f64` holds exactly.
+priv const POWERS_OF_TEN: [f64; 23] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+    1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+]
+priv const LARGEST_EXACT_POWER: i64 = 22
+
+/// `x` rounded to `places` digits after the decimal point, as `%.2f` does. `x` is finite and not negative.
+pub fn Decimal.with_places(x: f64, places: u64) -> Decimal {
+    if nearest_whole(x, places.to_i64()) is .Some(whole) { return Decimal.from_whole(whole, places.to_i64()) }
+    let decimal = Decimal.exact(x)
+    let kept = decimal.point + places.to_i64()
+    decimal.round(kept)
+    decimal
+}
+
+/// `x` rounded to its `count` most significant digits, as `%.14g` does. `x` is finite and not negative.
+pub fn Decimal.with_digits(x: f64, count: u64) -> Decimal {
+    if quick_digits(x, count.to_i64()) is .Some(decimal) { return decimal }
+    let decimal = Decimal.exact(x)
+    decimal.round(count.to_i64())
+    decimal
+}
+
+/// Digit number `index`, where 0 is the first one. All the others, on both sides, are '0'.
+@inline
+pub fn Decimal.digit(decimal: Decimal, index: i64) -> u8 {
+    if index < 0 || index >= decimal.digits.len().to_i64() { '0' } else { decimal.digits[index.to_u64()] }
+}
+
+/// The number `whole / 10^places`.
+priv fn Decimal.from_whole(whole: u64, places: i64) -> Decimal {
+    if whole == 0 { return Decimal {} }
+    let digits: Vec<u8> = []
+    digits.push_u64(whole)
+    let point = digits.len().to_i64() - places
+    drop_final_zeros(mut digits)
+    Decimal { digits: move digits, point }
+}
+
+priv fn drop_final_zeros(mut digits: Vec<u8>) {
+    let count = digits.len()
+    while count > 0 && digits[count - 1] == '0' { count -= 1 }
+    digits.truncate(count)
+}
+
+// ---- The quick way ----
+
+/// The whole number nearest to `x * 10^places`, or `None` if ordinary arithmetic can't tell which one it is.
+///
+/// `x * ten` is rounded to the 53 bits of an `f64`, so on its own it can't be trusted. But it gives a good
+/// guess, and `fma(a, b, c)` can check the guess: it computes `a * b + c` and rounds only once, at the
+/// end. If the guess is less than half a unit away, no other whole number is nearer. Rounding can't
+/// hide a distance of more than a half, because one half is itself an `f64`.
+///
+/// Two whole numbers can be equally near, as for 0.125 with two places. Then C takes the even one,
+/// and this function leaves it to `Decimal.exact`.
+priv fn nearest_whole(x: f64, places: i64) -> Option<u64> {
+    if places.abs() > LARGEST_EXACT_POWER { return .None }
+    let ten = POWERS_OF_TEN[places.abs().to_u64()]
+    let scaled = if places >= 0 { x * ten } else { x / ten }
+    // From 2^53 on an `f64` can't hold every whole number.
+    if scaled >= 9007199254740992.0 { return .None }
+    let guess = std.f64.floor(scaled + 0.5)
+    let is_sure = if places >= 0 {
+        std.f64.fma(x, ten, -guess).abs() < 0.5
+    } else {
+        std.f64.fma(-guess, ten, x).abs() < ten / 2.0
+    }
+    if is_sure { .Some(guess.to_u64()) } else { .None }
+}
+
+/// The first `count` digits of `x`, or `None` if only `Decimal.exact` can tell.
+priv fn quick_digits(x: f64, count: i64) -> Option<Decimal> {
+    if x == 0.0 { return .Some(Decimal {}) }
+    if count > MAX_QUICK_DIGITS { return .None }
+    // x is between 2^exponent and twice that. This gives the place of its first digit, or one less.
+    let exponent = (x.to_bits() >> F64_FRACTION_BITS).to_i64() - F64_EXPONENT_BIAS
+    let first_digit = std.f64.floor(exponent.to_f64() * LOG10_OF_2).to_i64()
+    let places = count - 1 - first_digit
+    let .Some(whole) = nearest_whole(x, places) else { return .None }
+    if whole.to_f64() >= POWERS_OF_TEN[count.to_u64()] {
+        // One digit too many. Start again from `x`, because rounding twice can go wrong: 0.449 to
+        // 0.45 to 0.5.
+        places -= 1
+        let .Some(shorter) = nearest_whole(x, places) else { return .None }
+        whole = shorter
+    }
+    .Some(Decimal.from_whole(whole, places))
+}
+
+/// Whole numbers of 15 digits are always below 2^53.
+priv const MAX_QUICK_DIGITS: i64 = 15
+priv const LOG10_OF_2: f64 = 0.3010299956639812
+
+// ---- The exact way ----
+
+// An `f64` is a sign bit, 11 bits of exponent and 52 bits of fraction. It stands for
+// `1.fraction * 2^(exponent - 1023)`. An exponent of 0 stands for `0.fraction * 2^-1022` instead, so
+// that the tiniest numbers fade out to 0 step by step.
+priv const F64_FRACTION_BITS: u64 = 52
+priv const F64_EXPONENT_BIAS: i64 = 1023
+
+/// `x` as `whole * 2^exponent`. `x` is finite and not negative.
+pub fn split_f64(x: f64) -> (u64, i64) {
+    let bits = x.to_bits()
+    let fraction = bits & ((1u64 << F64_FRACTION_BITS) - 1)
+    let exponent = (bits >> F64_FRACTION_BITS).to_i64()
+    // Read the fraction as a whole number: that moves its point 52 places.
+    let shift = F64_EXPONENT_BIAS + F64_FRACTION_BITS.to_i64()
+    if exponent == 0 { (fraction, 1 - shift) } else { (fraction | (1u64 << F64_FRACTION_BITS), exponent - shift) }
+}
+
+/// All the digits of `x`, at most 767 of them. `x` is finite and not negative.
+///
+/// `x` is `whole * 2^exponent`. A negative exponent means a division, and `whole / 2^n` is
+/// `whole * 5^n / 10^n`: a multiplication by 5^n, after which the decimal point moves `n` places.
+/// So both cases need only one tool, to multiply a long number by a small one.
+pub fn Decimal.exact(x: f64) -> Decimal {
+    let (whole, exponent) = split_f64(x)
+    if whole == 0 { return Decimal {} }
+    // 6 / 2^3 is 3 / 2^2. Fewer divisions by two mean fewer digits.
+    while whole % 2 == 0 && exponent < 0 {
+        whole /= 2
+        exponent += 1
+    }
+    let groups: Vec<u32> = [(whole % GROUP_LIMIT).to_u32(), (whole / GROUP_LIMIT).to_u32()]
+    if exponent >= 0 {
+        multiply_by_power(mut groups, 2, 29, exponent.to_u64())
+    } else {
+        multiply_by_power(mut groups, 5, 13, (-exponent).to_u64())
+    }
+    let digits = digits_of(groups)
+    let point = digits.len().to_i64() + (if exponent < 0 { exponent } else { 0 })
+    drop_final_zeros(mut digits)
+    Decimal { digits: move digits, point }
+}
+
+// A long number is a list of groups of nine digits, the last group first, as if we wrote
+// 12345678901234567890 as [234567890, 345678901, 12]. Groups of nine digits fit a `u32`, and turning
+// them into text is easy, which it wouldn't be with groups of bits.
+priv const DIGITS_PER_GROUP: u64 = 9
+priv const GROUP_LIMIT: u64 = 1_000_000_000
+
+/// Multiplies `groups` by `base^power`, in steps of `base^step`, which must fit a `u32`.
+priv fn multiply_by_power(mut groups: Vec<u32>, base: u64, step: u64, power: u64) {
+    let left = power
+    while left > 0 {
+        let now = if left < step { left } else { step }
+        let factor: u64 = 1
+        for _ in 0..now { factor *= base }
+        multiply_groups(mut groups, factor)
+        left -= now
+    }
+}
+
+/// Multiplies as we learn it at school, from the right, with one group instead of one digit at a time.
+/// `factor` fits a `u32`, so nothing here outgrows a `u64`.
+priv fn multiply_groups(mut groups: Vec<u32>, factor: u64) {
+    let carry: u64 = 0
+    for group in mut groups {
+        let product = group.to_u64() * factor + carry
+        group = (product % GROUP_LIMIT).to_u32()
+        carry = product / GROUP_LIMIT
+    }
+    while carry > 0 {
+        groups.push((carry % GROUP_LIMIT).to_u32())
+        carry /= GROUP_LIMIT
+    }
+}
+
+/// The digits of a long number, without zeros in front.
+priv fn digits_of(groups: [u32]) -> Vec<u8> {
+    let digits: Vec<u8> = []
+    let i = groups.len()
+    while i > 0 {
+        i -= 1
+        let divisor = GROUP_LIMIT / 10
+        for _ in 0..DIGITS_PER_GROUP {
+            let digit = groups[i].to_u64() / divisor % 10
+            if digit != 0 || !digits.is_empty() { digits.push('0' + digit.to_u8()) }
+            divisor /= 10
+        }
+    }
+    digits
+}
+
+/// Keeps the first `count` digits. What is cut off rounds the last one up if it's more than half a
+/// unit, or exactly half and the last digit is odd: 0.125 becomes 0.12 and 0.375 becomes 0.38. (Always
+/// rounding halves up would make sums of many rounded numbers slowly drift upwards.)
+pub fn Decimal.round(mut decimal: Decimal, count: i64) {
+    if count >= decimal.digits.len().to_i64() { return }
+    if count < 0 {
+        // Even the first digit is worth less than a tenth of a unit.
+        decimal = Decimal {}
+        return
+    }
+    let kept = count.to_u64()
+    // The last digit is never '0', so if there are digits after a '5' it is more than half.
+    let is_half = decimal.digits[kept] == '5' && kept + 1 == decimal.digits.len()
+    let is_odd = kept > 0 && (decimal.digits[kept - 1] - '0') % 2 == 1
+    let rounds_up = if is_half { is_odd } else { decimal.digits[kept] >= '5' }
+    decimal.digits.truncate(kept)
+    if !rounds_up {
+        drop_final_zeros(mut decimal.digits)
+        if decimal.digits.is_empty() { decimal.point = 0 }
+        return
+    }
+    // Adding one turns each 9 at the end into a 0, which we leave out, and carries on to the left.
+    while kept > 0 && decimal.digits[kept - 1] == '9' { kept -= 1 }
+    decimal.digits.truncate(kept)
+    if kept > 0 {
+        decimal.digits[kept - 1] += 1
+    } else {
+        // 0.999 becomes 1.
+        decimal.digits.push('1')
+        decimal.point += 1
+    }
+}

@@ -1,0 +1,82 @@
+/// `push_number` against the output of `print` in real Lua 5.1.
+namespace luna
+
+priv fn number_text(x: f64) -> str {
+    let out = std.bytes.Bytes.new()
+    push_number(mut out, x)
+    out.into_str_lossy()
+}
+
+test "numbers print as in Lua 5.1" {
+    let cases: Vec<(f64, str)> = [
+        (0.0, "0"),
+        (-0.0, "-0"),
+        (1.0, "1"),
+        (-7.0, "-7"),
+        (100.0, "100"),
+        (12345.0, "12345"),
+        (0.1, "0.1"),
+        (-0.5, "-0.5"),
+        (3.14159265358979, "3.1415926535898"),
+        (0.30000000000000004, "0.3"),
+        (99999999999999.0, "99999999999999"),
+        (100000000000000.0, "1e+14"),
+        (123456789012345.0, "1.2345678901234e+14"),
+        (99999999999999.5, "1e+14"),
+        (9.99999999999995, "10"),
+        (9007199254740993.0, "9.007199254741e+15"),
+        (1e15, "1e+15"),
+        (1e21, "1e+21"),
+        (1e100, "1e+100"),
+        (1.7976931348623157e308, "1.7976931348623e+308"),
+        (0.0001, "0.0001"),
+        (0.00001, "1e-05"),
+        (0.000012345, "1.2345e-05"),
+        (1.2345678901235e-7, "1.2345678901235e-07"),
+        (2.2250738585072014e-308, "2.2250738585072e-308"),
+        (5e-324, "4.9406564584125e-324"),
+        (0.12345678901234501, "0.12345678901235"),
+    ]
+    for case in cases { std.r#test.assert_eq("${case.0}", number_text(case.0), case.1) }
+}
+
+test "infinity and NaN keep their sign" {
+    assert number_text(std.f64.INFINITY) == "inf"
+    assert number_text(-std.f64.INFINITY) == "-inf"
+    // The sign of a NaN means nothing, but `0/0` has one on a PC and Lua prints it.
+    assert number_text(std.f64.from_bits(0x7ff8000000000000)) == "nan"
+    assert number_text(std.f64.from_bits(0xfff8000000000000)) == "-nan"
+}
+
+test "whole numbers up to 14 digits read back as themselves" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let x = t.int_span(-99_999_999_999_999, 99_999_999_999_999).to_f64()
+        (std.num.parse_f64(number_text(x)) ?? 0.5) == x
+    }
+}
+
+test "the quick way and the exact way give the same digits" {
+    verify.property(seed: 11, trials: 500) { mut t =>
+        // Up to 17 digits with the point somewhere among them.
+        let x = t.pick(100_000_000_000_000_000).to_f64() / POWERS_OF_TEN[t.pick(23)]
+        let places = t.pick(8)
+        let count = 1 + t.pick(17)
+        let few_places = Decimal.exact(x)
+        few_places.round(few_places.point + places.to_i64())
+        let few_digits = Decimal.exact(x)
+        few_digits.round(count.to_i64())
+        is_same(Decimal.with_places(x, places), few_places) && is_same(Decimal.with_digits(x, count), few_digits)
+    }
+}
+
+priv fn is_same(a: Decimal, b: Decimal) -> bool { a.digits == b.digits && a.point == b.point }
+
+test "the exact way finds every digit" {
+    // 2^-1074, the smallest f64 above zero, starts 323 places after the point.
+    let smallest = Decimal.exact(5e-324)
+    assert smallest.digits.len() == 751
+    assert smallest.point == -323
+    // The number with the most digits of all.
+    assert Decimal.exact(std.f64.from_bits(0x000f_ffff_ffff_ffff)).digits.len() == 767
+    assert Decimal.exact(std.f64.MAX).point == 309
+}

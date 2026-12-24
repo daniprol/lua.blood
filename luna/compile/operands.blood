@@ -1,0 +1,70 @@
+/// Operands: where the value of an expression is.
+///
+/// For `a + 2`, with `a` in register 0, nothing has to be computed or copied before the addition: `a`
+/// is `.Register(0)` and `2` is a constant. So `value` in expressions.blood doesn't promise to put a
+/// value in a certain register. It answers an `Operand`, and whoever needs the value decides whether
+/// it has to be loaded.
+namespace luna
+
+@derive(Copy)
+priv enum Operand {
+    /// In this register: a variable or a scratch value.
+    Register(u16)
+    /// In the cell in this register: a variable of this function that a closure shares. It wasn't read
+    /// yet. In `x + f()`, where `f` changes `x`, Lua 5.1 adds the new `x`. So reading it waits until
+    /// the other operand is done.
+    Cell(u16)
+    /// Known already: nil, a boolean, a number or a text.
+    Constant(Value)
+}
+
+/// Works out an expression, in a new scratch register if it needs one.
+pub fn Compiler.operand(mut compiler: Compiler, expression: Expression) -> Operand fails { SyntaxError } {
+    let before = compiler.current.free
+    let scratch = compiler.take(1)?
+    let value = compiler.value(expression, scratch)?
+    if !(value is .Register(register) && register == scratch) { compiler.current.free = before }
+    value
+}
+
+/// Works out an expression and puts it in a new register in any case, also if it's a variable.
+pub fn Compiler.new_value(mut compiler: Compiler, expression: Expression) -> u16 fails { SyntaxError } {
+    let to = compiler.take(1)?
+    compiler.expression(expression, to)?
+    to
+}
+
+/// The register that holds the operand. If there is none yet, it's loaded in a new scratch register.
+pub fn Compiler.in_register(mut compiler: Compiler, operand: Operand, line: u32) -> u16 fails { SyntaxError } {
+    if operand is .Register(register) { return register }
+    let scratch = compiler.take(1)?
+    compiler.load(operand, scratch, line)
+    scratch
+}
+
+/// Puts the operand in register `to`.
+pub fn Compiler.load(mut compiler: Compiler, operand: Operand, to: u16, line: u32) {
+    match operand {
+        .Register(from) => if from != to { compiler.emit(.Move { to, from }, line) }
+        .Cell(cell) => compiler.emit(.GetCell { to, cell }, line)
+        .Constant(.Nil) => compiler.emit(.LoadNil { first: to, count: 1 }, line)
+        .Constant(.Bool(value)) => compiler.emit(.LoadBool { to, value }, line)
+        .Constant(value) => {
+            let number = compiler.constant(value)
+            if number <= std.u16.MAX.to_u64() {
+                compiler.emit(.LoadConstant { to, constant: number.to_u16() }, line)
+            } else {
+                let high = (number / 65536).to_u16()
+                compiler.emit(.LoadConstantWide { to, high, low: (number % 65536).to_u16() }, line)
+            }
+        }
+    }
+}
+
+/// A register at the top of the scratch values, for a result that has to be on top, such as the
+/// function of a call. It's `to` if that is one, or else the register of `left` if that is one.
+pub fn Compiler.top_register(mut compiler: Compiler, left: Operand, to: u16) -> u16 fails { SyntaxError } {
+    if compiler.is_scratch(to) { return to }
+    if left is .Register(register) && compiler.is_scratch(register) { return register }
+    compiler.take(1)?
+}

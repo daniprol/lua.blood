@@ -1,0 +1,37 @@
+/// The names that a metatable can use to change what a value does, such as `__add` for `+`.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum Event {
+    Index, NewIndex, Call
+    Add, Subtract, Multiply, Divide, FloorDivide, Modulo, Power, Negate
+    Concat, Length, Equal, Less, LessEqual
+    ToString, Metatable, Mode, Pairs, Name
+}
+
+/// The heap makes these its first texts, so each has its position here as its id.
+pub const EVENT_NAMES: [str; 21] = [
+    "__index", "__newindex", "__call"
+    "__add", "__sub", "__mul", "__div", "__idiv", "__mod", "__pow", "__unm"
+    "__concat", "__len", "__eq", "__lt", "__le"
+    "__tostring", "__metatable", "__mode", "__pairs", "__name"
+]
+
+/// The text of its name, without a search. The compiler turns this `match` into a single addition.
+pub fn Event.name(event: Event) -> TextId {
+    let index: u32 = match event {
+        .Index => 0, .NewIndex => 1, .Call => 2
+        .Add => 3, .Subtract => 4, .Multiply => 5, .Divide => 6, .FloorDivide => 7, .Modulo => 8, .Power => 9, .Negate => 10
+        .Concat => 11, .Length => 12, .Equal => 13, .Less => 14, .LessEqual => 15
+        .ToString => 16, .Metatable => 17, .Mode => 18, .Pairs => 19, .Name => 20
+    }
+    TextId { index }
+}
+
+/// What the metatable of `v` has for `event`, or nil.
+@inline
+pub fn Heap.metamethod(heap: Heap, v: Value, event: Event) -> Value {
+    let metatable = heap.metatable_of(v)
+    if metatable == NO_TABLE { return .Nil }
+    heap.tables.items[metatable.index].get_text(event.name())
+}

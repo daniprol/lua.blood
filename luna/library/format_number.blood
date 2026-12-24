@@ -1,0 +1,399 @@
+/// The directives of `string.format`, such as `%5.1f`: how to read one and how to carry it out.
+///
+///     %  -     8      .2          f
+///        flags width  precision   conversion
+///
+/// `parse_format_spec` turns this into a `FormatSpec`. Then `push_formatted_number` or
+/// `push_formatted_text` appends one argument in that form. The string library fetches the arguments
+/// and copies the text between the directives:
+///
+///     let spec = parse_format_spec(format, after_percent)?
+///     push_formatted_number(mut out, spec, 3.14159)          // appends "3.14    "
+///     let position = spec.end                                // go on here
+///
+/// The results are those of C's `printf`, which real Lua calls. `decimal.blood` has the hard part, correct
+/// digits. The conversions are those of Lua 5.1, and `%a`, `%A` and `%F` from LuaJIT.
+namespace luna
+
+/// One directive, taken apart.
+@derive(Copy)
+pub struct FormatSpec {
+    pub conversion: Conversion
+    /// `%X`, `%E`, `%F`, `%G` and `%A` write their letters in capitals.
+    pub is_uppercase: bool = false
+    /// `-`: the padding goes on the right.
+    pub aligns_left: bool = false
+    /// `+`: positive numbers get a plus sign.
+    pub shows_plus: bool = false
+    /// ` `: positive numbers get a space where the sign would be.
+    pub shows_space: bool = false
+    /// `#`: `0x` before `%x`, a `0` before `%o`, and `%g` keeps the zeros at its end.
+    pub is_alternate: bool = false
+    /// `0`: the padding is zeros between the sign and the number.
+    pub pads_with_zeros: bool = false
+    /// The result gets padding if it's shorter than this.
+    pub width: u64 = 0
+    /// After the point: decimals for `%f`, digits for `%g`, the most bytes for `%s`.
+    pub precision: Option<u64> = .None
+    /// The position after the directive.
+    pub end: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Conversion {
+    /// `%d` and `%i`
+    Integer
+    /// `%u`
+    Unsigned
+    /// `%o`
+    Octal
+    /// `%x` and `%X`
+    Hex
+    /// `%c`: the byte with this number.
+    Character
+    /// `%e` and `%E`: 1.500000e+00
+    Scientific
+    /// `%f` and `%F`: 1.500000
+    Fixed
+    /// `%g` and `%G`: 1.5
+    General
+    /// `%a` and `%A`: 0x1.8p+0
+    HexFloat
+    /// `%s`
+    Text
+    /// `%q`: a string that Lua can read back.
+    Quoted
+}
+
+/// What is wrong with a directive. The message is bytes, not `str`, because it can quote any byte of
+/// the script.
+pub struct FormatError { pub message: Vec<u8> }
+
+// ---- Reading a directive ----
+
+/// There are five different flags, so more than five have to repeat one. Lua accepts `%--5d`.
+priv const MAX_FLAGS: u64 = 5
+/// Lua limits width and precision to two digits.
+priv const MAX_SIZE_DIGITS: u64 = 2
+
+/// Reads the directive whose `%` is just before position `at`.
+pub fn parse_format_spec(format: [u8], at: u64) -> FormatSpec fails { FormatError } {
+    // The conversion comes last. Until we get there, any will do.
+    let spec = FormatSpec { conversion: .Text }
+    let position = at
+    while position < format.len() && spec.set_flag(format[position]) { position += 1 }
+    if position - at > MAX_FLAGS { fail format_error("invalid format (repeated flags)") }
+
+    let (width, after_width) = read_size(format, position)
+    spec.width = width
+    position = after_width
+    if position < format.len() && format[position] == '.' {
+        // `%.f` means `%.0f`.
+        let (precision, after_precision) = read_size(format, position + 1)
+        spec.precision = .Some(precision)
+        position = after_precision
+    }
+    if position < format.len() && is_decimal_digit(format[position]) {
+        fail format_error("invalid format (width or precision too long)")
+    }
+
+    let letter = if position < format.len() { format[position..position + 1] } else { format[0..0] }
+    let .Some((conversion, is_uppercase)) = conversion_of(letter) else {
+        let message = std.bytes.of_str("invalid option '%")
+        for byte in letter { message.push(byte) }
+        message.push_str("' to 'format'")
+        fail FormatError { message: move message }
+    }
+    spec.conversion = conversion
+    spec.is_uppercase = is_uppercase
+    spec.end = position + 1
+    spec
+}
+
+priv fn format_error(message: str) -> FormatError { FormatError { message: std.bytes.of_str(message) } }
+
+/// Notes the flag `byte`, or answers false if it isn't one.
+priv fn FormatSpec.set_flag(mut spec: FormatSpec, byte: u8) -> bool {
+    match byte {
+        '-' => { spec.aligns_left = true }
+        '+' => { spec.shows_plus = true }
+        ' ' => { spec.shows_space = true }
+        '#' => { spec.is_alternate = true }
+        '0' => { spec.pads_with_zeros = true }
+        _ => return false
+    }
+    true
+}
+
+/// Reads up to two digits. Answers the number, 0 if there are none, and the position after it.
+priv fn read_size(format: [u8], at: u64) -> (u64, u64) {
+    let size: u64 = 0
+    let position = at
+    while position < format.len() && position - at < MAX_SIZE_DIGITS && is_decimal_digit(format[position]) {
+        size = size * 10 + (format[position] - '0').to_u64()
+        position += 1
+    }
+    (size, position)
+}
+
+priv fn is_decimal_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// What a letter asks for, and whether it asks for capitals. `letter` is empty at the end of the format.
+priv fn conversion_of(letter: [u8]) -> Option<(Conversion, bool)> {
+    if letter.is_empty() { return .None }
+    match letter[0] {
+        'd' | 'i' => .Some((.Integer, false))
+        'u' => .Some((.Unsigned, false))
+        'o' => .Some((.Octal, false))
+        'x' => .Some((.Hex, false))
+        'X' => .Some((.Hex, true))
+        'c' => .Some((.Character, false))
+        'e' => .Some((.Scientific, false))
+        'E' => .Some((.Scientific, true))
+        'f' => .Some((.Fixed, false))
+        'F' => .Some((.Fixed, true))
+        'g' => .Some((.General, false))
+        'G' => .Some((.General, true))
+        'a' => .Some((.HexFloat, false))
+        'A' => .Some((.HexFloat, true))
+        's' => .Some((.Text, false))
+        'q' => .Some((.Quoted, false))
+        _ => .None
+    }
+}
+
+// ---- Texts ----
+
+/// `%s`: at most `precision` bytes of `text`, padded to `width`.
+pub fn push_formatted_text(mut out: std.bytes.Bytes, spec: FormatSpec, text: [u8]) {
+    let limit = spec.precision ?? text.len()
+    let start = out.len()
+    out.push_bytes(if limit < text.len() { text[0..limit] } else { text })
+    pad_with_spaces(mut out, spec, start)
+}
+
+/// `%q`: `text` between quotes, written so that Lua reads the same bytes back. Width and precision don't
+/// count here, as in real Lua.
+pub fn push_quoted(mut out: std.bytes.Bytes, text: [u8]) {
+    out.push_byte('"')
+    for byte in text {
+        match byte {
+            // A backslash and a real line break: this is how Lua writes a line break in a string.
+            '"' | '\\' | '\n' => {
+                out.push_byte('\\')
+                out.push_byte(byte)
+            }
+            '\r' => out.push_str("\\r")
+            // Three digits, or a digit after it would be read as part of the number.
+            0 => out.push_str("\\000")
+            _ => out.push_byte(byte)
+        }
+    }
+    out.push_byte('"')
+}
+
+// ---- Padding ----
+
+// Everything is written to the end of `out` first. Then we know its length, and move it to the
+// right if there is padding to go in front.
+
+/// Pads what was written since `start` to the width of `spec`.
+priv fn pad_with_spaces(mut out: std.bytes.Bytes, spec: FormatSpec, start: u64) {
+    let length = out.len() - start
+    if length >= spec.width { return }
+    insert_bytes(mut out, if spec.aligns_left { out.len() } else { start }, spec.width - length, ' ')
+}
+
+/// The same for a number. The zeros of the flag `0` go in front of the digits, which start at
+/// `digits`, and after a sign or `0x`: `-007`.
+priv fn pad_number(mut out: std.bytes.Bytes, spec: FormatSpec, start: u64, digits: u64) {
+    let length = out.len() - start
+    if spec.pads_with_zeros && !spec.aligns_left && length < spec.width {
+        insert_bytes(mut out, digits, spec.width - length, '0')
+    } else {
+        pad_with_spaces(mut out, spec, start)
+    }
+}
+
+/// Puts `count` times `byte` at position `at`.
+priv fn insert_bytes(mut out: std.bytes.Bytes, at: u64, count: u64, byte: u8) {
+    let old_length = out.len()
+    out.resize(old_length + count, byte)
+    if at == old_length { return }
+    out.copy_within(at + count, at, old_length - at)
+    for i in at..at + count { out.set(i, byte) }
+}
+
+// ---- Numbers ----
+
+/// `x` in the form that `spec` asks for, which is any of the conversions but `%s` and `%q`.
+pub fn push_formatted_number(mut out: std.bytes.Bytes, spec: FormatSpec, x: f64) {
+    match spec.conversion {
+        .Integer | .Unsigned | .Octal | .Hex => push_integer(mut out, spec, x)
+        .Character => push_formatted_text(mut out, spec, [to_byte(x)])
+        .Scientific | .Fixed | .General | .HexFloat => push_float(mut out, spec, x)
+        // Not reached by the string library. `%s` of a number is the number as `print` shows it.
+        .Text | .Quoted => push_number(mut out, x)
+    }
+}
+
+/// `%d %i %u %o %x %X`. The fraction of `x` is dropped.
+priv fn push_integer(mut out: std.bytes.Bytes, spec: FormatSpec, x: f64) {
+    let start = out.len()
+    let value: u64 = 0
+    if spec.conversion == .Integer {
+        let signed = to_signed(x)
+        push_sign(mut out, spec, signed < 0)
+        // The smallest i64 has no positive twin in an i64, but it does in a u64.
+        value = if signed < 0 { signed.wrapping_neg().to_u64() } else { signed.to_u64() }
+    } else {
+        value = to_unsigned(x)
+    }
+    if spec.conversion == .Hex && spec.is_alternate && value != 0 {
+        out.push_str(if spec.is_uppercase { "0X" } else { "0x" })
+    }
+
+    let digits = out.len()
+    // `%.0d` of 0 is empty. That is C's rule, and Lua's too.
+    if value != 0 || spec.precision != .Some(0) {
+        match spec.conversion {
+            .Octal => push_digits(mut out, value, 3, false)
+            .Hex => push_digits(mut out, value, 4, spec.is_uppercase)
+            _ => out.push_u64(value)
+        }
+    }
+    let count = out.len() - digits
+    let fewest = spec.precision ?? 1
+    if count < fewest { insert_bytes(mut out, digits, fewest - count, '0') }
+    // `%#o` promises that the first digit is a 0.
+    let lacks_zero = out.len() == digits || out.byte(digits) != '0'
+    if spec.conversion == .Octal && spec.is_alternate && lacks_zero { insert_bytes(mut out, digits, 1, '0') }
+
+    // With a precision, C ignores the flag `0`.
+    if spec.precision is .None { pad_number(mut out, spec, start, digits) } else { pad_with_spaces(mut out, spec, start) }
+}
+
+/// `x` as an `i64`, as C does it on a 64-bit PC: anything that doesn't fit, and NaN, becomes the
+/// smallest `i64`. Blood's own `to_i64` would give the nearest `i64` instead.
+priv fn to_signed(x: f64) -> i64 {
+    if x >= -9223372036854775808.0 && x < 9223372036854775808.0 { x.to_i64() } else { std.i64.MIN }
+}
+
+/// `x` as a `u64`, for `%x` and the like. Negative numbers wrap around: -1 is `ffffffffffffffff`.
+priv fn to_unsigned(x: f64) -> u64 {
+    if x < 9223372036854775808.0 || x.is_nan() { return to_signed(x).to_u64() }
+    if x < 18446744073709551616.0 { x.to_u64() } else { 0 }
+}
+
+/// The byte for `%c`. C goes through a 32-bit number and keeps its last 8 bits.
+priv fn to_byte(x: f64) -> u8 {
+    if x > -2147483649.0 && x < 2147483648.0 { x.to_i64().to_u8() } else { 0 }
+}
+
+/// The sign, or what the flags put in its place.
+priv fn push_sign(mut out: std.bytes.Bytes, spec: FormatSpec, is_below_zero: bool) {
+    if is_below_zero {
+        out.push_byte('-')
+    } else if spec.shows_plus {
+        out.push_byte('+')
+    } else if spec.shows_space {
+        out.push_byte(' ')
+    }
+}
+
+priv const LOWER_DIGITS: [u8; 16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
+]
+priv const UPPER_DIGITS: [u8; 16] = [
+    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
+]
+
+/// Appends `value` in base 8 (3 bits per digit) or 16 (4 bits per digit).
+priv fn push_digits(mut out: std.bytes.Bytes, value: u64, bits_per_digit: u64, is_uppercase: bool) {
+    let mask = (1u64 << bits_per_digit) - 1
+    // Go to the first digit that isn't 0, or to the last one.
+    let shift: u64 = 0
+    while value >> shift > mask { shift += bits_per_digit }
+    while true {
+        let digit = (value >> shift) & mask
+        out.push_byte(if is_uppercase { UPPER_DIGITS[digit] } else { LOWER_DIGITS[digit] })
+        if shift == 0 { return }
+        shift -= bits_per_digit
+    }
+}
+
+/// What C uses if `%f`, `%e` or `%g` has no precision.
+priv const DEFAULT_PRECISION: u64 = 6
+
+/// `%f %F %e %E %g %G %a %A`
+priv fn push_float(mut out: std.bytes.Bytes, spec: FormatSpec, x: f64) {
+    let start = out.len()
+    push_sign(mut out, spec, is_negative(x))
+    if !x.is_finite() {
+        out.push_str(match (x.is_nan(), spec.is_uppercase) {
+            (true, false) => "nan"
+            (true, true) => "NAN"
+            (false, false) => "inf"
+            (false, true) => "INF"
+        })
+        pad_with_spaces(mut out, spec, start)
+        return
+    }
+
+    let size = x.abs()
+    let precision = spec.precision ?? DEFAULT_PRECISION
+    let style = NumberStyle { precision, uppercase: spec.is_uppercase, alternate: spec.is_alternate }
+    let digits = out.len()
+    match spec.conversion {
+        .Fixed => push_fixed(mut out, Decimal.with_places(size, precision), style)
+        .Scientific => push_scientific(mut out, Decimal.with_digits(size, precision + 1), style)
+        .HexFloat => {
+            out.push_str(if spec.is_uppercase { "0X" } else { "0x" })
+            digits = out.len()
+            push_hex_float(mut out, spec, size)
+        }
+        _ => {
+            // `%.0g` means `%.1g`: a number needs at least one digit.
+            if precision == 0 { style.precision = 1 }
+            push_general(mut out, Decimal.with_digits(size, style.precision), style)
+        }
+    }
+    pad_number(mut out, spec, start, digits)
+}
+
+/// Hexadecimal digits after the point in an `f64`: 52 bits, 4 bits each.
+priv const HEX_PLACES: u64 = 13
+
+/// Appends `x` as `%a` does, without the `0x`: `1.8p+1` is 1.5 (8 is half of 16) times 2^1. This form is
+/// exact and shows how an `f64` is stored. `x` is finite and not negative.
+priv fn push_hex_float(mut out: std.bytes.Bytes, spec: FormatSpec, x: f64) {
+    let (whole, exponent) = split_f64(x)
+    // `whole` is all 53 bits as one number. Here the point goes after the first of them.
+    exponent = if whole == 0 { 0 } else { exponent + (HEX_PLACES * 4).to_i64() }
+
+    let places = spec.precision ?? HEX_PLACES
+    if places < HEX_PLACES {
+        // Round to `places` digits, and halves to the even digit.
+        let dropped_bits = (HEX_PLACES - places) * 4
+        let half = 1u64 << (dropped_bits - 1)
+        let kept = whole >> dropped_bits
+        let rest = whole - (kept << dropped_bits)
+        if rest > half || (rest == half && kept % 2 == 1) { kept += 1 }
+        whole = kept << dropped_bits
+    }
+
+    push_digits(mut out, whole >> (HEX_PLACES * 4), 4, false)
+    let fraction = whole & ((1u64 << (HEX_PLACES * 4)) - 1)
+    if spec.precision is .None {
+        // As many digits as it takes.
+        while places > 0 && (fraction >> ((HEX_PLACES - places) * 4)) % 16 == 0 { places -= 1 }
+    }
+    if places > 0 || spec.is_alternate { out.push_byte('.') }
+    for place in 0..places {
+        let digit = if place < HEX_PLACES { (fraction >> ((HEX_PLACES - 1 - place) * 4)) % 16 } else { 0 }
+        out.push_byte(if spec.is_uppercase { UPPER_DIGITS[digit] } else { LOWER_DIGITS[digit] })
+    }
+    out.push_byte(if spec.is_uppercase { 'P' } else { 'p' })
+    if exponent >= 0 { out.push_byte('+') }
+    out.push_i64(exponent)
+}

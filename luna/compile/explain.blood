@@ -1,0 +1,239 @@
+/// What an instruction does, in words close to Lua:
+///
+///     AddConstant   to 2, left 2, constant 1       total = total + 1
+///
+/// The listing shows it in its last column. The names come from `Prototype.locals`, which says which
+/// variable is in which register, and during which instructions.
+///
+/// Short names used here: `before` answers what a register is called when the instruction starts, and
+/// `after` when it's done. They differ for the instruction that gives a new variable its value.
+namespace luna
+
+/// What instruction number `at` does.
+pub fn meaning(heap: Heap, prototypes: Pool<Prototype>, prototype: Prototype, at: u64) -> str {
+    match prototype.code[at] {
+        .Move { to, from } => "${after(prototype, at, to)} = ${before(prototype, at, from)}"
+        .LoadConstant { to, constant } => "${after(prototype, at, to)} = ${constant_text(heap, prototype, constant.to_u64())}"
+        .LoadConstantWide { to, high, low } => {
+            let number = high.to_u64() * 65536 + low.to_u64()
+            "${after(prototype, at, to)} = ${constant_text(heap, prototype, number)}"
+        }
+        .LoadNil { first, count } => "${several(prototype, at + 1, first, count)} = nil"
+        .LoadBool { to, value } => "${after(prototype, at, to)} = $value"
+
+        .GetGlobal { to, name } => "${after(prototype, at, to)} = global ${name_text(heap, prototype, name)}"
+        .SetGlobal { name, from } => "global ${name_text(heap, prototype, name)} = ${before(prototype, at, from)}"
+        .NewCell { register } => "${before(prototype, at, register)} moves to a new cell"
+        .GetCell { to, cell } => "${after(prototype, at, to)} = ${before(prototype, at, cell)}, from its cell"
+        .SetCell { cell, from } => "${before(prototype, at, cell)}, in its cell, = ${before(prototype, at, from)}"
+        .GetCaptured { to, index } => "${after(prototype, at, to)} = captured ${prototype.captures[index].name}"
+        .SetCaptured { index, from } => "captured ${prototype.captures[index].name} = ${before(prototype, at, from)}"
+
+        .NewTable { to, .. } => "${after(prototype, at, to)} = {}"
+        .SetList { table, count, batch } => list_meaning(prototype, at, table, count, batch.to_u64())
+        .GetIndex { to, table, key } => "${after(prototype, at, to)} = ${before(prototype, at, table)}[${before(prototype, at, key)}]"
+        .SetIndex { table, key, from } => "${before(prototype, at, table)}[${before(prototype, at, key)}] = ${before(prototype, at, from)}"
+        .GetField { to, table, name } => "${after(prototype, at, to)} = ${before(prototype, at, table)}${field_text(heap, prototype, name)}"
+        .SetField { table, name, from } => "${before(prototype, at, table)}${field_text(heap, prototype, name)} = ${before(prototype, at, from)}"
+        .GetMethod { to, object, name } => {
+            let object = before(prototype, at, object)
+            "${several(prototype, at + 1, to, 2)} = $object${field_text(heap, prototype, name)}, $object"
+        }
+
+        .Jump { target } => "go to $target"
+        .JumpBack { target } => "go back to $target"
+        .ForStart { .. } | .ForNext { .. } | .ForCall { .. } | .ForCheck { .. } => loop_meaning(prototype, at)
+
+        .MakeClosure { to, function } => "${after(prototype, at, to)} = ${closure_text(prototypes, prototype, function)}"
+        .Call { function, arguments, results } => {
+            let call = "${before(prototype, at, function)}(${several(prototype, at, function + 1, arguments)})"
+            if results == 0 { call } else { "${several(prototype, at + 1, function, results)} = $call" }
+        }
+        .TailCall { function, arguments } => "return ${before(prototype, at, function)}(${several(prototype, at, function + 1, arguments)})"
+        .Return { first, count } => if count == 0 { "return" } else { "return ${several(prototype, at, first, count)}" }
+        .Varargs { to, count } => "${several(prototype, at + 1, to, count)} = ..."
+
+        // Everything else is an operator, or a jump that depends on something.
+        _ => operator_meaning(heap, prototype, at)
+    }
+}
+
+priv fn operator_meaning(heap: Heap, prototype: Prototype, at: u64) -> str {
+    match prototype.code[at] {
+        .Add { to, left, right } => binary_meaning(prototype, at, to, left, "+", right)
+        .Subtract { to, left, right } => binary_meaning(prototype, at, to, left, "-", right)
+        .Multiply { to, left, right } => binary_meaning(prototype, at, to, left, "*", right)
+        .Divide { to, left, right } => binary_meaning(prototype, at, to, left, "/", right)
+        .Modulo { to, left, right } => binary_meaning(prototype, at, to, left, "%", right)
+        .Power { to, left, right } => binary_meaning(prototype, at, to, left, "^", right)
+        .FloorDivide { to, left, right } => binary_meaning(prototype, at, to, left, "//", right)
+        .AddConstant { to, left, constant } => constant_meaning(heap, prototype, at, to, left, "+", constant)
+        .SubtractConstant { to, left, constant } => constant_meaning(heap, prototype, at, to, left, "-", constant)
+        .MultiplyConstant { to, left, constant } => constant_meaning(heap, prototype, at, to, left, "*", constant)
+        .DivideConstant { to, left, constant } => constant_meaning(heap, prototype, at, to, left, "/", constant)
+        .ModuloConstant { to, left, constant } => constant_meaning(heap, prototype, at, to, left, "%", constant)
+        .Negate { to, from } => "${after(prototype, at, to)} = -${before(prototype, at, from)}"
+        .Not { to, from } => "${after(prototype, at, to)} = not ${before(prototype, at, from)}"
+        .Length { to, from } => "${after(prototype, at, to)} = #${before(prototype, at, from)}"
+        .Concat { to, first, count } => {
+            let parts: Vec<str> = [before(prototype, at, first + i) for i in 0..count]
+            "${after(prototype, at, to)} = ${std.text.join(parts, " .. ")}"
+        }
+
+        .JumpIfFalse { condition, target } => "go to $target unless ${before(prototype, at, condition)}"
+        .JumpIfTrue { condition, target } => "go to $target if ${before(prototype, at, condition)}"
+        .JumpUnlessLess { left, right, target } => "go to $target unless ${pair(prototype, at, left, "<", right)}"
+        .JumpUnlessLessEqual { left, right, target } => "go to $target unless ${pair(prototype, at, left, "<=", right)}"
+        .JumpUnlessEqual { left, right, target } => "go to $target unless ${pair(prototype, at, left, "==", right)}"
+        .JumpIfLess { left, right, target } => "go to $target if ${pair(prototype, at, left, "<", right)}"
+        .JumpIfLessEqual { left, right, target } => "go to $target if ${pair(prototype, at, left, "<=", right)}"
+        .JumpIfEqual { left, right, target } => "go to $target if ${pair(prototype, at, left, "==", right)}"
+        .JumpUnlessLessConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, "<", constant)}"
+        .JumpUnlessLessEqualConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, "<=", constant)}"
+        .JumpUnlessGreaterConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, ">", constant)}"
+        .JumpUnlessGreaterEqualConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, ">=", constant)}"
+        .JumpUnlessEqualConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, "==", constant)}"
+        .JumpIfEqualConstant { left, constant, target } => "go to $target if ${pair_constant(heap, prototype, at, left, "==", constant)}"
+        _ => ""
+    }
+}
+
+priv fn binary_meaning(prototype: Prototype, at: u64, to: u16, left: u16, operator: str, right: u16) -> str {
+    "${after(prototype, at, to)} = ${pair(prototype, at, left, operator, right)}"
+}
+
+priv fn constant_meaning(heap: Heap, prototype: Prototype, at: u64, to: u16, left: u16, operator: str, constant: u16) -> str {
+    "${after(prototype, at, to)} = ${pair_constant(heap, prototype, at, left, operator, constant)}"
+}
+
+priv fn pair(prototype: Prototype, at: u64, left: u16, operator: str, right: u16) -> str {
+    "${before(prototype, at, left)} $operator ${before(prototype, at, right)}"
+}
+
+priv fn pair_constant(heap: Heap, prototype: Prototype, at: u64, left: u16, operator: str, constant: u16) -> str {
+    "${before(prototype, at, left)} $operator ${constant_text(heap, prototype, constant.to_u64())}"
+}
+
+priv fn loop_meaning(prototype: Prototype, at: u64) -> str {
+    match prototype.code[at] {
+        // The variables only have names inside the loop, so they are looked up at its first instruction.
+        .ForStart { base, target } => {
+            let variable = register_name(prototype, base + 3, at + 1)
+            "for $variable = ${several(prototype, at, base, 3)}; go to $target if there are no turns"
+        }
+        .ForNext { base, target } => {
+            let variable = register_name(prototype, base + 3, target.to_u64())
+            "next $variable; go back to $target unless it's past the limit"
+        }
+        .ForCall { base, count } => {
+            let inside = if at + 1 < prototype.code.len() && prototype.code[at + 1] is .ForCheck { target, .. } { target.to_u64() } else { at }
+            let call = "${register_name(prototype, base, at)}(${several(prototype, at, base + 1, 2)})"
+            "${several(prototype, inside, base + 3, count)} = $call"
+        }
+        .ForCheck { base, target } => {
+            let variable = register_name(prototype, base + 3, target.to_u64())
+            "go back to $target unless $variable is nil"
+        }
+        _ => ""
+    }
+}
+
+/// `t[1], t[2] = r3, r4`
+priv fn list_meaning(prototype: Prototype, at: u64, table: u16, count: u16, batch: u64) -> str {
+    let name = before(prototype, at, table)
+    let first = batch * ITEMS_PER_BATCH + 1
+    let values = several(prototype, at, table + 1, count)
+    if count == OPEN { return "$name[$first] and up = $values" }
+    let last = first + count.to_u64() - 1
+    if count == 1 { "$name[$first] = $values" } else { "$name[$first] to $name[$last] = $values" }
+}
+
+/// `function add`, or `function at line 7` if it has no name.
+priv fn closure_text(prototypes: Pool<Prototype>, prototype: Prototype, function: u16) -> str {
+    let inner: view Prototype = prototypes.items[prototype.functions[function].index]
+    if inner.name == "" { "function at line ${inner.line}" } else { "function ${inner.name}" }
+}
+
+// ---- Registers ----
+
+/// The name of a register when the instruction starts.
+priv fn before(prototype: Prototype, at: u64, register: u16) -> str { register_name(prototype, register, at) }
+
+/// The name of a register when the instruction is done.
+priv fn after(prototype: Prototype, at: u64, register: u16) -> str { register_name(prototype, register, at + 1) }
+
+/// The variable in a register while instruction `at` runs, or `r7` for register 7.
+pub fn register_name(prototype: Prototype, register: u16, at: u64) -> str {
+    for local in prototype.locals {
+        if local.register == register && local.from.to_u64() <= at && at < local.to.to_u64() { return local.name.clone() }
+    }
+    "r$register"
+}
+
+/// `a, b, r3`, `r3 to r9` if there are many, or `r3 and up` if their number isn't known.
+priv fn several(prototype: Prototype, at: u64, first: u16, count: u16) -> str {
+    if count == OPEN { return "${register_name(prototype, first, at)} and up" }
+    if count > 5 { return "r$first to r${first + count - 1}" }
+    let names: Vec<str> = [register_name(prototype, first + i, at) for i in 0..count]
+    std.text.join(names, ", ")
+}
+
+// ---- Constants ----
+
+/// Longer texts are cut off in a listing.
+priv const MOST_BYTES_SHOWN: u64 = 40
+
+/// A constant as it would be in the source: `1.5`, `"hello"`.
+priv fn constant_text(heap: Heap, prototype: Prototype, number: u64) -> str {
+    match prototype.constants[number] {
+        .Nil => "nil"
+        .Bool(value) => "$value"
+        .Number(x) => {
+            let out = ""
+            out.push_f64_shortest_compact(x)
+            out
+        }
+        .Text(id) => {
+            let bytes = heap.text_bytes(id)
+            if bytes.len() <= MOST_BYTES_SHOWN { return quoted(bytes) }
+            "${quoted(bytes[..MOST_BYTES_SHOWN])}..."
+        }
+        _ => "?"
+    }
+}
+
+/// A Lua text can hold any bytes. Those that can't be printed are shown as `\` and their number.
+priv fn quoted(bytes: [u8]) -> str {
+    let out = "\""
+    for byte in bytes {
+        if byte == '"' || byte == '\\' {
+            out.push("\\")
+            out.push_scalar(byte.to_u32())
+        } else if byte >= ' ' && byte <= '~' {
+            out.push_scalar(byte.to_u32())
+        } else {
+            out.push("\\$byte")
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// The name of a global variable, without quotes.
+priv fn name_text(heap: Heap, prototype: Prototype, constant: u16) -> str {
+    if prototype.constants[constant] is .Text(id) { std.text.from_utf8_lossy(heap.text_bytes(id)) } else { "?" }
+}
+
+/// `.name`, or `["not a name"]`.
+priv fn field_text(heap: Heap, prototype: Prototype, constant: u16) -> str {
+    let name = name_text(heap, prototype, constant)
+    if is_name(name) { ".$name" } else { "[${constant_text(heap, prototype, constant.to_u64())}]" }
+}
+
+priv fn is_name(text: [u8]) -> bool {
+    if text.is_empty() || std.text.is_ascii_digit(text[0]) { return false }
+    for byte in text {
+        if !(std.text.is_ascii_alnum(byte) || byte == '_') { return false }
+    }
+    true
+}

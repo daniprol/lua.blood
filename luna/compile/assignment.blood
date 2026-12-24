@@ -1,0 +1,126 @@
+/// Assignments: `a, t[i] = 1, 2`.
+///
+/// Lua 5.1 works out everything first, the tables and keys on the left too, and then stores from right
+/// to left. That order can be seen. Programs should not rely on it, but some do.
+namespace luna
+
+/// Something that can be assigned to, with the parts that had to be worked out.
+@derive(Copy)
+priv enum Place {
+    /// A variable of this function in a register, and one in a cell.
+    Register(u16)
+    Cell(u16)
+    /// A variable of a function around this one.
+    Captured(u16)
+    Global(u16)
+    Index { table: Operand, key: Operand }
+}
+
+pub fn Compiler.assign(mut compiler: Compiler, targets: Vec<Expression>, values: Vec<Expression>) fails { SyntaxError } {
+    if targets.len() == 1 && values.len() == 1 {
+        let place = compiler.place(targets[0])?
+        return compiler.assign_one(place, targets[0], values[0])?
+    }
+    // Each of the values needs a register, so more than this can't work.
+    if targets.len() > MAX_REGISTERS { fail compiler.mistake(compiler.line, "function or expression too complex") }
+    let places: Vec<Place> = []
+    for i in 0..targets.len() {
+        let place = compiler.place(targets[i])?
+        places.push(compiler.without_conflicts(place, targets, i)?)
+    }
+    let last = targets.len() - 1
+    let first = compiler.current.free
+    if values.len() == targets.len() {
+        // The last value can go straight to its place, since that is the first one to be stored.
+        for i in 0..last { let _ = compiler.new_value(values[i])? }
+        compiler.assign_one(places[last], targets[last], values[last])?
+    } else {
+        compiler.exactly(values, targets.len())?
+        compiler.store(places[last], .Register((first + last).to_u16()), targets[last].line)?
+    }
+    let i = last
+    while i > 0 {
+        i -= 1
+        compiler.store(places[i], .Register((first + i).to_u16()), targets[i].line)?
+    }
+}
+
+priv fn Compiler.assign_one(mut compiler: Compiler, place: Place, target: Expression, value: Expression) fails { SyntaxError } {
+    if place is .Register(register) { return compiler.expression(value, register)? }
+    let result = compiler.operand(value)?
+    compiler.store(place, result, target.line)?
+}
+
+priv fn Compiler.place(mut compiler: Compiler, target: Expression) -> Place fails { SyntaxError } {
+    match target.kind {
+        .Local(id) => {
+            if !compiler.is_own(id) { return .Captured(compiler.capture(id)?) }
+            let variable: view Variable = compiler.variables[id.index]
+            if variable.is_captured { .Cell(variable.register) } else { .Register(variable.register) }
+        }
+        .Global(name) => .Global(compiler.global_name(name)?)
+        .Index { object, key } => .Index { table: compiler.operand(object)?, key: compiler.operand(key)? }
+        // The parser lets nothing else through.
+        _ => .Register(compiler.take(1)?)
+    }
+}
+
+/// In `t[i], i = 1, 2` the variable `i` gets its new value before `t[i]` is stored. Lua uses the old
+/// `i` as the key, so this makes a copy of it first. `position` is where `place` is in `targets`.
+priv fn Compiler.without_conflicts(mut compiler: Compiler, place: Place, targets: Vec<Expression>, position: u64) -> Place fails { SyntaxError } {
+    let .Index { table, key } = place else { return place }
+    let table = compiler.copy_if_assigned(table, targets, position)?
+    let key = compiler.copy_if_assigned(key, targets, position)?
+    .Index { table, key }
+}
+
+priv fn Compiler.copy_if_assigned(mut compiler: Compiler, operand: Operand, targets: Vec<Expression>, position: u64) -> Operand fails { SyntaxError } {
+    for i in position + 1..targets.len() {
+        let .Local(id) = targets[i].kind else { continue }
+        if !compiler.is_own(id) { continue }
+        let assigned = compiler.variables[id.index].register
+        let is_same = match operand {
+            .Register(register) | .Cell(register) => register == assigned
+            .Constant(_) => false
+        }
+        if is_same {
+            let copy = compiler.take(1)?
+            compiler.load(operand, copy, targets[position].line)
+            return .Register(copy)
+        }
+    }
+    operand
+}
+
+/// place = value
+pub fn Compiler.store(mut compiler: Compiler, place: Place, value: Operand, line: u32) fails { SyntaxError } {
+    match place {
+        .Register(register) => compiler.load(value, register, line)
+        .Cell(cell) => {
+            let from = compiler.in_register(value, line)?
+            compiler.emit(.SetCell { cell, from }, line)
+        }
+        .Captured(index) => {
+            let from = compiler.in_register(value, line)?
+            compiler.emit(.SetCaptured { index, from }, line)
+        }
+        .Global(name) => {
+            let from = compiler.in_register(value, line)?
+            compiler.emit(.SetGlobal { name, from }, line)
+        }
+        .Index { table, key } => compiler.set_index(table, key, value, line)?
+    }
+}
+
+/// object[index] = value
+pub fn Compiler.set_index(mut compiler: Compiler, object: Operand, index: Operand, value: Operand, line: u32) fails { SyntaxError } {
+    let table = compiler.in_register(object, line)?
+    if compiler.field_name(index) is .Some(name) {
+        let from = compiler.in_register(value, line)?
+        compiler.emit(.SetField { table, name, from }, line)
+        return
+    }
+    let key = compiler.in_register(index, line)?
+    let from = compiler.in_register(value, line)?
+    compiler.emit(.SetIndex { table, key, from }, line)
+}

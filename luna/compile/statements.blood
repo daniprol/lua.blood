@@ -1,0 +1,131 @@
+/// Statements: one function for each kind. Loops are in loops.blood, assignments in assignment.blood.
+namespace luna
+
+pub fn Compiler.block(mut compiler: Compiler, block: Block) fails { SyntaxError } {
+    let scope = compiler.open_scope()
+    compiler.statements(block)?
+    compiler.close_scope(scope)
+}
+
+/// The statements of a block, without ending its scope. `repeat` needs it a bit longer.
+pub fn Compiler.statements(mut compiler: Compiler, block: Block) fails { SyntaxError } {
+    for statement in block.statements {
+        compiler.line = statement.line
+        compiler.statement(statement)?
+        // Scratch values don't outlive a statement.
+        compiler.current.free = compiler.current.variables_end
+    }
+}
+
+priv fn Compiler.statement(mut compiler: Compiler, statement: Statement) fails { SyntaxError } {
+    let line = statement.line
+    match statement.kind {
+        .Local { names, values } => {
+            let first = compiler.current.free.to_u16()
+            compiler.exactly(values, names.len())?
+            // Only now, because in `local x = x` the value is the outer `x`.
+            compiler.declare(names, first, line)
+        }
+        .LocalFunction { name, function } => compiler.local_function(name, function, line)?
+        .Assign { targets, values } => compiler.assign(targets, values)?
+        .Call(call) => compiler.call(call, 0)?
+        .Do(block) => compiler.block(block)?
+        .While { condition, body } => compiler.while_loop(condition, body, line)?
+        .Repeat { body, condition } => compiler.repeat_loop(body, condition)?
+        .If { branches, otherwise } => compiler.if_statement(branches, otherwise)?
+        .NumericFor { variable, start, limit, step, body } => {
+            // The start, the limit and the step go in the first three registers of the loop.
+            let _ = compiler.new_value(start)?
+            let _ = compiler.new_value(limit)?
+            let _ = compiler.new_value(step)?
+            compiler.numeric_for(variable, body, line)?
+        }
+        .GenericFor { variables, values, body } => compiler.generic_for(variables, values, body, line)?
+        .Return(values) => compiler.return_statement(values, line)?
+        .Break => compiler.break_statement(line)
+        .Goto(label) => {
+            compiler.current.gotos.push(PendingGoto { at: compiler.here(), label })
+            compiler.emit(.Jump { target: UNKNOWN }, line)
+        }
+        .Label(label) => compiler.current.labels.insert(label.index, compiler.here())
+    }
+}
+
+/// `local function f`. The variable exists before the function does, so that `f` can call itself.
+priv fn Compiler.local_function(mut compiler: Compiler, name: LocalId, function: FunctionBody, line: u32) fails { SyntaxError } {
+    let register = compiler.take(1)?
+    if !compiler.variables[name.index].is_captured {
+        compiler.declare_one(name, register, line)
+        let number = compiler.inner_function(function)?
+        compiler.emit(.MakeClosure { to: register, function: number }, line)
+        return
+    }
+    compiler.emit(.LoadNil { first: register, count: 1 }, line)
+    compiler.declare_one(name, register, line)
+    let closure = compiler.take(1)?
+    let number = compiler.inner_function(function)?
+    compiler.emit(.MakeClosure { to: closure, function: number }, line)
+    compiler.emit(.SetCell { cell: register, from: closure }, line)
+}
+
+priv fn Compiler.if_statement(mut compiler: Compiler, branches: Vec<Branch>, otherwise: Block) fails { SyntaxError } {
+    if branches.len() == 1 && otherwise.statements.is_empty() && is_break(branches[0].body) {
+        // `if a then break end` is one jump out of the loop, not a jump over a jump.
+        let breaks: Vec<u64> = []
+        compiler.jump_when(branches[0].condition, true, mut breaks)?
+        for at in breaks { compiler.current.breaks.push(at) }
+        return
+    }
+    let done: Vec<u64> = []
+    for i in 0..branches.len() {
+        let next: Vec<u64> = []
+        compiler.line = branches[i].condition.line
+        compiler.jump_when(branches[i].condition, false, mut next)?
+        compiler.block(branches[i].body)?
+        let is_last = i + 1 == branches.len() && otherwise.statements.is_empty()
+        if !is_last && !ends_with_jump(branches[i].body) {
+            compiler.jump(.Jump { target: UNKNOWN }, branches[i].body.end_line, mut done)
+        }
+        compiler.land(next)?
+    }
+    compiler.block(otherwise)?
+    compiler.land(done)?
+}
+
+priv fn is_break(block: Block) -> bool {
+    block.statements.len() == 1 && block.statements[0].kind is .Break
+}
+
+/// Whether nothing after this block can be reached from it.
+priv fn ends_with_jump(block: Block) -> bool {
+    let count = block.statements.len()
+    if count == 0 { return false }
+    match block.statements[count - 1].kind {
+        .Return(_) | .Break | .Goto(_) => true
+        _ => false
+    }
+}
+
+priv fn Compiler.break_statement(mut compiler: Compiler, line: u32) {
+    compiler.current.breaks.push(compiler.here())
+    compiler.emit(.Jump { target: UNKNOWN }, line)
+}
+
+priv fn Compiler.return_statement(mut compiler: Compiler, values: Vec<Expression>, line: u32) fails { SyntaxError } {
+    if values.len() == 1 {
+        match values[0].kind {
+            .Call { .. } | .MethodCall { .. } => return compiler.tail_call(values[0])?
+            .Varargs => {}
+            _ => {
+                // One value can be returned from where it is.
+                let value = compiler.operand(values[0])?
+                let first = compiler.in_register(value, line)?
+                compiler.emit(.Return { first, count: 1 }, line)
+                return
+            }
+        }
+    }
+    let first = compiler.current.free.to_u16()
+    let count = compiler.values(values)?
+    compiler.emit(.Return { first, count }, line)
+}

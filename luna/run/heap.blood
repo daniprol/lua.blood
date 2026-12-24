@@ -1,0 +1,176 @@
+/// Everything a script allocates.
+///
+/// The heap owns all texts, tables and functions. The rest of the interpreter passes ids around and
+/// asks the heap for the real thing:
+///
+///     let id = heap.new_table(0)
+///     heap.set(id, .Number(1.0), .Bool(true))
+///     heap.tables.items[id.index].list.len()        -- 1
+///
+/// Nothing is freed until the garbage collector runs; see `collect.blood`.
+namespace luna
+
+pub struct Heap {
+    pub texts: Pool<Text> = Pool {}
+    pub text_index: TextIndex
+    pub tables: Pool<Table> = Pool {}
+    pub functions: Pool<Closure> = Pool {}
+    pub natives: Pool<Native> = Pool {}
+    /// Variables that closures share.
+    pub cells: Pool<Value> = Pool {}
+    pub coroutines: Pool<Coroutine> = Pool {}
+    /// The metatable that all values of a type share, by `type_number`. Only texts have one at first.
+    pub type_metatables: Vec<TableId>
+    /// The metatable of each kind of object that the host has.
+    pub kind_metatables: Vec<TableId> = []
+
+    /// About how many bytes are in use, and at how many the next collection starts.
+    pub bytes: u64 = 0
+    pub collect_at: u64 = FIRST_COLLECTION
+}
+
+/// The heap may always grow to this size before the first collection.
+pub const FIRST_COLLECTION: u64 = 1 << 20
+
+// About how many bytes an object takes besides its contents.
+pub const TEXT_BYTES: u64 = 48
+pub const TABLE_BYTES: u64 = 72
+pub const CLOSURE_BYTES: u64 = 40
+pub const NATIVE_BYTES: u64 = 56
+pub const CELL_BYTES: u64 = 24
+pub const COROUTINE_BYTES: u64 = 256
+
+/// A function of a script: its code, and the variables that it captured when it was made.
+pub struct Closure {
+    pub prototype: PrototypeId
+    pub cells: Vec<CellId>
+    /// The table with its global variables. All functions share one, unless the script uses `setfenv`.
+    pub globals: TableId
+}
+
+/// A function written in Blood.
+pub struct Native {
+    /// For error messages: `insert`.
+    pub name: TextId
+    pub kind: NativeKind
+    /// Values that it keeps between calls. `string.gmatch` keeps its text and pattern here.
+    pub kept: Vec<Value> = []
+}
+
+@derive(Copy)
+pub enum NativeKind {
+    /// Part of the library. It takes its arguments and gives its results; see `builtin.blood`.
+    Builtin(Builtin)
+    /// Part of the library too, but it decides itself what runs next, as `pcall` does.
+    Control(Control)
+    /// A function that the host registered, by its number in `Vm.functions`.
+    Registered(u32)
+    /// A name from `Vm.allow`. The block of `Vm.run_with` does the work.
+    Allowed
+}
+
+/// Texts that the interpreter uses itself get the first ids, in the order of `EVENT_NAMES`. So the name of
+/// an event is known without searching. They are never freed.
+pub fn Heap.new(seed: u64) -> Heap {
+    let heap = Heap { text_index: TextIndex.new(seed), type_metatables: Vec.filled(TYPES, NO_TABLE) }
+    for name in EVENT_NAMES { let _ = heap.text(name) }
+    let _ = heap.text(OUT_OF_MEMORY_MESSAGE)
+    heap
+}
+
+// ---- Making objects ----
+
+pub fn Heap.new_table(mut heap: Heap, room: u64) -> TableId {
+    let table = Table.with_room(room)
+    heap.bytes += table.bytes()
+    TableId { index: heap.tables.add(move table) }
+}
+
+pub fn Heap.new_closure(mut heap: Heap, prototype: PrototypeId, move cells: Vec<CellId>, globals: TableId) -> FunctionId {
+    heap.bytes += CLOSURE_BYTES + cells.len() * 4
+    FunctionId { index: heap.functions.add(Closure { prototype, cells: move cells, globals }) }
+}
+
+/// Moves a variable from a register to the heap, so that it can outlive the call that made it:
+///
+///     function counter()
+///         local n = 0                               -- its register holds .Cell(5)
+///         return function() n = n + 1 return n end  -- captures cell 5
+///     end
+pub fn Heap.new_cell(mut heap: Heap, value: Value) -> CellId {
+    heap.bytes += CELL_BYTES
+    CellId { index: heap.cells.add(value) }
+}
+
+pub fn Heap.new_native(mut heap: Heap, name: str, kind: NativeKind, move kept: Vec<Value>) -> Value {
+    heap.bytes += NATIVE_BYTES + kept.len() * 16
+    let name_id = heap.text(name)
+    .Native(NativeId { index: heap.natives.add(Native { name: name_id, kind, kept: move kept }) })
+}
+
+// ---- Using tables ----
+
+/// `table[key] = value` without metatables. It also counts the memory. The key can't be nil or NaN.
+pub fn Heap.set(mut heap: Heap, table: TableId, key: Value, value: Value) {
+    let before = heap.tables.items[table.index].bytes()
+    heap.tables.items[table.index].set(key, value)
+    let after = heap.tables.items[table.index].bytes()
+    if after > before { heap.bytes += after - before }
+}
+
+/// `table.name = value`, for names that the interpreter knows.
+pub fn Heap.set_field(mut heap: Heap, table: TableId, name: str, value: Value) {
+    let key: Value = .Text(heap.text(name))
+    heap.set(table, key, value)
+}
+
+pub fn Heap.append(mut heap: Heap, table: TableId, value: Value) {
+    let before = heap.tables.items[table.index].bytes()
+    heap.tables.items[table.index].append(value)
+    let after = heap.tables.items[table.index].bytes()
+    if after > before { heap.bytes += after - before }
+}
+
+@inline
+pub fn Heap.get(heap: Heap, table: TableId, key: Value) -> Value { heap.tables.items[table.index].get(key) }
+
+/// Whether it's time to collect garbage. The run loop asks this whenever it has made something.
+@inline(always)
+pub fn Heap.is_full(heap: Heap) -> bool { heap.bytes > heap.collect_at }
+
+// ---- Metatables ----
+
+/// Any number of types would do; this is how many `type_number` tells apart.
+const TYPES: u64 = 7
+
+/// The place of a type in `type_metatables`.
+priv fn type_number(v: Value) -> u64 {
+    match v {
+        .Nil => 0
+        .Bool(_) => 1
+        .Number(_) => 2
+        .Text(_) => 3
+        .Function(_) | .Native(_) => 4
+        .Coroutine(_) => 5
+        .Table(_) | .Object(_) | .Cell(_) => 6
+    }
+}
+
+/// The metatable of any value, or `NO_TABLE`.
+@inline
+pub fn Heap.metatable_of(heap: Heap, v: Value) -> TableId {
+    match v {
+        .Table(id) => heap.tables.items[id.index].metatable
+        .Object(object) => if object.kind.to_u64() < heap.kind_metatables.len() { heap.kind_metatables[object.kind] } else { NO_TABLE }
+        _ => heap.type_metatables[type_number(v)]
+    }
+}
+
+/// `debug.setmetatable`. For anything but a table it changes all values of that type.
+pub fn Heap.set_metatable(mut heap: Heap, v: Value, metatable: TableId) {
+    match v {
+        .Table(id) => heap.tables.items[id.index].metatable = metatable
+        .Object(object) => if object.kind.to_u64() < heap.kind_metatables.len() { heap.kind_metatables[object.kind] = metatable }
+        _ => heap.type_metatables[type_number(v)] = metatable
+    }
+}

@@ -1,0 +1,193 @@
+/// The function being compiled: the instructions so far, its constants, and the jumps that don't
+/// know yet where they go.
+///
+/// A jump forward is emitted before its target exists. For `if a then b = 1 end`:
+///
+///     0  JumpIfFalse   condition 0, target ?      `jump` emits this and notes "0" in a list
+///     1  LoadConstant  to 1, constant 0
+///     2                                           `land` fills in 2 for all jumps in the list
+///
+/// Such lists are plain `Vec<u64>`s of instruction numbers.
+namespace luna
+
+priv struct Emitter {
+    /// Grows until the function is done.
+    pub prototype: Prototype
+    /// Where each constant is in `prototype.constants`, so that none is stored twice.
+    pub constant_numbers: Map<(u8, u64), u64> = Map.new()
+    /// The variables behind `prototype.captures`, in the same order.
+    pub captured: Vec<LocalId> = []
+
+    // ---- Registers, see registers.blood ----
+
+    /// The first register that isn't in use. All above it are free too.
+    pub free: u64 = 0
+    /// Below this one are the variables in scope, from here to `free` are scratch values.
+    pub variables_end: u64 = 0
+    /// Positions in `prototype.locals` of the variables in scope.
+    pub in_scope: Vec<u64> = []
+
+    // ---- Jumps ----
+
+    /// The `break`s of all loops around the current statement, the outermost loop first.
+    pub breaks: Vec<u64> = []
+    pub gotos: Vec<PendingGoto> = []
+    /// Which instruction each label stands for.
+    pub labels: Map<u32, u64> = Map.new()
+}
+
+@derive(Copy)
+priv struct PendingGoto { pub at: u64, pub label: LabelId }
+
+pub fn Emitter.new(function: FunctionBody, chunk: str) -> Emitter {
+    Emitter { prototype: Prototype {
+        name: function.name.clone()
+        chunk: chunk.clone()
+        code: [], lines: [], constants: [], functions: [], captures: [], locals: []
+        parameters: function.parameters.len().to_u16()
+        takes_varargs: function.takes_varargs
+        registers: 0
+        line: function.line
+        end_line: function.end_line
+    } }
+}
+
+// ---- Instructions ----
+
+/// Adds an instruction. `line` is where a mistake that it runs into should be reported.
+pub fn Compiler.emit(mut compiler: Compiler, instruction: Instruction, line: u32) {
+    compiler.current.prototype.code.push(instruction)
+    compiler.current.prototype.lines.push(line)
+    // Every register in use has to fit in the function's row. Looking here, and not when a register
+    // is taken, leaves out those that turned out not to be needed.
+    let used = compiler.current.free.to_u16()
+    if used > compiler.current.prototype.registers { compiler.current.prototype.registers = used }
+}
+
+/// The number that the next instruction will get.
+pub fn Compiler.here(compiler: Compiler) -> u64 { compiler.current.prototype.code.len() }
+
+// ---- Jumps ----
+
+/// Stands in for a target that isn't known yet.
+pub const UNKNOWN: u16 = 0
+
+/// Emits a jump and adds it to `jumps`, for `land` to fill in its target later.
+pub fn Compiler.jump(mut compiler: Compiler, instruction: Instruction, line: u32, mut jumps: Vec<u64>) {
+    jumps.push(compiler.here())
+    compiler.emit(instruction, line)
+}
+
+/// Makes all of `jumps` go to the next instruction.
+pub fn Compiler.land(mut compiler: Compiler, jumps: Vec<u64>) fails { SyntaxError } {
+    let here = compiler.here()
+    for at in jumps { compiler.set_target(at, here)? }
+}
+
+/// Makes the `break`s that were added since there were `outer` of them go to the next instruction.
+pub fn Compiler.land_breaks(mut compiler: Compiler, outer: u64) fails { SyntaxError } {
+    let here = compiler.here()
+    let position = compiler.current.breaks.len()
+    while position > outer {
+        position -= 1
+        compiler.set_target(compiler.current.breaks[position], here)?
+    }
+    compiler.current.breaks.truncate(outer)
+}
+
+/// The target of a jump as an operand. `line` is the line of the jump.
+pub fn Compiler.target(compiler: Compiler, target: u64, line: u32) -> u16 fails { SyntaxError } {
+    if target > std.u16.MAX.to_u64() { fail compiler.mistake(line, "control structure too long") }
+    target.to_u16()
+}
+
+pub fn Compiler.set_target(mut compiler: Compiler, at: u64, target: u64) fails { SyntaxError } {
+    let line = compiler.current.prototype.lines[at]
+    let known = compiler.target(target, line)?
+    let jump = compiler.current.prototype.code[at]
+    compiler.current.prototype.code[at] = jump.with_target(known)
+}
+
+/// `goto` may jump forward to a label that wasn't seen yet. So all of them get their targets at the
+/// end of the function.
+pub fn Compiler.resolve_gotos(mut compiler: Compiler) fails { SyntaxError } {
+    let gotos = std.mem.replace(mut compiler.current.gotos, [])
+    for goto in gotos {
+        // The parser has checked that the label exists.
+        let target = compiler.current.labels.get_cloned(goto.label.index) ?? goto.at + 1
+        // A jump back can make a loop, and each turn of a loop has to count as a step.
+        if target <= goto.at { compiler.current.prototype.code[goto.at] = .JumpBack { target: UNKNOWN } }
+        compiler.set_target(goto.at, target)?
+    }
+}
+
+/// The same jump with another target. Blood can't change one operand inside an enum, so this makes a
+/// new instruction.
+pub fn Instruction.with_target(instruction: Instruction, target: u16) -> Instruction {
+    match instruction {
+        .Jump { .. } => .Jump { target }
+        .JumpBack { .. } => .JumpBack { target }
+        .JumpIfFalse { condition, .. } => .JumpIfFalse { condition, target }
+        .JumpIfTrue { condition, .. } => .JumpIfTrue { condition, target }
+        .JumpUnlessLess { left, right, .. } => .JumpUnlessLess { left, right, target }
+        .JumpUnlessLessEqual { left, right, .. } => .JumpUnlessLessEqual { left, right, target }
+        .JumpUnlessEqual { left, right, .. } => .JumpUnlessEqual { left, right, target }
+        .JumpIfLess { left, right, .. } => .JumpIfLess { left, right, target }
+        .JumpIfLessEqual { left, right, .. } => .JumpIfLessEqual { left, right, target }
+        .JumpIfEqual { left, right, .. } => .JumpIfEqual { left, right, target }
+        .JumpUnlessLessConstant { left, constant, .. } => .JumpUnlessLessConstant { left, constant, target }
+        .JumpUnlessLessEqualConstant { left, constant, .. } => .JumpUnlessLessEqualConstant { left, constant, target }
+        .JumpUnlessGreaterConstant { left, constant, .. } => .JumpUnlessGreaterConstant { left, constant, target }
+        .JumpUnlessGreaterEqualConstant { left, constant, .. } => .JumpUnlessGreaterEqualConstant { left, constant, target }
+        .JumpUnlessEqualConstant { left, constant, .. } => .JumpUnlessEqualConstant { left, constant, target }
+        .JumpIfEqualConstant { left, constant, .. } => .JumpIfEqualConstant { left, constant, target }
+        .ForStart { base, .. } => .ForStart { base, target }
+        .ForNext { base, .. } => .ForNext { base, target }
+        .ForCheck { base, .. } => .ForCheck { base, target }
+        _ => instruction
+    }
+}
+
+// ---- Constants ----
+
+/// The text with these bytes as a constant. Its id is a position in `compiler.texts` for now.
+pub fn Compiler.text(mut compiler: Compiler, bytes: [u8]) -> Value {
+    if compiler.texts.index_of_slice_opt(bytes) is .Some(position) {
+        return .Text(TextId { index: position.to_u32() })
+    }
+    let index = compiler.texts.len().to_u32()
+    compiler.texts.insert(bytes.to_vec(), ())
+    .Text(TextId { index })
+}
+
+/// The number of a constant of the current function. The same value always gets the same number.
+pub fn Compiler.constant(mut compiler: Compiler, value: Value) -> u64 {
+    let key: (u8, u64) = match value {
+        .Bool(b) => (1, if b { 1 } else { 0 })
+        // By its bits, because 0 == -0 but they are different constants: 1/0 isn't 1/-0.
+        .Number(x) => (2, x.to_bits())
+        .Text(id) => (3, id.index.to_u64())
+        _ => (0, 0)      // nil. Other values are never constants.
+    }
+    if compiler.current.constant_numbers.get_cloned(key) is .Some(number) { return number }
+    let number = compiler.current.prototype.constants.len()
+    compiler.current.prototype.constants.push(value)
+    compiler.current.constant_numbers.insert(key, number)
+    number
+}
+
+/// The same as an operand. Above 65535 it doesn't fit in one, and the value has to be loaded in a
+/// register instead.
+pub fn Compiler.small_constant(mut compiler: Compiler, value: Value) -> Option<u16> {
+    let number = compiler.constant(value)
+    if number <= std.u16.MAX.to_u64() { .Some(number.to_u16()) } else { .None }
+}
+
+/// The constant with the name of a global variable.
+pub fn Compiler.global_name(mut compiler: Compiler, name: str) -> u16 fails { SyntaxError } {
+    let value = compiler.text(name)
+    let .Some(number) = compiler.small_constant(value) else {
+        fail compiler.mistake(compiler.line, "function has too many constants")
+    }
+    number
+}

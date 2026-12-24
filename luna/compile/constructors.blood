@@ -1,0 +1,69 @@
+/// Tables written out in the source: `{ 10, 20, x = 30, [f()] = 40, g() }`.
+///
+/// Items without a key are collected in the registers after the table, and stored
+/// `ITEMS_PER_BATCH` at a time:
+///
+///     register   2       3    4    5
+///                table   10   20   all of g()
+///
+/// Items with a key are stored at once, so Lua makes no promise about the order.
+namespace luna
+
+pub fn Compiler.table(mut compiler: Compiler, items: Vec<TableItem>, to: u16, line: u32) fails { SyntaxError } {
+    let list = list_length(items)
+    if items.is_empty() {
+        compiler.emit(.NewTable { to, list }, line)
+        return
+    }
+    // The items come after the table, so it has to be on top.
+    let table = if compiler.is_scratch(to) { to } else { compiler.take(1)? }
+    compiler.emit(.NewTable { to: table, list }, line)
+    let first = compiler.current.free
+    let batch: u64 = 0
+    for i in 0..items.len() {
+        match items[i] {
+            .Keyed { key, value } => compiler.keyed_item(table, key, value)?
+            .Positional(value) => {
+                if i + 1 == items.len() && is_open(value) {
+                    compiler.open_value(value, OPEN)?
+                    compiler.set_list(table, OPEN, batch, line)?
+                    compiler.load(.Register(table), to, line)
+                    return
+                }
+                let _ = compiler.new_value(value)?
+                if compiler.current.free - first == ITEMS_PER_BATCH {
+                    compiler.set_list(table, ITEMS_PER_BATCH.to_u16(), batch, value.line)?
+                    batch += 1
+                    compiler.current.free = first
+                }
+            }
+        }
+    }
+    let rest = compiler.current.free - first
+    if rest > 0 { compiler.set_list(table, rest.to_u16(), batch, line)? }
+    compiler.load(.Register(table), to, line)
+}
+
+/// How many items the list will have, for `NewTable`. An open last item isn't counted.
+priv fn list_length(items: Vec<TableItem>) -> u16 {
+    let count: u64 = 0
+    for item in items {
+        if item is .Positional(_) { count += 1 }
+    }
+    if count > 0 && items[items.len() - 1] is .Positional(last) && is_open(last) { count -= 1 }
+    std.num.min(count, std.u16.MAX.to_u64()).to_u16()
+}
+
+priv fn Compiler.keyed_item(mut compiler: Compiler, table: u16, key_side: Expression, value_side: Expression) fails { SyntaxError } {
+    let before = compiler.current.free
+    let line = key_side.line
+    let key = compiler.operand(key_side)?
+    let value = compiler.operand(value_side)?
+    compiler.set_index(.Register(table), key, value, line)?
+    compiler.current.free = before
+}
+
+priv fn Compiler.set_list(mut compiler: Compiler, table: u16, count: u16, batch: u64, line: u32) fails { SyntaxError } {
+    if batch > std.u16.MAX.to_u64() { fail compiler.mistake(line, "table constructor too long") }
+    compiler.emit(.SetList { table, count, batch: batch.to_u16() }, line)
+}

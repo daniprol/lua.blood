@@ -1,0 +1,149 @@
+/// Scopes: which variable does a name mean?
+///
+/// The parser tells `Scopes` when a function or a block begins and ends and which local variables
+/// are declared, and then asks what each name means. The answer is the newest variable with that
+/// name that is still visible, or else a global variable:
+///
+///     local x = 1            visible: x(0)
+///     do
+///         local x = x        visible: x(0) x(1)        the x on the right is still x(0)
+///         print(x)           x(1), and print is a global
+///     end                    visible: x(0)
+///
+/// Since blocks end in the opposite order of how they began, one list is enough. A block only has to
+/// remember how long the list was at its start.
+namespace luna
+
+pub struct Scopes {
+    /// Every local variable of the script. This becomes `Tree.locals`.
+    pub locals: Vec<LocalVariable> = []
+    /// The variables that can be used at this point, of all functions around it. The newest is last.
+    priv visible: Vec<LocalId> = []
+    /// The blocks around this point, of all functions. The innermost is last.
+    priv blocks: Vec<BlockScope> = []
+    /// The functions around this point. The innermost is last. The script itself is the first.
+    priv functions: Vec<FunctionScope> = []
+}
+
+@derive(Copy)
+priv struct BlockScope {
+    /// How many variables were visible when it began.
+    visible_before: u64
+    /// Whether a `break` in it has a loop to leave.
+    is_in_loop: bool
+}
+
+priv struct FunctionScope {
+    /// Variables before this place in `visible` belong to the functions around it.
+    first_visible: u64
+    line: u32
+    takes_varargs: bool = false
+    /// The first `goto` in it without a label.
+    missing_label: Option<MissingLabel> = .None
+}
+
+pub struct MissingLabel { pub name: str, pub line: u32 }
+
+@derive(Copy, Eq)
+pub enum BlockUse { Plain, LoopBody }
+
+// ---- Functions and blocks ----
+
+/// Begins a function, and with it the block that holds its parameters and its body.
+pub fn Scopes.open_function(mut scopes: Scopes, line: u32) {
+    scopes.functions.push(FunctionScope { first_visible: scopes.visible.len(), line })
+    // A loop around the function doesn't matter: `break` can't leave a function.
+    scopes.blocks.push(BlockScope { visible_before: scopes.visible.len(), is_in_loop: false })
+}
+
+pub fn Scopes.close_function(mut scopes: Scopes) {
+    scopes.close_block()
+    scopes.functions.truncate(scopes.functions.len() - 1)
+}
+
+pub fn Scopes.open_block(mut scopes: Scopes, use: BlockUse) {
+    let is_in_loop = use == .LoopBody || scopes.is_in_loop()
+    scopes.blocks.push(BlockScope { visible_before: scopes.visible.len(), is_in_loop })
+}
+
+/// Ends a block, and hides the variables that were declared in it.
+pub fn Scopes.close_block(mut scopes: Scopes) {
+    let last = scopes.blocks.len() - 1
+    scopes.visible.truncate(scopes.blocks[last].visible_before)
+    scopes.blocks.truncate(last)
+}
+
+pub fn Scopes.is_in_loop(scopes: Scopes) -> bool { scopes.blocks[scopes.blocks.len() - 1].is_in_loop }
+
+/// Says that the parameters of the function end with `...`.
+pub fn Scopes.allow_varargs(mut scopes: Scopes) {
+    scopes.functions[scopes.functions.len() - 1].takes_varargs = true
+}
+
+pub fn Scopes.takes_varargs(scopes: Scopes) -> bool { scopes.function().takes_varargs }
+
+priv fn Scopes.function(scopes: Scopes) -> view FunctionScope { scopes.functions[scopes.functions.len() - 1] }
+
+// ---- Variables ----
+
+/// Adds a local variable. From here to the end of the block its name means this one.
+pub fn Scopes.declare(mut scopes: Scopes, move name: str) -> LocalId {
+    let id = LocalId { index: scopes.locals.len().to_u32() }
+    scopes.locals.push(LocalVariable { name: move name, is_captured: false })
+    scopes.visible.push(id)
+    id
+}
+
+/// Finds the local variable that `name` means here. `.None` means that it is a global one.
+pub fn Scopes.resolve(mut scopes: Scopes, name: str) -> Option<LocalId> {
+    let place = scopes.visible.len()
+    while place > 0 {
+        place -= 1
+        let id = scopes.visible[place]
+        if scopes.locals[id.index].name == name {
+            // It belongs to a function around this one, which may be over before this one is called.
+            if place < scopes.function().first_visible { scopes.locals[id.index].is_captured = true }
+            return .Some(id)
+        }
+    }
+    .None
+}
+
+/// How many local variables of the innermost function are visible.
+pub fn Scopes.count_in_function(scopes: Scopes) -> u64 {
+    scopes.visible.len() - scopes.function().first_visible
+}
+
+/// Names the innermost function for error messages, in the words of real Lua.
+pub fn Scopes.describe_function(scopes: Scopes) -> str {
+    let line = scopes.function().line
+    if line == 0 { "main function" } else { "function at line $line" }
+}
+
+// ---- For `goto` ----
+
+/// How many variables are visible here.
+pub fn Scopes.count_visible(scopes: Scopes) -> u64 { scopes.visible.len() }
+
+/// How many are left after leaving the `count` innermost blocks.
+pub fn Scopes.count_visible_outside(scopes: Scopes, count: u64) -> u64 {
+    if count == 0 { return scopes.visible.len() }
+    scopes.blocks[scopes.blocks.len() - count].visible_before
+}
+
+/// The name of the variable at a place in the list of visible ones.
+pub fn Scopes.name_at(scopes: Scopes, place: u64) -> view str {
+    scopes.locals[scopes.visible[place].index].name
+}
+
+/// Remembers a `goto` whose label doesn't exist, to report it at the end of the function.
+pub fn Scopes.note_missing_label(mut scopes: Scopes, move missing: MissingLabel) {
+    let innermost = scopes.functions.len() - 1
+    if scopes.functions[innermost].missing_label is .None {
+        scopes.functions[innermost].missing_label = .Some(move missing)
+    }
+}
+
+pub fn Scopes.missing_label(scopes: Scopes) -> view Option<MissingLabel> {
+    scopes.functions[scopes.functions.len() - 1].missing_label
+}

@@ -1,0 +1,350 @@
+/// Lua tables: a list for the keys 1, 2, 3, ... and a hash part for every other key.
+///
+///     t = { 10, 20, name = "orc" }
+///
+///     list:   [ 10 ][ 20 ]                          t[1] is list[0]
+///     slots:  [ - ][ "name": "orc" ][ - ][ - ]      the hash of "name" says where to look
+///
+/// Looking up `t[2]` is reading the list. For `t.name` the hash of the key gives the slot to start at.
+/// If another key is there already, the search goes on with the next slot, up to a free one.
+///
+/// A script sees one table and can't tell the two parts apart. Keys move from the hash part to the
+/// list when that makes sense, see `rebuild`.
+///
+/// Nothing here knows about metatables. The functions do what Lua calls `rawget` and `rawset`.
+namespace luna
+
+pub struct Table {
+    /// It may have holes, but the last item is never nil, and the key after it is never in the hash
+    /// part. That makes `#t` simply its length.
+    pub list: Vec<Value> = []
+    /// Its length is 0 or a power of two, and at least a quarter of the slots are free.
+    pub slots: Vec<Slot> = []
+    /// How many slots have a key, also if its value went back to nil.
+    priv keys: u64 = 0
+    /// The metatable, or `NO_TABLE`.
+    pub metatable: TableId = NO_TABLE
+}
+
+/// One entry of the hash part. A free slot has a nil key. A removed entry keeps its key and gets a
+/// nil value: the search for another key still has to walk past it, and a loop with `next` that is
+/// at this key can still go on from here.
+@derive(Copy)
+pub struct Slot { pub key: Value, pub value: Value }
+
+/// Stands for "no table".
+pub const NO_TABLE: TableId = TableId { index: 0xffffffff }
+
+/// About how many bytes the table takes, to decide when to collect garbage.
+@inline
+pub fn Table.bytes(t: Table) -> u64 { TABLE_BYTES + t.list.cap() * 16 + t.slots.len() * 32 }
+
+/// `#t`
+@inline
+pub fn Table.length(t: Table) -> u64 { t.list.len() }
+
+// ---- Reading ----
+
+/// `t[key]`, or nil.
+@inline
+pub fn Table.get(t: Table, key: Value) -> Value {
+    if key is .Number(n) {
+        let i = list_position(n)
+        if i < t.list.len() { return t.list[i] }
+    }
+    t.get_from_slots(key)
+}
+
+/// `t.name`. The most common lookup of all, so it has its own loop, which only compares ids.
+@inline
+pub fn Table.get_text(t: Table, name: TextId) -> Value {
+    if t.slots.len() == 0 { return .Nil }
+    let last = t.slots.len() - 1
+    let at = hash_id(name.index) & last
+    loop {
+        let key = t.slots[at].key
+        if key is .Text(id) && id == name { return t.slots[at].value }
+        if key is .Nil { return .Nil }
+        at = (at + 1) & last
+    }
+}
+
+priv fn Table.get_from_slots(t: Table, key: Value) -> Value {
+    if key is .Text(name) { return t.get_text(name) }
+    if t.slots.len() == 0 { return .Nil }
+    // If the key isn't there, this is a free slot, and its value is nil.
+    t.slots[t.find_slot(key)].value
+}
+
+// ---- Writing ----
+
+/// `t[key] = value` if that only replaces a value that isn't nil by another: the common case, in which
+/// neither metatables nor memory matter. In every other case it does nothing and answers false.
+@inline
+pub fn Table.replace(mut t: Table, key: Value, value: Value) -> bool {
+    if key is .Number(n) && !value.is_nil() {
+        let i = list_position(n)
+        if i < t.list.len() && !t.list[i].is_nil() {
+            t.list[i] = value
+            return true
+        }
+    }
+    false
+}
+
+/// The same for `t.name = value`.
+@inline
+pub fn Table.replace_text(mut t: Table, name: TextId, value: Value) -> bool {
+    if t.slots.len() == 0 { return false }
+    let last = t.slots.len() - 1
+    let at = hash_id(name.index) & last
+    loop {
+        let key = t.slots[at].key
+        if key is .Text(id) && id == name {
+            if t.slots[at].value.is_nil() { return false }
+            t.slots[at].value = value
+            return true
+        }
+        if key is .Nil { return false }
+        at = (at + 1) & last
+    }
+}
+
+/// `t[key] = value`. The key can't be nil or NaN: whoever calls this has refused those.
+pub fn Table.set(mut t: Table, key: Value, value: Value) {
+    if key is .Number(n) {
+        let i = list_position(n)
+        if i < t.list.len() {
+            t.list[i] = value
+            if value.is_nil() { t.drop_nils_at_end() }
+            return
+        }
+        if i == t.list.len() && !value.is_nil() {
+            t.append(value)
+            return
+        }
+    }
+    t.set_in_slots(key, value)
+}
+
+/// Adds an item to the list. The items after it may be in the hash part already: they move over.
+pub fn Table.append(mut t: Table, value: Value) {
+    if t.list.len() >= SPARSE_LIST && t.list.len() == t.list.cap() && t.is_sparse() {
+        // The list is about to grow although most of it is empty. That happens to a queue, which adds at
+        // the end and removes at the start. Move it to the hash part, where empty places cost nothing.
+        let next: Value = .Number((t.list.len() + 1).to_f64())
+        t.rebuild(next)
+        t.set(next, value)
+        return
+    }
+    t.list.push(value)
+    t.move_next_items()
+}
+
+/// Moves the items that come right after the list from the hash part to the list.
+priv fn Table.move_next_items(mut t: Table) {
+    if t.keys == 0 { return }
+    loop {
+        let at = t.find_slot(.Number((t.list.len() + 1).to_f64()))
+        if t.slots[at].value.is_nil() { return }
+        t.list.push(t.slots[at].value)
+        t.slots[at].value = .Nil
+    }
+}
+
+/// Lists shorter than this are never checked for holes.
+const SPARSE_LIST: u64 = 64
+
+priv fn Table.is_sparse(t: Table) -> bool {
+    let used: u64 = 0
+    for item in t.list { if !item.is_nil() { used += 1 } }
+    used * 2 < t.list.len()
+}
+
+/// Restores the rule that the last item is never nil.
+pub fn Table.drop_nils_at_end(mut t: Table) {
+    let length = t.list.len()
+    while length > 0 && t.list[length - 1].is_nil() { length -= 1 }
+    t.list.truncate(length)
+}
+
+priv fn Table.set_in_slots(mut t: Table, key: Value, value: Value) {
+    if t.slots.len() > 0 {
+        let at = t.find_slot(key)
+        if !t.slots[at].key.is_nil() {
+            t.slots[at].value = value
+            return
+        }
+        if value.is_nil() { return }
+        // The key is new. Keep a quarter of the slots free, or searches get long.
+        if (t.keys + 1) * 4 <= t.slots.len() * 3 {
+            t.slots[at] = Slot { key, value }
+            t.keys += 1
+            return
+        }
+    }
+    if value.is_nil() { return }
+    t.rebuild(key)
+    // There is room now, so this doesn't come here again.
+    t.set(key, value)
+}
+
+/// The slot that has `key`, or the free slot where it belongs. The hash part can't be empty.
+priv fn Table.find_slot(t: Table, key: Value) -> u64 {
+    let last = t.slots.len() - 1
+    let at = hash(key) & last
+    while !t.slots[at].key.is_nil() && t.slots[at].key != key {
+        at = (at + 1) & last
+    }
+    at
+}
+
+// ---- Making room ----
+
+/// Makes room for `new_key`. First it decides how long the list should be, so that at least half of it is in
+/// use, and moves entries between the parts. Then it makes a hash part of the right size for the rest.
+priv fn Table.rebuild(mut t: Table, new_key: Value) {
+    let old_list = std.mem.replace(mut t.list, [])
+    let old_slots = std.mem.replace(mut t.slots, [])
+    let length = best_length(old_list, old_slots, new_key)
+
+    t.list = Vec.with_capacity(length)
+    for i in 0..length { t.list.push(if i < old_list.len() { old_list[i] } else { .Nil }) }
+    // Entries that stay in the hash part or go there.
+    let rest: Vec<Slot> = []
+    for i in length..std.num.max(length, old_list.len()) {
+        if !old_list[i].is_nil() { rest.push(Slot { key: .Number((i + 1).to_f64()), value: old_list[i] }) }
+    }
+    for slot in old_slots {
+        if slot.value.is_nil() { continue }
+        if slot.key is .Number(n) && list_position(n) < length { t.list[list_position(n)] = slot.value }
+        else { rest.push(slot) }
+    }
+    t.drop_nils_at_end()
+
+    // Twice what is needed, so that the next time is a long way off.
+    let size: u64 = 4
+    while size < (rest.len() + 1) * 2 { size *= 2 }
+    t.slots = Vec.filled(size, Slot { key: .Nil, value: .Nil })
+    for slot in rest {
+        let at = t.find_slot(slot.key)
+        t.slots[at] = slot
+    }
+    t.keys = rest.len()
+    t.move_next_items()
+}
+
+/// The largest power of two `n` for which more than half of the keys 1 to `n` are in use.
+priv fn best_length(list: Vec<Value>, slots: Vec<Slot>, new_key: Value) -> u64 {
+    // counts[p] is how many keys lie above 2^(p-1) and up to 2^p.
+    let counts: Vec<u64> = Vec.filled(33, 0)
+    for i in 0..list.len() { if !list[i].is_nil() { counts[power_above(i)] += 1 } }
+    for slot in slots { if !slot.value.is_nil() { count_key(mut counts, slot.key) } }
+    count_key(mut counts, new_key)
+
+    let best: u64 = 0
+    let used: u64 = 0
+    let size: u64 = 1
+    for p in 0..32 {
+        used += counts[p]
+        if used * 2 > size { best = size }
+        size *= 2
+    }
+    best
+}
+
+priv fn count_key(mut counts: Vec<u64>, key: Value) {
+    if key is .Number(n) {
+        let i = list_position(n)
+        if i != NOT_IN_LIST { counts[power_above(i)] += 1 }
+    }
+}
+
+/// The smallest `p` for which key `i + 1` is at most 2^p.
+priv fn power_above(i: u64) -> u64 {
+    let p: u64 = 0
+    while (1 << p) < i + 1 { p += 1 }
+    p
+}
+
+/// Makes room for `count` items, if the caller knows that they come.
+pub fn Table.with_room(count: u64) -> Table { Table { list: Vec.with_capacity(count) } }
+
+// ---- Walking over all entries ----
+
+/// The entry after `key`, for `next(t, key)`. A nil key asks for the first one. The answer has a nil key
+/// if there are no more, and `.None` if the table never had `key`.
+pub fn Table.next(t: Table, key: Value) -> Option<Slot> {
+    let .Some(start) = t.position_after(key) else { return .None }
+    let position = start
+    while position < t.list.len() {
+        if !t.list[position].is_nil() {
+            return .Some(Slot { key: .Number((position + 1).to_f64()), value: t.list[position] })
+        }
+        position += 1
+    }
+    position -= t.list.len()
+    while position < t.slots.len() {
+        if !t.slots[position].value.is_nil() { return .Some(t.slots[position]) }
+        position += 1
+    }
+    .Some(Slot { key: .Nil, value: .Nil })
+}
+
+/// The positions count through the list first, and then through the slots.
+@inline
+priv fn Table.position_after(t: Table, key: Value) -> Option<u64> {
+    if key.is_nil() { return .Some(0) }
+    let index = if key is .Number(n) { list_position(n) } else { NOT_IN_LIST }
+    if index < t.list.len() { return .Some(index + 1) }
+    if t.slots.len() > 0 {
+        let at = t.find_slot(key)
+        if !t.slots[at].key.is_nil() { return .Some(t.list.len() + at + 1) }
+    }
+    // A loop may set the fields that it visits to nil. If it did so with the last items of the list, the
+    // list is shorter now than `key`, and the slots are next.
+    if index != NOT_IN_LIST { .Some(t.list.len()) } else { .None }
+}
+
+// ---- Keys ----
+
+/// What `list_position` answers for a number that can't be in a list.
+const NOT_IN_LIST: u64 = 0xffffffff
+
+/// Where `t[n]` is in the list: 1.0 is at 0, 2.0 is at 1. Numbers such as 0, -1 and 2.5 give
+/// `NOT_IN_LIST`, which is past the end of any list.
+@inline(always)
+priv fn list_position(n: f64) -> u64 {
+    // A conversion never fails in Blood: a number that doesn't fit gives the nearest one that does.
+    let whole = n.to_u32()
+    if whole.to_f64() == n && whole != 0 { whole.to_u64() - 1 } else { NOT_IN_LIST }
+}
+
+/// Spreads keys over the slots: multiplying by a large odd number mixes every bit into the high
+/// half, which is the half that we use.
+@inline(always)
+priv fn mix(bits: u64) -> u64 { bits.wrapping_mul(0x9e3779b97f4a7c15) >> 32 }
+
+@inline(always)
+priv fn hash_id(id: u32) -> u64 { mix(id.to_u64()) }
+
+priv fn hash(key: Value) -> u64 {
+    match key {
+        .Text(id) => hash_id(id.index)
+        // Small whole numbers only differ in the high bits of a float: fold those down first.
+        // Adding 0.0 turns -0.0 into 0.0, which is the same key.
+        .Number(n) => {
+            let bits = (n + 0.0).to_bits()
+            mix(bits ^ (bits >> 32))
+        }
+        // The added number keeps a table and a text with the same id apart.
+        .Table(id) => mix(id.index.to_u64() + (1 << 32))
+        .Function(id) => mix(id.index.to_u64() + (2 << 32))
+        .Native(id) => mix(id.index.to_u64() + (3 << 32))
+        .Coroutine(id) => mix(id.index.to_u64() + (4 << 32))
+        .Cell(id) => mix(id.index.to_u64() + (5 << 32))
+        .Object(object) => mix((object.kind.to_u64() << 32) ^ object.id.to_u64() ^ (6 << 60))
+        .Bool(b) => if b { 1 } else { 2 }
+        .Nil => 0
+    }
+}

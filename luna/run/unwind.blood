@@ -1,0 +1,95 @@
+/// What happens after an error: find the nearest `pcall`, and go on there.
+///
+///     frames:   main | pcall | f | g        g failed
+///     after:    main                        gets false, message
+///
+/// `xpcall` has a message handler, which may want to look at the functions that failed, for a traceback.
+/// So it's called on top of them, and they are only removed when it's done:
+///
+///     frames:   main | xpcall | f | g | handler
+namespace luna
+
+/// Goes on after an error. If there's nobody to catch it, it fails with the same error.
+pub fn State.unwind(mut state: State, failure: Error) -> Step fails { Error } {
+    let error = failure
+    let handler_failed = false
+    // Results that were on their way are of no use now.
+    state.results.truncate(state.results_start)
+    state.trace_error()
+    loop {
+        // The search doesn't change anything yet, because of the message handler.
+        let i = state.thread.frames.len()
+        while i > 0 {
+            i -= 1
+            let frame = state.thread.frames[i]
+            if frame.then is .Handled { handler_failed = true }
+            if frame.kind == .Boundary {
+                state.thread.frames.truncate(i)
+                state.thread.boundaries -= 1
+                fail error
+            }
+            if frame.kind == .Protected && !error.is_limit {
+                let handler = state.thread.stack[frame.base]
+                if handler.is_nil() || handler_failed { return state.caught(i, error.value)? }
+                state.thread.free = state.thread.used()
+                // If the handler is written in Blood it runs right away, and may fail right away.
+                match (try state.call_with(handler, [error.value], .Handled)) {
+                    .Ok(step) => return step
+                    .Err(e) => {
+                        if e.is_limit { error = e; continue }
+                        return state.caught(i, e.value)?
+                    }
+                }
+            }
+        }
+        // Nobody in this coroutine. It's dead, and its resumer gets the error.
+        let id = state.current.index
+        if id == 0 { fail error }
+        let is_wrapped = state.heap.coroutines.items[id].is_wrapped
+        state.results.truncate(state.results_start)
+        let then = state.leave_coroutine(.Dead)
+        state.results.truncate(state.results_start)
+        if !is_wrapped && !error.is_limit {
+            state.results.push(.Bool(false))
+            state.results.push(error.value)
+            return state.finish(then)?
+        }
+        handler_failed = false
+        if error.value is .Text(message) && !error.is_limit {
+            // As in Lua 5.1, the message gets the place of the call of `wrap`'s function in front.
+            error.value = .Text(state.with_position(state.heap.text_bytes(message).to_vec()))
+        }
+    }
+}
+
+/// `pcall` number `i` answers false and the message.
+priv fn State.caught(mut state: State, i: u64, message: Value) -> Step fails { Error } {
+    let then = state.thread.frames[i].then
+    state.thread.frames.truncate(i)
+    state.results.truncate(state.results_start)
+    state.results.push(.Bool(false))
+    state.results.push(message)
+    state.finish(then)?
+}
+
+/// Removes the frames above the innermost `pcall` or `xpcall`.
+pub fn State.drop_to_protected(mut state: State) {
+    let i = state.thread.frames.len()
+    while i > 0 && state.thread.frames[i - 1].kind != .Protected { i -= 1 }
+    state.thread.frames.truncate(i)
+}
+
+/// The most functions of a call chain that a traceback remembers.
+const MAX_TRACE: u64 = 100
+
+/// Notes which functions are running, for `Vm.traceback`. Only numbers: most errors are caught, and nobody
+/// wants the text.
+priv fn State.trace_error(mut state: State) {
+    state.trace.truncate(0)
+    let i = state.thread.frames.len()
+    while i > 0 && state.trace.len() < MAX_TRACE {
+        i -= 1
+        let frame = state.thread.frames[i]
+        if frame.kind == .Script { state.trace.push(TraceEntry { function: frame.function, next: frame.next }) }
+    }
+}

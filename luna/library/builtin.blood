@@ -1,0 +1,44 @@
+/// The functions of the library that are written in Blood: a list of names, and who does the work.
+///
+///     math.floor(2.5)      calls .Native(id), whose kind is .Builtin(.Math(.Floor))
+///                          `Builtin.run` picks the file, `MathFunction.run` the function
+///
+/// Such a function reads its arguments with `state.number(1)?` and the like, and hands results over with
+/// `state.give(value)`; see `arguments.blood`.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum Builtin {
+    Base(BaseFunction)
+}
+
+pub fn Builtin.run(builtin: Builtin, mut state: State) fails { Error } {
+    match builtin {
+        .Base(function) => function.run(mut state)?
+    }
+}
+
+/// Gives scripts everything that a library has. `library` is empty for functions without a prefix.
+pub fn State.install(mut state: State, library: str, functions: [(str, NativeKind)]) {
+    let table = state.library_table(library)
+    for (name, kind) in functions {
+        let function = state.heap.new_native(name, kind, [])
+        state.heap.set_field(table, name, function)
+    }
+}
+
+/// The table of a library, such as `math`. It is made if it isn't there yet.
+pub fn State.library_table(mut state: State, name: str) -> TableId {
+    if name.is_empty() { return state.globals }
+    let key = state.heap.text_value(name)
+    if state.heap.get(state.globals, key) is .Table(id) { return id }
+    let table = state.heap.new_table(0)
+    state.heap.set(state.globals, key, .Table(table))
+    table
+}
+
+/// Installs all libraries that need nothing from the outside.
+pub fn State.install_all(mut state: State) {
+    state.install_base()
+    state.install_control()
+}

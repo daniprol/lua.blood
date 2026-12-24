@@ -1,0 +1,100 @@
+/// The whole state of an interpreter, apart from what belongs to the host.
+///
+/// It is one struct with a few big fields, and most functions of the interpreter are methods on it. The
+/// fields are apart for a reason: Blood lets us change `state.heap` while we still look at a piece of
+/// `state.thread.stack`, because those are different places.
+///
+/// Where to read on:
+///
+///     loop.blood          runs instructions
+///     slow.blood          what the loop leaves to others: metamethods, conversions, errors
+///     call.blood          starting a call, and handing over its results
+///     coroutine.blood     switching to another thread
+///     unwind.blood        what happens after an error
+namespace luna
+
+pub struct State {
+    pub heap: Heap
+    pub prototypes: Pool<Prototype> = Pool {}
+    /// What runs now. The other threads wait in `heap.coroutines`.
+    pub thread: Thread
+    /// Whose thread that is. The main script is a coroutine too, the first one.
+    pub current: CoroutineId
+    /// The table with the global variables.
+    pub globals: TableId
+    /// What scripts can reach through `debug.getregistry()`, and what `Vm.pin` keeps alive.
+    pub registry: TableId
+
+    /// The function written in Blood that runs now, or ran last.
+    pub call: NativeCall
+    /// Results on their way from a function to its caller, from `results_start` on. What is before
+    /// belongs to calls that aren't done yet.
+    pub results: Vec<Value> = []
+    pub results_start: u64 = 0
+    /// Values that a function of the library works on. They are here so that the garbage collector sees them.
+    pub scratch: Vec<Value> = []
+
+    /// Calls and loop turns until the loop has to ask whether it may go on; see `Limits.steps`.
+    pub steps: i64 = 0
+    /// How many calls may be going on, and how many bytes may be in use.
+    pub max_frames: u64
+    pub max_bytes: u64
+    /// How often the garbage collector ran.
+    pub collections: u64 = 0
+    /// For tests: collect garbage at every opportunity.
+    pub collects_always: bool = false
+    /// Whether `collectgarbage("stop")` was called.
+    pub collector_stopped: bool = false
+
+    /// What `print` and `io.write` wrote and the host hasn't taken yet.
+    pub output: std.bytes.Bytes
+    /// The functions that the last error went through, innermost first.
+    pub trace: Vec<TraceEntry> = []
+    /// For `math.random`.
+    pub random: u64 = 0
+}
+
+/// Why the loop stopped.
+@derive(Copy, Eq)
+pub enum Step {
+    /// It hasn't: go on with the topmost frame.
+    Continue
+    /// The call that Blood asked for is done. Its results are in `State.results`.
+    Finished
+    /// The script calls a function of the host, which `State.call` describes. Only the `Vm` can do that.
+    CallHost
+    /// `State.steps` is used up.
+    OutOfSteps
+}
+
+/// A call of a function that is written in Blood. Its arguments are `stack[first..first + count]`.
+@derive(Copy)
+pub struct NativeCall {
+    pub native: NativeId
+    pub first: u32
+    pub count: u32
+    pub then: Then
+}
+
+/// A place that an error went through: a function, and the instruction after the one that failed.
+@derive(Copy)
+pub struct TraceEntry { pub function: FunctionId, pub next: u32 }
+
+pub fn State.new(seed: u64, max_frames: u64, max_bytes: u64) -> State {
+    let heap = Heap.new(seed)
+    let main = heap.new_coroutine(.Nil, false)
+    heap.coroutines.items[main.index].status = .Running
+    let globals = heap.new_table(0)
+    let registry = heap.new_table(0)
+    let nobody = NativeCall { native: NativeId { index: 0 }, first: 0, count: 0, then: .Discard }
+    State {
+        heap, thread: Thread.new(), current: main, globals, registry, call: nobody
+        max_frames, max_bytes, output: std.bytes.Bytes.new(), random: seed
+    }
+}
+
+/// The code of a function that is running.
+@inline
+pub fn State.prototype_of(state: State, function: FunctionId) -> view Prototype {
+    state.prototypes.items[state.heap.functions.items[function.index].prototype.index]
+}

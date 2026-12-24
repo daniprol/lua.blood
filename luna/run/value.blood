@@ -1,0 +1,95 @@
+/// The Lua value: what a variable, a table field or a constant holds.
+///
+/// Lua is dynamically typed, so one Blood type has to cover every kind of Lua value. That is what
+/// an `enum` is for: a `Value` is exactly one of the cases below, and `match` finds out which.
+/// (In TypeScript this would be a union with a `kind` tag, in Python an object and its class.)
+///
+/// Numbers and booleans are stored right here. Everything bigger, such as a table, lives in the
+/// `Heap`, and the value only holds its id: a number that says which one it is.
+///
+///     x = 1.5              .Number(1.5)
+///     t = {}               .Table(TableId 7) ----> heap.tables, item 7
+///     u = t                .Table(TableId 7) ----> the same table
+namespace luna
+
+/// One Lua value, 16 bytes. `Copy` means that `let b = a` copies it, as with a plain number.
+@derive(Copy, Eq)
+pub enum Value {
+    Nil
+    Bool(bool)
+    Number(f64)
+    /// A string. Lua strings are bytes, not Unicode, so we call them texts to tell them from `str`.
+    Text(TextId)
+    Table(TableId)
+    /// A function written in Lua.
+    Function(FunctionId)
+    /// A function written in Blood.
+    Native(NativeId)
+    Coroutine(CoroutineId)
+    /// Something that belongs to the program that embeds Lua. Lua calls this userdata.
+    Object(Object)
+    /// A local variable that several functions share; see `Heap.new_cell`. Only the compiler puts one
+    /// in a register, and scripts never see it.
+    Cell(CellId)
+}
+
+// Each kind of id has its own type. All of them are plain numbers inside, but the compiler refuses
+// to use a `TextId` where a `TableId` belongs.
+
+@derive(Copy, Eq) pub struct TextId { pub index: u32 }
+@derive(Copy, Eq) pub struct TableId { pub index: u32 }
+@derive(Copy, Eq) pub struct FunctionId { pub index: u32 }
+@derive(Copy, Eq) pub struct NativeId { pub index: u32 }
+@derive(Copy, Eq) pub struct CoroutineId { pub index: u32 }
+@derive(Copy, Eq) pub struct CellId { pub index: u32 }
+/// A compiled function body. Many closures can share one; see `Prototype`.
+@derive(Copy, Eq) pub struct PrototypeId { pub index: u32 }
+
+/// A handle to something that the host keeps. The host looks the real thing up by `id`, so a script
+/// can never hold a stale pointer into the host's memory.
+@derive(Copy, Eq)
+pub struct Object {
+    /// Which kind of thing, as `Vm.new_kind` answered. All objects of one kind share a metatable.
+    pub kind: u32
+    pub id: u32
+}
+
+/// Why a script stopped. `value` is what `error(value)` was given, usually a text with a message.
+///
+/// It is `Copy` on purpose: Blood only stores functions that can fail if their error holds no
+/// borrowed data. `Vm.explain` turns an error into readable text.
+@derive(Copy, Eq)
+pub struct Error {
+    pub value: Value
+    /// A limit of the host was reached, such as `Limits.steps`. `pcall` does not catch these, or
+    /// `while true do pcall(f) end` could never be stopped.
+    pub is_limit: bool = false
+}
+
+/// In Lua only `nil` and `false` count as false. `0` and `""` are true.
+@inline(always)
+pub fn Value.is_true(v: Value) -> bool {
+    match v {
+        .Nil => false
+        .Bool(b) => b
+        _ => true
+    }
+}
+
+@inline(always)
+pub fn Value.is_nil(v: Value) -> bool { v is .Nil }
+
+/// What `type(v)` answers.
+pub fn Value.type_name(v: Value) -> str {
+    match v {
+        .Nil => "nil"
+        .Bool(_) => "boolean"
+        .Number(_) => "number"
+        .Text(_) => "string"
+        .Table(_) => "table"
+        .Function(_) | .Native(_) => "function"
+        .Coroutine(_) => "thread"
+        .Object(_) => "userdata"
+        .Cell(_) => "variable"
+    }
+}

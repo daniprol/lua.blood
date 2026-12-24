@@ -1,0 +1,102 @@
+/// What a Blood program uses: `Vm`, with the program's own state in `vm.world`.
+namespace luna
+
+pub struct Vm<World> {
+    pub world: World
+    pub state: State
+    /// Functions of the host, in the order in which they were registered.
+    pub functions: Vec<fn(mut Vm<World>) -> Result<(), Error>> = []
+}
+
+pub fn Vm.new<World>(move world: World) -> Vm<World> {
+    let vm = Vm { world, state: State.new(0, 200_000, 1 << 30) }
+    vm.state.steps = std.i64.MAX
+    vm.state.install_all()
+    vm.install_callbacks()
+    vm
+}
+
+pub fn Vm.run<World>(mut vm: Vm<World>, source: [u8], name: str) fails { Error } {
+    let main = vm.state.load(source, name)?
+    let from = vm.state.results_start
+    let _ = vm.call_values(main, [])?
+    vm.state.results.truncate(from)
+}
+
+pub fn State.load(mut state: State, source: [u8], name: str) -> Value fails { Error } {
+    let chunk = chunk_label(name)
+    let id = try { compile(parse(source, chunk)?, chunk, mut state.heap, mut state.prototypes)? } catch {
+        SyntaxError { message } => fail Error { value: .Text(state.heap.text(message)) }
+    }
+    .Function(state.heap.new_closure(id, [], state.globals))
+}
+
+/// Calls a function of the script from Blood, and waits until it's done. The answer says where its results
+/// start in `state.results`; whoever calls this truncates them to there when it has read them.
+pub fn Vm.call_values<World>(mut vm: Vm<World>, function: Value, arguments: [Value]) -> u64 fails { Error } {
+    let call = vm.state.call
+    let start = vm.state.results_start
+    let free = vm.state.thread.free
+    vm.state.results_start = vm.state.results.len()
+    let done = try vm.call_nested(function, arguments)
+    let results = vm.state.results_start
+    vm.state.results_start = start
+    vm.state.call = call
+    vm.state.thread.free = free
+    done?
+    results
+}
+
+priv fn Vm.call_nested<World>(mut vm: Vm<World>, function: Value, arguments: [Value]) fails { Error } {
+    let at = if vm.state.thread.frames.is_empty() { 0 } else { std.num.max(vm.state.thread.free, vm.state.thread.frame().top.to_u64()) }
+    vm.state.thread.free = at
+    vm.state.thread.boundaries += 1
+    vm.state.thread.frames.push(Frame { kind: .Boundary, then: .Discard, start: at.to_u32(), base: at.to_u32(), top: at.to_u32() })
+    let step = match (try vm.state.call_with(function, arguments, .Pass)) {
+        .Ok(step) => step
+        .Err(e) => vm.state.unwind(e)?
+    }
+    loop {
+        match step {
+            .Continue => step = vm.state.run()?
+            .Finished => return
+            .OutOfSteps => { vm.state.steps = std.i64.MAX; step = .Continue }
+            .CallHost => step = vm.call_host()?
+        }
+    }
+}
+
+priv fn Vm.call_host<World>(mut vm: Vm<World>) -> Step fails { Error } {
+    let call = vm.state.call
+    let done: Result<(), Error> = .Ok(())
+    if vm.state.heap.natives.items[call.native.index].kind is .Registered(i) {
+        let f = vm.functions[i].clone()
+        done = f(mut vm)
+    }
+    match done {
+        .Ok(_) => vm.state.finish(call.then)?
+        .Err(e) => vm.state.unwind(e)?
+    }
+}
+
+pub fn Vm.explain<World>(mut vm: Vm<World>, e: Error) -> str {
+    let shown = vm.state.heap.show(e.value)
+    if shown is .Text(id) { std.text.from_utf8_lossy(vm.state.heap.text_bytes(id)) } else { "?" }
+}
+
+/// Gives scripts a function. `name` may have a library in it, as in `game.spawn`.
+pub fn Vm.register<World>(mut vm: Vm<World>, name: str, f: fn(mut Vm<World>) -> Result<(), Error>) {
+    vm.functions.push(f.clone())
+    let kind: NativeKind = .Registered((vm.functions.len() - 1).to_u32())
+    let parts = name.split(".")
+    if parts.len() == 2 { vm.state.install(parts[0], [(parts[1].clone(), kind)]) }
+    else { vm.state.install("", [(name.clone(), kind)]) }
+}
+
+/// Calls a function and answers its first result, or nil.
+pub fn Vm.call_for_one<World>(mut vm: Vm<World>, function: Value, arguments: [Value]) -> Value fails { Error } {
+    let from = vm.call_values(function, arguments)?
+    let first: Value = if from < vm.state.results.len() { vm.state.results[from] } else { .Nil }
+    vm.state.results.truncate(from)
+    first
+}

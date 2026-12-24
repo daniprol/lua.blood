@@ -1,0 +1,93 @@
+/// Coroutines: functions that can pause in the middle and go on later.
+///
+///     co = coroutine.create(function(a) local b = coroutine.yield(a + 1) print(b) end)
+///     coroutine.resume(co, 1)       -- true 2: it stopped inside yield
+///     coroutine.resume(co, "hi")    -- prints hi: yield returned that
+///
+/// Everything about a running script is in its `Thread`. So switching to another coroutine is swapping
+/// `state.thread` for another one. Nothing on Blood's own stack has to move, because Lua calls never use it.
+///
+///     resume(co)    state.thread <-> thread of co       the arguments are in `results`
+///     yield(v)      the same back                       v is in `results`
+namespace luna
+
+pub struct Coroutine {
+    /// Its thread, while it isn't the one that runs.
+    pub thread: Thread
+    pub status: CoroutineStatus = CoroutineStatus.Suspended
+    /// The function that it starts with, until the first `resume`.
+    pub start: Value
+    /// Made by `coroutine.wrap`: results come without a `true` in front, and errors go on to the caller.
+    pub is_wrapped: bool
+    /// Who gets what it yields, and what to do with it.
+    pub resumer: CoroutineId = CoroutineId { index: 0 }
+    pub then_resumer: Then = Then.Discard
+    /// What to do with the values that the next `resume` passes: they are the results of `yield`.
+    pub then_yield: Then = Then.Discard
+}
+
+@derive(Copy, Eq)
+pub enum CoroutineStatus {
+    Suspended
+    Running
+    /// It resumed another one, which hasn't come back yet.
+    Normal
+    Dead
+}
+
+pub fn Heap.new_coroutine(mut heap: Heap, start: Value, is_wrapped: bool) -> CoroutineId {
+    heap.bytes += COROUTINE_BYTES
+    // The stack only gets room when it runs.
+    CoroutineId { index: heap.coroutines.add(Coroutine { thread: Thread {}, start, is_wrapped }) }
+}
+
+/// Makes `next` the running coroutine. The one that ran before gets the status `status`.
+priv fn State.switch_to(mut state: State, next: CoroutineId, status: CoroutineStatus) {
+    let before = state.current.index
+    state.heap.coroutines.items[before].status = status
+    std.mem.swap(mut state.heap.coroutines.items[before].thread, mut state.thread)
+    std.mem.swap(mut state.heap.coroutines.items[next.index].thread, mut state.thread)
+    state.heap.coroutines.items[next.index].status = .Running
+    state.current = next
+}
+
+/// Goes on with a coroutine that is suspended. What it gets is in `results`. Later its own results are for
+/// `then`.
+pub fn State.resume(mut state: State, id: CoroutineId, then: Then) -> Step fails { Error } {
+    state.heap.coroutines.items[id.index].resumer = state.current
+    state.heap.coroutines.items[id.index].then_resumer = then
+    let start = state.heap.coroutines.items[id.index].start
+    state.switch_to(id, .Normal)
+    if start.is_nil() {
+        // It waits in a `yield`, which returns now.
+        return state.finish(state.heap.coroutines.items[id.index].then_yield)?
+    }
+    state.heap.coroutines.items[id.index].start = .Nil
+    let count = state.result_count()
+    state.thread.reserve(count + 1)
+    state.thread.stack[0] = start
+    for i in 0..count { state.thread.stack[i + 1] = state.result(i) }
+    // `.Pass` without a frame below: when the function returns, the coroutine is over.
+    state.call_value(0, count, .Pass)?
+}
+
+/// Goes back to the resumer, and answers what it wants to do with the values in `results`.
+pub fn State.leave_coroutine(mut state: State, status: CoroutineStatus) -> Then {
+    let id = state.current.index
+    let is_wrapped = state.heap.coroutines.items[id].is_wrapped
+    state.switch_to(state.heap.coroutines.items[id].resumer, status)
+    if status == .Dead { state.heap.coroutines.items[id].thread = Thread {} }
+    if !is_wrapped { state.put_first(.Bool(true)) }
+    state.heap.coroutines.items[id].then_resumer
+}
+
+/// Pauses the running coroutine. The values for the resumer are in `results`, and `then` is for those that
+/// come back.
+pub fn State.yield_results(mut state: State, then: Then) -> Step fails { Error } {
+    if state.current.index == 0 { fail state.error("attempt to yield from outside a coroutine") }
+    // A function written in Blood is in the middle of its work, and Blood's own stack can't be put aside.
+    if state.thread.boundaries > 0 { fail state.error("attempt to yield across metamethod/C-call boundary") }
+    state.heap.coroutines.items[state.current.index].then_yield = then
+    let next = state.leave_coroutine(.Suspended)
+    state.finish(next)?
+}

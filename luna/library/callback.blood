@@ -1,0 +1,35 @@
+/// Library functions that have to call a function of the script and go on afterwards.
+///
+///     print(orc)       calls the __tostring of orc, and then prints the answer
+///
+/// The other functions of the library only see the `State`. These get the whole `Vm`, because the function
+/// that they call may belong to the host. They use the same way in as the host's own functions, `register`,
+/// and `Vm.call_values` to call back.
+///
+/// While such a function runs, coroutines can't yield through it: its place is on Blood's own stack.
+namespace luna
+
+pub fn Vm.install_callbacks<World>(mut vm: Vm<World>) {
+    vm.register("print") { mut vm => print(mut vm) }
+}
+
+/// `print(...)`: the arguments as text, with tabs between them.
+priv fn print<World>(mut vm: Vm<World>) -> Result<(), Error> {
+    try {
+        for i in 1..=vm.state.argument_count() {
+            if i > 1 { vm.state.output.push_byte('\t') }
+            let text = vm.to_text(vm.state.argument(i))?
+            vm.state.heap.push_shown(text, mut vm.state.output)
+        }
+        vm.state.output.push_byte('\n')
+    }
+}
+
+/// What `tostring(value)` answers, with metamethods.
+pub fn Vm.to_text<World>(mut vm: Vm<World>, value: Value) -> Value fails { Error } {
+    let handler = vm.state.heap.metamethod(value, .ToString)
+    if handler.is_nil() { return vm.state.heap.show(value) }
+    let shown = vm.call_for_one(handler, [value])?
+    if !(shown is .Text(_) | .Number(_)) { fail vm.state.error("'tostring' must return a string to 'print'") }
+    shown
+}

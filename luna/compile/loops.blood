@@ -1,0 +1,97 @@
+/// Loops. Every turn that starts again passes an instruction that counts as a step for
+/// `Limits.steps`: `JumpBack`, `ForNext` or `ForCheck`. So a host can stop a script that hangs.
+namespace luna
+
+/// `while a do ... end`:
+///
+///     0  JumpIfFalse   condition a, target 9
+///     1  ...           the body
+///     8  JumpBack      target 0
+///     9
+pub fn Compiler.while_loop(mut compiler: Compiler, condition: Expression, body: Block, line: u32) fails { SyntaxError } {
+    let start = compiler.here()
+    let outer = compiler.current.breaks.len()
+    let exits: Vec<u64> = []
+    compiler.jump_when(condition, false, mut exits)?
+    compiler.block(body)?
+    compiler.jump_back(start, line)?
+    compiler.land(exits)?
+    compiler.land_breaks(outer)?
+}
+
+/// `repeat ... until a`:
+///
+///     0  ...           the body
+///     8  JumpIfTrue    condition a, target 10
+///     9  JumpBack      target 0
+///    10
+pub fn Compiler.repeat_loop(mut compiler: Compiler, body: Block, condition: Expression) fails { SyntaxError } {
+    let start = compiler.here()
+    let outer = compiler.current.breaks.len()
+    let exits: Vec<u64> = []
+    // The condition can use the variables of the body, so their scope ends after it.
+    let scope = compiler.open_scope()
+    compiler.statements(body)?
+    compiler.line = condition.line
+    compiler.jump_when(condition, true, mut exits)?
+    compiler.close_scope(scope)
+    compiler.jump_back(start, condition.line)?
+    compiler.land(exits)?
+    compiler.land_breaks(outer)?
+}
+
+/// `for i = start, limit, step do ... end`. The caller has put the three numbers in the last three
+/// registers. `i` comes after them.
+///
+///     0  ForStart   base 2, target 9       not even one turn: go to 9
+///     1  ...        the body
+///     8  ForNext    base 2, target 1       another turn: go to 1
+///     9
+pub fn Compiler.numeric_for(mut compiler: Compiler, variable: LocalId, body: Block, line: u32) fails { SyntaxError } {
+    let outer = compiler.current.breaks.len()
+    let scope = compiler.open_scope()
+    let base = (compiler.current.free - 3).to_u16()
+    let register = compiler.take(1)?
+    let exits: Vec<u64> = []
+    compiler.jump(.ForStart { base, target: UNKNOWN }, line, mut exits)
+    let start = compiler.here()
+    compiler.declare_one(variable, register, line)
+    compiler.statements(body)?
+    compiler.close_scope(scope)
+    compiler.emit(.ForNext { base, target: compiler.target(start, line)? }, line)
+    compiler.land(exits)?
+    compiler.land_breaks(outer)?
+}
+
+/// `for k, v in f, state, control do ... end`. The three values that drive the loop are in registers
+/// from `base` on, `k` and `v` after them.
+///
+///     0  Jump       target 8
+///     1  ...        the body
+///     8  ForCall    base 2, count 2        k, v = f(state, control)
+///     9  ForCheck   base 2, target 1       k isn't nil: go to 1
+pub fn Compiler.generic_for(mut compiler: Compiler, variables: Vec<LocalId>, values: Vec<Expression>, body: Block, line: u32) fails { SyntaxError } {
+    let outer = compiler.current.breaks.len()
+    let scope = compiler.open_scope()
+    let base = compiler.current.free.to_u16()
+    compiler.exactly(values, 3)?
+    // `ForCall` puts a copy of f, state and control after the originals to make the call. So there
+    // have to be three registers, even if there is only one variable.
+    let first = compiler.take(std.num.max(variables.len(), 3))?
+    let entry: Vec<u64> = []
+    compiler.jump(.Jump { target: UNKNOWN }, line, mut entry)
+    let start = compiler.here()
+    compiler.declare(variables, first, line)
+    compiler.current.free = compiler.current.variables_end
+    compiler.statements(body)?
+    compiler.close_scope(scope)
+    compiler.land(entry)?
+    compiler.emit(.ForCall { base, count: variables.len().to_u16() }, line)
+    compiler.emit(.ForCheck { base, target: compiler.target(start, line)? }, line)
+    compiler.land_breaks(outer)?
+}
+
+priv fn Compiler.jump_back(mut compiler: Compiler, start: u64, line: u32) fails { SyntaxError } {
+    let target = compiler.target(start, line)?
+    compiler.emit(.JumpBack { target }, line)
+}
