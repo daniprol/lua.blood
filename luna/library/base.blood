@@ -166,11 +166,10 @@ pub fn State.unpack(mut state: State) fails { Error } {
     let to = if state.argument(3).is_nil() { state.heap.tables.items[table.index].length().to_f64() } else { std.f64.trunc(state.number(3)?) }
     // As floats, these can't overflow, whatever the script asks for.
     if to - from >= MAX_RESULTS { fail state.error("too many results to unpack") }
-    let i = from
-    while i <= to {
-        let value = state.heap.get(table, .Number(i))
+    // Count with whole numbers. For a float as large as 1e300, adding 1 changes nothing.
+    for i in 0..(to - from + 1.0).to_u64() {
+        let value = state.heap.get(table, .Number(from + i.to_f64()))
         state.give(value)
-        i += 1.0
     }
 }
 

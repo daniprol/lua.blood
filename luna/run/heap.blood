@@ -131,6 +131,14 @@ pub fn Heap.append(mut heap: Heap, table: TableId, value: Value) {
     if after > before { heap.bytes += after - before }
 }
 
+/// Puts `value` in the middle of a list; see `Table.insert_item`.
+pub fn Heap.insert_item(mut heap: Heap, table: TableId, at: u64, value: Value) {
+    let before = heap.tables.items[table.index].bytes()
+    heap.tables.items[table.index].insert_item(at, value)
+    let after = heap.tables.items[table.index].bytes()
+    if after > before { heap.bytes += after - before }
+}
+
 @inline
 pub fn Heap.get(heap: Heap, table: TableId, key: Value) -> Value { heap.tables.items[table.index].get(key) }
 

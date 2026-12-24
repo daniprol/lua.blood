@@ -31,15 +31,22 @@ pub fn State.load(mut state: State, source: [u8], name: str) -> Value fails { Er
     .Function(state.heap.new_closure(id, [], state.globals))
 }
 
+/// How deep calls from Blood into the script may be nested. Each takes a piece of Blood's own stack, and if that
+/// is used up the whole program ends. An example is a function for `table.sort` that calls `table.sort` itself.
+const MAX_NESTING: u64 = 200
+
 /// Calls a function of the script from Blood, and waits until it's done. The answer says where its results
 /// start in `state.results`; whoever calls this truncates them to there when it has read them.
 pub fn Vm.call_values<World>(mut vm: Vm<World>, function: Value, arguments: [Value]) -> u64 fails { Error } {
+    if vm.state.nesting >= MAX_NESTING { fail vm.state.error("C stack overflow") }
+    vm.state.nesting += 1
     let call = vm.state.call
     let start = vm.state.results_start
     let free = vm.state.thread.free
     vm.state.results_start = vm.state.results.len()
     let done = try vm.call_nested(function, arguments)
     let results = vm.state.results_start
+    vm.state.nesting -= 1
     vm.state.results_start = start
     vm.state.call = call
     vm.state.thread.free = free

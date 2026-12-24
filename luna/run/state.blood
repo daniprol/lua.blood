@@ -36,6 +36,8 @@ pub struct State {
 
     /// Calls and loop turns until the loop has to ask whether it may go on; see `Limits.steps`.
     pub steps: i64 = 0
+    /// How many times Blood is inside of a call to the script right now; see `Vm.call_values`.
+    pub nesting: u64 = 0
     /// How many calls may be going on, and how many bytes may be in use.
     pub max_frames: u64
     pub max_bytes: u64

@@ -141,6 +141,26 @@ pub fn Table.append(mut t: Table, value: Value) {
     t.move_next_items()
 }
 
+/// Puts `value` at position `at` of the list, counted from 0, and moves what is there and after it one place
+/// up. The list must be longer than `at`.
+pub fn Table.insert_item(mut t: Table, at: u64, value: Value) {
+    let last = t.list.len() - 1
+    let moving = t.list[last]
+    t.list.copy_within(at + 1, at, last - at)
+    t.list[at] = value
+    t.append(moving)
+}
+
+/// Takes the item at position `at` out of the list, and moves what comes after it one place down.
+pub fn Table.remove_item(mut t: Table, at: u64) -> Value {
+    let value = t.list[at]
+    let last = t.list.len() - 1
+    t.list.copy_within(at, at + 1, last - at)
+    t.list.truncate(last)
+    t.drop_nils_at_end()
+    value
+}
+
 /// Moves the items that come right after the list from the hash part to the list.
 priv fn Table.move_next_items(mut t: Table) {
     if t.keys == 0 { return }

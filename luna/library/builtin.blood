@@ -10,11 +10,17 @@ namespace luna
 @derive(Copy, Eq)
 pub enum Builtin {
     Base(BaseFunction)
+    String(StringFunction)
+    Table(TableFunction)
+    Utf8(Utf8Function)
 }
 
 pub fn Builtin.run(builtin: Builtin, mut state: State) fails { Error } {
     match builtin {
         .Base(function) => function.run(mut state)?
+        .String(function) => function.run(mut state)?
+        .Table(function) => function.run(mut state)?
+        .Utf8(function) => function.run(mut state)?
     }
 }
 
@@ -40,5 +46,8 @@ pub fn State.library_table(mut state: State, name: str) -> TableId {
 /// Installs all libraries that need nothing from the outside.
 pub fn State.install_all(mut state: State) {
     state.install_base()
+    state.install_string()
+    state.install_table()
+    state.install_utf8()
     state.install_control()
 }

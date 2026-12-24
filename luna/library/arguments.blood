@@ -49,10 +49,17 @@ pub fn State.integer_or(mut state: State, i: u64, fallback: i64) -> i64 fails { 
     if state.argument(i).is_nil() { fallback } else { state.integer(i)? }
 }
 
-/// A text. Numbers are turned into one, and replace the argument, so that the garbage collector sees it.
+/// A text. Numbers are turned into one.
+@inline
 pub fn State.text(mut state: State, i: u64) -> TextId fails { Error } {
+    if state.argument(i) is .Text(id) { return id }
+    state.text_of_number(i)?
+}
+
+/// The new text replaces the argument, so that the garbage collector sees it.
+@inline(never)
+priv fn State.text_of_number(mut state: State, i: u64) -> TextId fails { Error } {
     match state.argument(i) {
-        .Text(id) => id
         .Number(n) => {
             let bytes = std.bytes.Bytes.new()
             push_number(mut bytes, n)

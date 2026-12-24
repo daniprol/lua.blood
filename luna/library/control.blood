@@ -13,6 +13,8 @@ pub enum Control {
     Wrapped
     /// These call a metamethod, if there is one.
     ToString, Pairs
+    /// These only sometimes need a function of the script; see `install_shortcut`.
+    Format, Gsub
 }
 
 pub fn State.install_control(mut state: State) {
@@ -62,7 +64,28 @@ pub fn Control.run(control: Control, mut state: State) -> Step fails { Error } {
             state.give(.Nil)
             state.finish(then)?
         }
+        .Format => if state.format()? is .None { state.finish(then)? } else { state.call_kept(then)? }
+        .Gsub => {
+            if !state.can_gsub_alone() { return state.call_kept(then)? }
+            state.gsub()?
+            state.finish(then)?
+        }
     }
+}
+
+/// Puts a faster function in front of one from `callback.blood`. The new one keeps the old one, and calls it
+/// if it can't do the work itself.
+pub fn State.install_shortcut(mut state: State, library: str, name: str, control: Control) {
+    let table = state.library_table(library)
+    let key = state.heap.text_value(name)
+    let shortcut = state.heap.new_native(name, .Control(control), [state.heap.get(table, key)])
+    state.heap.set(table, key, shortcut)
+}
+
+/// Calls the function that a shortcut keeps, with the same arguments. They are on the stack already.
+priv fn State.call_kept(mut state: State, then: Then) -> Step fails { Error } {
+    let .Native(kept) = state.heap.natives.items[state.call.native.index].kept[0] else { return .Continue }
+    state.call_native(kept, state.call.first.to_u64() - 1, state.argument_count(), then)?
 }
 
 /// Copies the arguments from number `first` on to the results.

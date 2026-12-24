@@ -37,27 +37,52 @@ pub fn TextIndex.new(seed: u64) -> TextIndex {
 
 /// The id of the text with these bytes. The same bytes always give the same id.
 pub fn Heap.text(mut heap: Heap, bytes: [u8]) -> TextId {
-    // The hash is a well-known one that is hard to attack as long as the seed is secret.
-    let hash = std.crypto.siphash13(heap.text_index.seed, heap.text_index.seed ^ 0x6c756e61, bytes).to_u32()
+    let hash = heap.hash_text(bytes)
+    let (id, place) = heap.find_text(bytes, hash)
+    if id != FREE_PLACE { return TextId { index: id } }
+    heap.add_text(bytes.to_vec(), hash, place)
+}
+
+/// The text of the bytes `from` to `to` of another one: `s:sub(2, 4)` and what a pattern captured. The bytes are
+/// part of the heap, and Blood doesn't let us change the heap while we look at them. So they are only copied
+/// if the text is new.
+pub fn Heap.part_of_text(mut heap: Heap, whole: TextId, from: u64, to: u64) -> TextId {
+    let part = heap.text_bytes(whole)[from..to]
+    let hash = heap.hash_text(part)
+    let (id, place) = heap.find_text(part, hash)
+    if id != FREE_PLACE { return TextId { index: id } }
+    let copy = part.to_vec()
+    heap.add_text(move copy, hash, place)
+}
+
+@inline
+priv fn Heap.hash_text(heap: Heap, bytes: [u8]) -> u32 {
+    // This is a well-known hash that is hard to attack as long as the seed is secret.
+    std.crypto.siphash13(heap.text_index.seed, heap.text_index.seed ^ 0x6c756e61, bytes).to_u32()
+}
+
+/// The id of a text and its place in the index. If there is no such text, the id is `FREE_PLACE`, and the
+/// place is where it belongs.
+@inline
+priv fn Heap.find_text(heap: Heap, bytes: [u8], hash: u32) -> (u32, u64) {
     let last = heap.text_index.places.len() - 1
     let at = hash.to_u64() & last
     loop {
         let id = heap.text_index.places[at]
-        if id == FREE_PLACE { break }
+        if id == FREE_PLACE { return (id, at) }
         if id != REMOVED_PLACE {
             let text: view Text = heap.texts.items[id]
-            if text.hash == hash && text.bytes == bytes { return TextId { index: id } }
+            if text.hash == hash && text.bytes == bytes { return (id, at) }
         }
         at = (at + 1) & last
     }
-    heap.add_text(bytes, hash, at)
 }
 
 /// Stores a text that isn't there yet, and puts it in place `at` of the index.
 @inline(never)
-priv fn Heap.add_text(mut heap: Heap, bytes: [u8], hash: u32, at: u64) -> TextId {
+priv fn Heap.add_text(mut heap: Heap, move bytes: Vec<u8>, hash: u32, at: u64) -> TextId {
     heap.bytes += TEXT_BYTES + bytes.len()
-    let id = heap.texts.add(Text { bytes: bytes.to_vec(), hash })
+    let id = heap.texts.add(Text { bytes: move bytes, hash })
     heap.text_index.places[at] = id
     heap.text_index.used += 1
     if heap.text_index.used * 4 > heap.text_index.places.len() * 3 { heap.rebuild_text_index() }

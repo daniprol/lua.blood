@@ -1,0 +1,229 @@
+/// The library `string`, except for `format` (in `format.blood`) and `gsub` (in `replace.blood`).
+///
+///     ("gold"):sub(1, 2)        --> go
+///     string.find("gold", "l")  --> 3  3
+///
+/// Lua counts the bytes of a text from 1, and from the end with negative numbers: -1 is the last one. Blood
+/// counts from 0. So a function here first turns the positions that it gets into a range `from..to`.
+///
+/// The positions come from the script, so they can be any number, also a huge one. `State.integer` answers the
+/// nearest `i64` for those, and the functions below cut that down to the length of the text.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum StringFunction {
+    Byte, Char, Dump, Find, Gmatch, Len, Lower, Match, Rep, Reverse, Sub, Upper
+    /// What `gmatch` answers: it gives the next match each time that it's called.
+    NextMatch
+}
+
+pub fn State.install_string(mut state: State) {
+    state.install("string", [
+        ("byte", .Builtin(.String(.Byte))), ("char", .Builtin(.String(.Char))), ("dump", .Builtin(.String(.Dump)))
+        ("find", .Builtin(.String(.Find))), ("gmatch", .Builtin(.String(.Gmatch))), ("len", .Builtin(.String(.Len)))
+        ("lower", .Builtin(.String(.Lower))), ("match", .Builtin(.String(.Match))), ("rep", .Builtin(.String(.Rep)))
+        ("reverse", .Builtin(.String(.Reverse))), ("sub", .Builtin(.String(.Sub))), ("upper", .Builtin(.String(.Upper)))
+    ])
+    let library = state.library_table("string")
+    // The name that `gmatch` had in Lua 5.0.
+    let gmatch = state.heap.text_value("gmatch")
+    state.heap.set_field(library, "gfind", state.heap.get(library, gmatch))
+
+    // All texts share one metatable, whose `__index` is the library. That's why `text:upper()` works.
+    let metatable = state.heap.new_table(0)
+    state.heap.set_field(metatable, "__index", .Table(library))
+    state.heap.set_metatable(.Text(Event.Index.name()), metatable)
+}
+
+pub fn StringFunction.run(function: StringFunction, mut state: State) fails { Error } {
+    match function {
+        .Byte => state.string_byte()?
+        .Char => state.string_char()?
+        // It would give the bytecode of a function. Ours can't be stored as bytes.
+        .Dump => {
+            let _ = state.function(1)?
+            fail state.error("unable to dump given function")
+        }
+        .Find => state.string_find()?
+        .Gmatch => {
+            // The new function keeps what it needs to go on: the text, the pattern, and where to search next.
+            let kept: Vec<Value> = [.Text(state.text(1)?), .Text(state.text(2)?), .Number(0.0)]
+            state.give(state.heap.new_native("gmatch_next", .Builtin(.String(.NextMatch)), move kept))
+        }
+        .Len => {
+            let id = state.text(1)?
+            state.give_number(state.heap.text_bytes(id).len().to_f64())
+        }
+        .Lower => {
+            // The small letters come 32 places after the capitals. Lua doesn't know about accented ones.
+            let bytes = std.bytes.Bytes.new()
+            for byte in state.heap.text_bytes(state.text(1)?) {
+                bytes.push_byte(if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte })
+            }
+            state.give_text(bytes)
+        }
+        .Match => state.string_match()?
+        .NextMatch => state.next_match()?
+        .Rep => state.string_rep()?
+        .Reverse => {
+            let bytes = state.heap.text_bytes(state.text(1)?).to_vec()
+            bytes.reverse()
+            state.give_text(bytes)
+        }
+        .Sub => {
+            let id = state.text(1)?
+            let length = state.heap.text_bytes(id).len()
+            let from = std.num.max(position_from_start(state.integer(2)?, length), 1)
+            let to = std.num.min(position_from_start(state.integer_or(3, -1)?, length), length)
+            let part = if from <= to { state.heap.part_of_text(id, from - 1, to) } else { state.heap.text("") }
+            state.give(.Text(part))
+        }
+        .Upper => {
+            let bytes = std.bytes.Bytes.new()
+            for byte in state.heap.text_bytes(state.text(1)?) {
+                bytes.push_byte(if byte >= 'a' && byte <= 'z' { byte - 32 } else { byte })
+            }
+            state.give_text(bytes)
+        }
+    }
+}
+
+/// Turns -1 into the last position, -2 into the one before, and so on. The answer still counts from 1. It's 0
+/// for everything before the first byte.
+@inline
+pub fn position_from_start(position: i64, length: u64) -> u64 {
+    if position >= 0 { return position.to_u64() }
+    let from_start = position + length.to_i64() + 1
+    if from_start > 0 { from_start.to_u64() } else { 0 }
+}
+
+// ---- Bytes and texts ----
+
+/// `string.byte(text, from, to)`: the numbers of these bytes. Without `to` it's one byte.
+priv fn State.string_byte(mut state: State) fails { Error } {
+    let id = state.text(1)?
+    let length = state.heap.text_bytes(id).len()
+    let first = position_from_start(state.integer_or(2, 1)?, length)
+    let last = if state.argument(3).is_nil() { first } else { position_from_start(state.integer(3)?, length) }
+    let from = std.num.max(first, 1)
+    let to = std.num.min(last, length)
+    if from > to { return }
+    if to - from >= MAX_RESULTS.to_u64() { fail state.error("string slice too long") }
+    for i in from - 1..to { state.give(.Number(state.heap.text_bytes(id)[i].to_f64())) }
+}
+
+/// `string.char(72, 105)` is "Hi".
+priv fn State.string_char(mut state: State) fails { Error } {
+    if state.argument_count() == 1 {
+        // The most common case, without a buffer.
+        state.give_text([state.byte_argument(1)?])
+        return
+    }
+    let bytes = std.bytes.Bytes.new()
+    for i in 1..=state.argument_count() { bytes.push_byte(state.byte_argument(i)?) }
+    state.give_text(bytes)
+}
+
+priv fn State.byte_argument(mut state: State, i: u64) -> u8 fails { Error } {
+    let number = state.integer(i)?
+    if number < 0 || number > 255 { fail state.argument_error(i, "invalid value") }
+    number.to_u8()
+}
+
+/// `string.rep("ab", 3, ",")` is "ab,ab,ab".
+priv fn State.string_rep(mut state: State) fails { Error } {
+    let text = state.text(1)?
+    let times = state.integer(2)?
+    let separator = if state.argument(3).is_nil() { state.heap.text("") } else { state.text(3)? }
+    let length = state.heap.text_bytes(text).len()
+    let step = length + state.heap.text_bytes(separator).len()
+    // Without bytes there's nothing to repeat, not even a billion times.
+    if times <= 0 || step == 0 {
+        state.give_text("")
+        return
+    }
+    // As floats, so that a huge number of times can't overflow. `to_u64` gives the nearest one that fits.
+    let size = (times.to_f64() * step.to_f64()).to_u64()
+    state.check_room(size)?
+    let bytes = std.bytes.Bytes.with_capacity(size)
+    bytes.push_bytes(state.heap.text_bytes(text))
+    for _ in 1..times {
+        bytes.push_bytes(state.heap.text_bytes(separator))
+        bytes.push_bytes(state.heap.text_bytes(text))
+    }
+    state.give_text(bytes)
+}
+
+// ---- Patterns ----
+
+/// Where a search starts, for the third argument of `find` and `match`, counted from 0.
+priv fn State.search_start(mut state: State, text: TextId) -> u64 fails { Error } {
+    let length = state.heap.text_bytes(text).len()
+    let position = std.num.max(position_from_start(state.integer_or(3, 1)?, length), 1)
+    std.num.min(position - 1, length)
+}
+
+/// `string.find(text, pattern, start, is_plain)`: the first and last position, and then the captures.
+priv fn State.string_find(mut state: State) fails { Error } {
+    let (text, pattern) = (state.text(1)?, state.text(2)?)
+    let start = state.search_start(text)?
+    if state.argument(4).is_true() || !has_pattern_characters(state.heap.text_bytes(pattern)) {
+        let found = find_plain(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start)
+        let .Some(at) = found else { state.give(.Nil); return }
+        state.give_number((at + 1).to_f64())
+        state.give_number((at + state.heap.text_bytes(pattern).len()).to_f64())
+        return
+    }
+    let captures = Captures.new()
+    let .Some(whole) = state.search(text, pattern, start, mut captures)? else { state.give(.Nil); return }
+    state.give_number((whole.start + 1).to_f64())
+    state.give_number(whole.end.to_f64())
+    for i in 0..captures.count { state.give(state.captured(text, captures, i, whole)?) }
+}
+
+/// `string.match(text, pattern, start)`: the captures, or the whole match if there are none.
+priv fn State.string_match(mut state: State) fails { Error } {
+    let (text, pattern) = (state.text(1)?, state.text(2)?)
+    let start = state.search_start(text)?
+    let captures = Captures.new()
+    let .Some(whole) = state.search(text, pattern, start, mut captures)? else { state.give(.Nil); return }
+    for i in 0..captures.value_count() { state.give(state.captured(text, captures, i, whole)?) }
+}
+
+/// One turn of `for word in string.gmatch(text, "%a+")`.
+priv fn State.next_match(mut state: State) fails { Error } {
+    let own = state.call.native.index
+    let kept: view Vec<Value> = state.heap.natives.items[own].kept
+    let (.Text(text), .Text(pattern), .Number(start)) = (kept[0], kept[1], kept[2]) else { return }
+    let captures = Captures.new()
+    let found = find_next(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start.to_u64(), mut captures) catch {
+        PatternError { message } => fail state.error(message)
+    }
+    let .Some(whole) = found else { return }
+    // After an empty match go one byte further, or the loop would never end.
+    let next = if whole.end > whole.start { whole.end } else { whole.end + 1 }
+    state.heap.natives.items[own].kept[2] = .Number(next.to_f64())
+    for i in 0..captures.value_count() { state.give(state.captured(text, captures, i, whole)?) }
+}
+
+/// `find_pattern` for texts of the heap, with a mistake in the pattern as an error of the script.
+pub fn State.search(
+    mut state: State, text: TextId, pattern: TextId, start: u64, mut captures: Captures,
+) -> Option<PatternMatch> fails { Error } {
+    find_pattern(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start, mut captures) catch {
+        PatternError { message } => fail state.error(message)
+    }
+}
+
+/// What capture `i` of a match holds, as a value for the script.
+pub fn State.captured(
+    mut state: State, text: TextId, captures: Captures, i: u64, whole: PatternMatch,
+) -> Value fails { Error } {
+    let capture = captures.get(i, whole) catch { PatternError { message } => fail state.error(message) }
+    match capture {
+        .Text { start, end } => .Text(state.heap.part_of_text(text, start, end))
+        .Position(position) => .Number((position + 1).to_f64())
+        // `Captures.get` refuses these.
+        .Open(_) => .Nil
+    }
+}

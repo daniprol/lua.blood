@@ -1,0 +1,199 @@
+/// The library `string`, as a script sees it. The expected output comes from real Lua 5.1, unless a test says
+/// otherwise. `pattern_tests.blood` and `format_number_tests.blood` test the details of patterns and numbers.
+namespace luna
+
+/// Runs a script and answers what it printed. If it failed, the error message comes last.
+pub fn printed_by(source: str) -> str {
+    let vm = Vm.new(())
+    match (try vm.run(source, "=t")) {
+        .Ok(_) => {}
+        .Err(error) => vm.state.output.push_str("error: ${vm.explain(error)}")
+    }
+    std.mem.replace(mut vm.state.output, std.bytes.Bytes.new()).into_str_lossy()
+}
+
+/// Each case is an expression and what `print` shows for it.
+pub fn check_expressions(cases: Vec<(str, str)>) needs { std.r#test.Asserts } {
+    for case in cases { std.r#test.assert_eq(case.0, printed_by("print(${case.0})"), "${case.1}\n") }
+}
+
+/// Each case is a call that fails, and its message without the place in front.
+pub fn check_errors(cases: Vec<(str, str)>) needs { std.r#test.Asserts } {
+    for case in cases {
+        let expected = "false\tt:1: ${case.1}\n"
+        std.r#test.assert_eq(case.0, printed_by("print(pcall(function() return ${case.0}, nil end))"), expected)
+    }
+}
+
+test "positions count from 1, and from the end if they are negative" {
+    check_expressions([
+        ("('hello'):sub(2, 3)", "el")
+        ("('hello'):sub(2)", "ello")
+        ("('hello'):sub(-3)", "llo")
+        ("('hello'):sub(-3, -2)", "ll")
+        ("('hello'):sub(0)", "hello")
+        ("('hello'):sub(-100, 100)", "hello")
+        ("#('hello'):sub(4, 2)", "0")
+        ("#('hello'):sub(6)", "0")
+        ("('hello'):sub(1.9, 3.9)", "hel")
+        ("('hello'):sub('2', '3')", "el")
+        ("string.sub(12345, 2, 3)", "23")
+        ("('abc'):byte()", "97")
+        ("('abc'):byte(-1)", "99")
+        ("('abc'):byte(1, -1)", "97\t98\t99")
+        ("('abc'):byte(-10, 10)", "97\t98\t99")
+        ("select('#', ('abc'):byte(4))", "0")
+        ("select('#', (''):byte())", "0")
+    ])
+}
+
+test "a position far beyond the text is cut down to its end" {
+    // Real Lua converts these numbers in a way that depends on the processor.
+    check_expressions([
+        ("('hello'):sub(2, 1/0)", "ello")
+        ("('hello'):sub(-1e300, 2)", "he")
+        ("#('hello'):sub(1e300)", "0")
+        ("('hello'):find('', 1e300)", "6\t5")
+    ])
+}
+
+test "simple functions on texts" {
+    check_expressions([
+        ("('abc'):len(), #'a\\0b', (''):len()", "3\t3\t0")
+        ("('aBc1 \\228'):upper() == 'ABC1 \\228'", "true")
+        ("('AbC1 \\196'):lower() == 'abc1 \\196'", "true")
+        ("('abc'):reverse(), #(''):reverse()", "cba\t0")
+        ("('ab'):rep(3), #('ab'):rep(0), #('ab'):rep(-1)", "ababab\t0\t0")
+        ("string.char(72, 105), #string.char(), #string.char(0, 255)", "Hi\t0\t2")
+        ("string.char('72')", "H")
+    ])
+}
+
+test "rep takes a separator, as in LuaJIT" {
+    check_expressions([
+        ("('ab'):rep(3, ',')", "ab,ab,ab")
+        ("('ab'):rep(1, ',')", "ab")
+        ("(''):rep(3, ',')", ",,")
+        ("#(''):rep(1e300)", "0")
+    ])
+}
+
+test "find and match" {
+    check_expressions([
+        ("('hello'):find('l')", "3\t3")
+        ("('hello'):find('l', 4)", "4\t4")
+        ("('hello'):find('x')", "nil")
+        ("('hello'):find('')", "1\t0")
+        ("('hello'):find('', 10)", "6\t5")
+        ("('hello'):find('(l)(l)')", "3\t4\tl\tl")
+        ("('hello'):find('()ll()')", "3\t4\t3\t5")
+        ("('a.b'):find('.', 2)", "2\t2")
+        ("('a+b'):find('+', 1, true)", "2\t2")
+        ("('a+b'):find('b', -1, true)", "3\t3")
+        ("('key = value'):match('(%w+) = (%w+)')", "key\tvalue")
+        ("('hello'):match('l+')", "ll")
+        ("('hello'):match('x')", "nil")
+        ("('hello'):match('^l')", "nil")
+        ("('hello'):match('^l', 3)", "l")
+        ("('hello'):match('()')", "1")
+    ])
+}
+
+test "gmatch goes through all matches" {
+    std.r#test.assert_eq("words", printed_by("for w in ('one two  three'):gmatch('%a+') do print(w) end"), "one\ntwo\nthree\n")
+    std.r#test.assert_eq("pairs", printed_by("for k, v in ('a=1, b=2'):gmatch('(%w+)=(%w+)') do print(k, v) end"), "a\t1\nb\t2\n")
+    std.r#test.assert_eq("empty matches", printed_by("for p in ('abc'):gmatch('()x*') do print(p) end"), "1\n2\n3\n4\n")
+    // Here `^` is a byte like any other.
+    std.r#test.assert_eq("no anchor", printed_by("for w in ('^a^a'):gmatch('^a') do print(w) end"), "^a\n^a\n")
+    std.r#test.assert_eq("two at once", printed_by(
+        "local a, b = ('12'):gmatch('%d'), ('xy'):gmatch('%a') print(a(), b(), a(), b(), a(), b())"), "1\tx\t2\ty\tnil\n")
+    check_expressions([("string.gfind == string.gmatch", "true")])
+}
+
+test "gsub with a text" {
+    check_expressions([
+        ("('hello'):gsub('l', 'L')", "heLLo\t2")
+        ("('hello'):gsub('l', 'L', 1)", "heLlo\t1")
+        ("('hello'):gsub('l', 'L', 0)", "hello\t0")
+        ("('hello'):gsub('x', 'L')", "hello\t0")
+        ("('hello'):gsub('l', '')", "heo\t2")
+        ("('hello'):gsub('', '-')", "-h-e-l-l-o-\t6")
+        ("('abc'):gsub('%w*', 'x')", "xx\t2")
+        ("('aaa'):gsub('^a', 'b')", "baa\t1")
+        ("('hello world'):gsub('(%w+) (%w+)', '%2 %1')", "world hello\t1")
+        ("('abc'):gsub('b', '[%0%1%%]')", "a[bb%]c\t1")
+        ("('abc'):gsub('()b', '%1')", "a2c\t1")
+        ("('abc'):gsub('b', '%x')", "axc\t1")
+        ("('abc'):gsub('b', 12)", "a12c\t1")
+        ("#('abc'):gsub('b', '%')", "3")
+    ])
+}
+
+test "gsub with a table or a function" {
+    check_expressions([
+        ("('$$a $$b $$c'):gsub('%$$(%w)', { a = 1, b = 'two', c = false })", "1 two $$c\t3")
+        ("('abc'):gsub('%w', setmetatable({}, { __index = function(t, k) return k .. k end }))", "aabbcc\t3")
+        ("('abc'):gsub('%w', setmetatable({}, { __index = { b = 'B' } }))", "aBc\t3")
+        ("('abc'):gsub('%w', function(w) if w == 'b' then return 'B' end end)", "aBc\t3")
+        ("('ab'):gsub('()(%w)', function(p, w) return w .. p end)", "a1b2\t2")
+        ("('abc'):gsub('%w', string.upper)", "ABC\t3")
+        ("('abc'):gsub('%w', function(w) return (w:gsub('b', function() return '<b>' end)) end)", "a<b>c\t3")
+    ])
+}
+
+test "format" {
+    check_expressions([
+        ("('%d %s'):format(3.7, 'x')", "3 x")
+        ("('%d'):format('10')", "10")
+        ("('%5.1f|%-5s|%05d'):format(2.25, 'ab', -42)", "  2.2|ab   |-0042")
+        ("('100%%'):format()", "100%")
+        ("('%x %X %o %e %g %c'):format(255, 255, 8, 1.5, 0.1, 65)", "ff FF 10 1.500000e+00 0.1 A")
+        ("('%q'):format('a\\n\"\\\\')", "\"a\\\n\\\"\\\\\"")
+        ("('%q'):format(1)", "\"1\"")
+        ("('%.2s|%5s'):format('abc', 'a')", "ab|    a")
+        ("('x'):format(1, 2)", "x")
+    ])
+}
+
+test "format accepts any value for %s, as in LuaJIT" {
+    check_expressions([
+        ("('%s %s %s'):format(nil, true, 1.5)", "nil true 1.5")
+        ("('%6s|%.1s'):format(true, false)", "  true|f")
+        ("(('%s'):format({}):gsub('0x%x+', 'address'))", "table: address")
+        ("('%s'):format(setmetatable({}, { __tostring = function() return 'orc' end }))", "orc")
+        ("('%d %5s'):format(1, setmetatable({}, { __tostring = function() return 'orc' end }))", "1   orc")
+        ("('%s'):format(setmetatable({}, { __tostring = function() return 12 end }))", "12")
+        ("#('%s'):format('a\\0b')", "3")
+    ])
+    check_errors([
+        ("('%s'):format(setmetatable({}, { __tostring = function() return {} end }))", "'tostring' must return a string to 'format'")
+    ])
+}
+
+test "wrong arguments give the messages of Lua 5.1" {
+    check_errors([
+        ("string.rep()", "bad argument #1 to 'rep' (string expected, got no value)")
+        ("string.rep('x')", "bad argument #2 to 'rep' (number expected, got no value)")
+        ("('x'):rep({})", "bad argument #1 to 'rep' (number expected, got table)")
+        ("string.sub({}, 1)", "bad argument #1 to 'sub' (string expected, got table)")
+        ("string.char(256)", "bad argument #1 to 'char' (invalid value)")
+        ("string.char(1, -1)", "bad argument #2 to 'char' (invalid value)")
+        ("string.find('a', '[a')", "malformed pattern (missing ']')")
+        ("string.find('a', '%')", "malformed pattern (ends with '%')")
+        ("string.gsub('a', 'a', '%2')", "invalid capture index")
+        ("string.gsub('a', 'a')", "bad argument #3 to 'gsub' (string/function/table expected)")
+        ("string.gsub('a', 'a', function() return {} end)", "invalid replacement value (a table)")
+        ("string.gsub('a', 'a', { a = true })", "invalid replacement value (a boolean)")
+        ("string.format('%y', 1)", "invalid option '%y' to 'format'")
+        ("string.format('%d', 'x')", "bad argument #2 to 'format' (number expected, got string)")
+        ("string.dump(print)", "unable to dump given function")
+        ("string.dump()", "bad argument #1 to 'dump' (function expected, got no value)")
+    ])
+}
+
+test "a function that never ends calling back is an error, not a crash" {
+    check_expressions([
+        ("select(2, pcall(function() local function f() return (('x'):gsub('x', f)) end return f() end))", "t:1: C stack overflow")
+    ])
+    std.r#test.assert_eq("memory", printed_by("print(pcall(string.rep, 'x', 1e300))"), "error: not enough memory")
+}

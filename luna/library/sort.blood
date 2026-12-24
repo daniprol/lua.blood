@@ -1,0 +1,110 @@
+/// `table.sort(list, comes_first)`
+///
+///     table.sort({ 3, 1, 2 })                                     -- 1 2 3
+///     table.sort(orcs, function(a, b) return a.hp > b.hp end)     -- the healthiest first
+///
+/// This is a merge sort. Two sorted halves are easy to merge into a sorted whole: always take the smaller of
+/// the two first items. So start with short pieces, merge them two by two, and go on with those:
+///
+///     5 2   8 1   9 3   7 4        pieces of 2
+///     2 5   1 8   3 9   4 7        each sorted
+///     1 2 5 8     3 4 7 9          merged once
+///     1 2 3 4 5 7 8 9              merged twice
+///
+/// Real Lua uses quicksort. That can get very slow for some lists, and a function that contradicts itself (`a`
+/// before `b`, and `b` before `a`) can lead it out of the list. A merge sort has neither problem: whatever the
+/// function says, each item ends up in the result once. It also asks the function less often, and a call of a
+/// function is by far the most expensive part.
+namespace luna
+
+pub fn table_sort<World>(mut vm: Vm<World>) fails { Error } {
+    let table = vm.state.table(1)?
+    let comparison = if vm.state.argument(2).is_nil() { Value.Nil } else { vm.state.function(2)? }
+    // Sort a copy, since the function could change the table meanwhile. For the same reason the values are in
+    // `scratch` too: the garbage collector can't see the copy, and must not take any of them.
+    let items = vm.state.heap.tables.items[table.index].list.clone()
+    let place = vm.state.scratch.len()
+    defer vm.state.scratch.truncate(place)
+    for item in items { vm.state.scratch.push(item) }
+    merge_sort(mut items) { a, b => vm.comes_first(comparison, a, b)? }?
+    for i in 0..items.len() { vm.state.heap.set(table, .Number((i + 1).to_f64()), items[i]) }
+}
+
+/// Asks the function of the script whether `a` comes before `b`. Without a function it's `a < b`.
+priv fn Vm.comes_first<World>(mut vm: Vm<World>, comparison: Value, a: Value, b: Value) -> bool fails { Error } {
+    if !comparison.is_nil() { return vm.call_for_one(comparison, [a, b])?.is_true() }
+    match (a, b) {
+        (.Number(x), .Number(y)) => x < y
+        (.Text(x), .Text(y)) => vm.state.heap.text_less(x, y)
+        _ => {
+            let handler = vm.state.shared_metamethod(a, b, .Less)
+            if handler.is_nil() { fail vm.state.not_comparable(a, b) }
+            vm.call_for_one(handler, [a, b])?.is_true()
+        }
+    }
+}
+
+// ---- The algorithm ----
+
+/// The length of the first pieces. For so few items, putting each into its place is faster than merging.
+const FIRST_PIECE: u64 = 8
+
+/// Sorts `items`. `less(a, b)` says whether `a` comes before `b`.
+///
+/// `less` is a closure: a piece of code that the caller hands over. `fails E` means that it may fail with any
+/// kind of error `E`, and that this function then stops and fails with the same.
+pub fn merge_sort(mut items: Vec<Value>, less: |Value, Value| -> bool fails E) fails E {
+    let length = items.len()
+    let start: u64 = 0
+    while start < length {
+        sort_piece(mut items, start, std.num.min(start + FIRST_PIECE, length), less)?
+        start += FIRST_PIECE
+    }
+    // Merge from `items` to `merged`, and let them change places after each round.
+    let merged = if length > FIRST_PIECE { items.clone() } else { [] }
+    let size = FIRST_PIECE
+    while size < length {
+        start = 0
+        while start < length {
+            let middle = std.num.min(start + size, length)
+            let end = std.num.min(middle + size, length)
+            merge(items, mut merged, start, middle, end, less)?
+            start = end
+        }
+        std.mem.swap(mut items, mut merged)
+        size *= 2
+    }
+}
+
+/// Sorts `items[start..end]`: takes one item after the other and moves it left until it's in its place.
+priv fn sort_piece(mut items: Vec<Value>, start: u64, end: u64, less: |Value, Value| -> bool fails E) fails E {
+    for i in start + 1..end {
+        let item = items[i]
+        let at = i
+        while at > start && less(item, items[at - 1])? {
+            items[at] = items[at - 1]
+            at -= 1
+        }
+        items[at] = item
+    }
+}
+
+/// Merges the sorted pieces `from[start..middle]` and `from[middle..end]` into `to[start..end]`.
+priv fn merge(
+    from: Vec<Value>, mut to: Vec<Value>, start: u64, middle: u64, end: u64, less: |Value, Value| -> bool fails E,
+) fails E {
+    let (left, right) = (start, middle)
+    // If the pieces are in order already, one question is enough. So a sorted list takes little time.
+    let is_sorted = middle == end || !less(from[middle], from[middle - 1])?
+    for at in start..end {
+        // On a tie the left one goes first, and equal items keep their order.
+        let takes_right = left == middle || (right < end && !is_sorted && less(from[right], from[left])?)
+        if takes_right {
+            to[at] = from[right]
+            right += 1
+        } else {
+            to[at] = from[left]
+            left += 1
+        }
+    }
+}

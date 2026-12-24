@@ -11,6 +11,14 @@ namespace luna
 
 pub fn Vm.install_callbacks<World>(mut vm: Vm<World>) {
     vm.register("print") { mut vm => print(mut vm) }
+    vm.register("string.format") { mut vm => try format_calling(mut vm) }
+    vm.register("string.gsub") { mut vm => try gsub_calling(mut vm) }
+    vm.register("table.foreach") { mut vm => try table_foreach(mut vm) }
+    vm.register("table.foreachi") { mut vm => try table_foreachi(mut vm) }
+    vm.register("table.sort") { mut vm => try table_sort(mut vm) }
+    // Most calls of these two need no function of the script, and a shortcut serves them faster.
+    vm.state.install_shortcut("string", "format", .Format)
+    vm.state.install_shortcut("string", "gsub", .Gsub)
 }
 
 /// `print(...)`: the arguments as text, with tabs between them.
@@ -30,6 +38,25 @@ pub fn Vm.to_text<World>(mut vm: Vm<World>, value: Value) -> Value fails { Error
     let handler = vm.state.heap.metamethod(value, .ToString)
     if handler.is_nil() { return vm.state.heap.show(value) }
     let shown = vm.call_for_one(handler, [value])?
-    if !(shown is .Text(_) | .Number(_)) { fail vm.state.error("'tostring' must return a string to 'print'") }
+    if !(shown is .Text(_) | .Number(_)) { fail vm.state.error("'tostring' must return a string to '${vm.state.function_name()}'") }
     shown
+}
+
+/// `object[key]` with metamethods.
+pub fn Vm.index<World>(mut vm: Vm<World>, object: Value, key: Value) -> Value fails { Error } {
+    let from = object
+    for _ in 0..MAX_CHAIN_OF_TABLES {
+        if from is .Table(id) {
+            let value = vm.state.heap.get(id, key)
+            if !value.is_nil() { return value }
+        }
+        let handler = vm.state.heap.metamethod(from, .Index)
+        match handler {
+            .Nil if from is .Table(_) => return .Nil
+            .Nil => fail vm.state.error("attempt to index a ${from.type_name()} value")
+            .Function(_) | .Native(_) => return vm.call_for_one(handler, [from, key])?
+            _ => from = handler      // look there instead
+        }
+    }
+    fail vm.state.error("loop in gettable")
 }
