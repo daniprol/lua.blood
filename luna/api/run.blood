@@ -65,11 +65,27 @@ pub fn Vm.load<World>(mut vm: Vm<World>, source: [u8], name: str) -> Value fails
 /// The same for the inside of the interpreter. `name` is as Lua wants it; see `chunk_label`.
 pub fn State.load(mut state: State, source: [u8], name: str) -> Value fails { Error } {
     let chunk = chunk_label(name)
+    state.check_room_to_compile(source)?
     let id = try { compile(parse(source, chunk)?, chunk, mut state.heap, mut state.prototypes)? } catch {
         SyntaxError { message } => fail Error { value: .Text(state.heap.text(message)) }
     }
     state.set_source(id, name)
     .Function(state.heap.new_closure(id, [], state.globals))
+}
+
+/// About how much memory the syntax tree takes for each token. The heap doesn't see it, since it's gone when the
+/// script is compiled. But a script can load a text of its own, and `a=1 a=1 a=1 ..` makes a tree that is
+/// hundreds of times larger than the text.
+const TREE_BYTES_PER_TOKEN: u64 = 200
+
+priv fn State.check_room_to_compile(mut state: State, source: [u8]) fails { Error } {
+    // A token has at least one byte. For most scripts that is all we need to know.
+    if (try state.check_room(source.len() * TREE_BYTES_PER_TOKEN)).is_ok() { return }
+    let lexer = Lexer.new(source, "")
+    let tokens: u64 = 0
+    // If there's a mistake in the script, the parser stops there too.
+    while (try lexer.next()) is .Ok(token) && token.kind != .EndOfFile { tokens += 1 }
+    state.check_room(tokens * TREE_BYTES_PER_TOKEN)?
 }
 
 /// Notes the name of the script in its main function and in all functions inside.

@@ -49,6 +49,24 @@ pub fn State.check_room(state: State, size: u64) fails { Error } {
     if size > state.max_bytes || state.heap.bytes + size > state.max_bytes * 2 { fail state.out_of_memory() }
 }
 
+/// Notes that a library function keeps `size` more bytes in Blood while it calls the script. A script can get
+/// such functions to call each other, and then those bytes add up. `let_go` has to follow, also after a failure:
+///
+///     let before = state.held
+///     defer state.let_go(before)
+///     state.hold(bytes.len())?
+pub fn State.hold(mut state: State, size: u64) fails { Error } {
+    state.check_room(size)?
+    state.held += size
+    state.heap.bytes += size
+}
+
+/// Says that only the first `kept` of the bytes from `hold` are still there.
+pub fn State.let_go(mut state: State, kept: u64) {
+    state.heap.bytes = state.heap.bytes.saturating_sub(state.held - kept)
+    state.held = kept
+}
+
 /// Collects garbage now.
 pub fn State.collect(mut state: State) {
     let marking = Marking {}
@@ -56,6 +74,8 @@ pub fn State.collect(mut state: State) {
     while marking.to_visit.try_pop() is .Some(object) { state.visit(object, mut marking) }
     for weak in marking.weak { state.heap.clear_weak(weak) }
     state.sweep()
+    // It looked at every object, and at every value in the tables and stacks.
+    state.count_work(state.object_count() + state.heap.bytes / VALUE_BYTES)
     // For tests: again as soon as anything is made. With 0 the loop would only collect and never run.
     state.heap.collect_at = if state.collects_always { state.heap.bytes } else {
         std.num.min(std.num.max(state.heap.bytes * 2, FIRST_COLLECTION), std.num.max(state.max_bytes, state.heap.bytes))
@@ -69,6 +89,7 @@ priv fn State.mark_roots(mut state: State, mut marking: Marking) {
     for id in 0..=OUT_OF_MEMORY.index.to_u64() { state.heap.texts.marks[id] = .Black }
     state.heap.mark(.Table(state.globals), mut marking)
     state.heap.mark(.Table(state.registry), mut marking)
+    state.heap.mark(.Table(state.pins), mut marking)
     state.heap.mark(.Coroutine(CoroutineId { index: 0 }), mut marking)
     // The running coroutine refers to the one that resumed it, and so on.
     state.heap.mark(.Coroutine(state.current), mut marking)
@@ -223,11 +244,19 @@ priv fn Heap.is_garbage(heap: Heap, v: Value) -> bool {
 
 // ---- Sweep ----
 
+/// How many places the pools have, with or without an object in them. A collection looks at each.
+priv fn State.object_count(state: State) -> u64 {
+    let heap: view Heap = state.heap
+    heap.texts.items.len() + heap.tables.items.len() + heap.functions.items.len() + heap.natives.items.len()
+        + heap.cells.items.len() + heap.coroutines.items.len() + state.prototypes.items.len()
+}
+
 /// Frees what wasn't reached, makes the rest white for the next time, and counts how many bytes are left.
 /// `Pool.keep` does the first check for each object.
 priv fn State.sweep(mut state: State) {
-    // The stack of the running coroutine isn't in the heap at the moment, but it counts too.
-    let bytes = state.thread.bytes()
+    // The stack of the running coroutine isn't in the heap at the moment, but it counts too. So does what
+    // library functions are busy with.
+    let bytes = state.thread.bytes() + state.held
     for id in 0..state.heap.texts.items.len() {
         if state.heap.texts.keep(id) { bytes += TEXT_BYTES + state.heap.texts.items[id].bytes.len() }
         else if state.heap.texts.marks[id] == .White {
@@ -262,7 +291,7 @@ priv fn State.sweep(mut state: State) {
         }
     }
     for id in 0..state.prototypes.items.len() {
-        if state.prototypes.keep(id) { bytes += state.prototypes.items[id].code.len() * 12 + state.prototypes.items[id].constants.len() * 16 }
+        if state.prototypes.keep(id) { bytes += state.prototypes.items[id].bytes() }
         else if state.prototypes.marks[id] == .White { state.prototypes.release(id, Prototype.empty()) }
     }
     state.heap.bytes = bytes
@@ -273,20 +302,44 @@ priv fn State.sweep(mut state: State) {
 /// How many values refer to an object that was freed. That must never happen; tests call this after a
 /// collection.
 pub fn State.audit(state: State) -> u64 {
-    let wrong: u64 = 0
-    for table in state.heap.tables.items {
-        for item in table.list { if state.heap.is_freed(item) { wrong += 1 } }
-        for slot in table.slots {
-            if !slot.value.is_nil() && (state.heap.is_freed(slot.key) || state.heap.is_freed(slot.value)) { wrong += 1 }
-        }
+    let heap: view Heap = state.heap
+    let wrong = heap.count_freed(state.results) + heap.count_freed(state.scratch) + heap.count_freed_in(state.thread)
+        + heap.count_freed([.Table(state.globals), .Table(state.registry), .Table(state.pins), .Native(state.call.native)])
+        + heap.count_freed(heap.cells.items)
+    for i in 0..heap.tables.items.len() {
+        let table: view Table = heap.tables.items[i]
+        wrong += heap.count_freed(table.list)
+        if table.metatable != NO_TABLE { wrong += heap.count_freed([.Table(table.metatable)]) }
+        for slot in table.slots { if !slot.value.is_nil() { wrong += heap.count_freed([slot.key, slot.value]) } }
     }
-    for cell in state.heap.cells.items { if state.heap.is_freed(cell) { wrong += 1 } }
-    for native in state.heap.natives.items { for value in native.kept { if state.heap.is_freed(value) { wrong += 1 } } }
-    for value in state.thread.stack { if state.heap.is_freed(value) { wrong += 1 } }
-    for closure in state.heap.functions.items {
-        for cell in closure.cells { if state.heap.is_freed(.Cell(cell)) { wrong += 1 } }
+    for i in 0..heap.functions.items.len() {
+        if heap.functions.marks[i] == .Free { continue }
+        let closure: view Closure = heap.functions.items[i]
+        wrong += heap.count_freed([.Table(closure.globals)])
+        for cell in closure.cells { wrong += heap.count_freed([.Cell(cell)]) }
+        if state.prototypes.marks[closure.prototype.index] == .Free { wrong += 1 }
+    }
+    for i in 0..heap.natives.items.len() { wrong += heap.count_freed(heap.natives.items[i].kept) + heap.count_freed([.Text(heap.natives.items[i].name)]) }
+    for i in 0..heap.coroutines.items.len() {
+        wrong += heap.count_freed([heap.coroutines.items[i].start]) + heap.count_freed_in(heap.coroutines.items[i].thread)
+    }
+    for i in 0..state.prototypes.items.len() {
+        wrong += heap.count_freed(state.prototypes.items[i].constants)
+        for inner in state.prototypes.items[i].functions { if state.prototypes.marks[inner.index] == .Free { wrong += 1 } }
     }
     wrong
+}
+
+priv fn Heap.count_freed(heap: Heap, values: [Value]) -> u64 {
+    let count: u64 = 0
+    for value in values { if heap.is_freed(value) { count += 1 } }
+    count
+}
+
+priv fn Heap.count_freed_in(heap: Heap, thread: Thread) -> u64 {
+    let count = heap.count_freed(thread.stack)
+    for frame in thread.frames { if frame.kind == .Script && heap.is_freed(.Function(frame.function)) { count += 1 } }
+    count
 }
 
 priv fn Heap.is_freed(heap: Heap, v: Value) -> bool {

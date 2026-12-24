@@ -75,11 +75,11 @@ pub fn is_valid_key(key: Value) -> bool {
 }
 
 /// One step of `for k, v in pairs(t)` or `ipairs(t)`, if `iterator` is the function that those give.
-/// The key is nil at the end.
+/// The key is nil at the end. Long gaps in the table cost `steps`.
 @inline
-pub fn Heap.next_entry(heap: Heap, iterator: NativeId, table: TableId, key: Value) -> Option<Slot> {
+pub fn Heap.next_entry(heap: Heap, iterator: NativeId, table: TableId, key: Value, mut steps: i64) -> Option<Slot> {
     match heap.natives.items[iterator.index].kind {
-        .Builtin(.Base(.Next)) => heap.tables.items[table.index].next(key)
+        .Builtin(.Base(.Next)) => heap.tables.items[table.index].next(key, mut steps)
         .Builtin(.Base(.NextIndex)) => {
             let .Number(n) = key else { return .None }
             let next: Value = .Number(n + 1.0)

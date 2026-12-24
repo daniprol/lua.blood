@@ -114,7 +114,7 @@ priv fn State.coroutine_argument(state: State) -> (CoroutineId, u64) {
 }
 
 /// The levels of a coroutine, as far as `wanted`; see `find_levels`.
-priv fn State.levels_of(state: State, coroutine: CoroutineId, wanted: u64) -> Vec<Level> {
+priv fn State.levels_of(mut state: State, coroutine: CoroutineId, wanted: u64) -> Vec<Level> {
     let levels: Vec<Level> = []
     if coroutine == state.current {
         find_levels(state.thread, .Native(state.call.native), state.heap, state.prototypes, wanted, mut levels)
@@ -122,7 +122,14 @@ priv fn State.levels_of(state: State, coroutine: CoroutineId, wanted: u64) -> Ve
         let thread = state.heap.coroutines.items[coroutine.index].thread
         find_levels(thread, .Nil, state.heap, state.prototypes, wanted, mut levels)
     }
+    state.count_work(levels.len())
     levels
+}
+
+/// Finding out what a function is called means going through the instructions of its caller; see `find_name`.
+/// A traceback does that for each level that it shows.
+priv fn State.count_naming(mut state: State, levels: [Level]) {
+    for i in 0..std.num.min(levels.len(), LEVELS_IN_TRACEBACK) { state.count_work(levels[i].next.to_u64()) }
 }
 
 // ---- traceback ----
@@ -142,6 +149,7 @@ priv fn State.give_traceback(mut state: State) fails { Error } {
     let usual = if coroutine == state.current { 1 } else { 0 }
     let from = std.num.max(state.integer_or(skipped + 2, usual)?, 0).to_u64()
     let levels = state.levels_of(coroutine, from.saturating_add(LEVELS_IN_TRACEBACK))
+    state.count_naming(levels)
     state.push_traceback(levels, from, mut out)
     state.give_text(out)
 }
@@ -171,6 +179,7 @@ priv fn State.give_info(mut state: State) fails { Error } {
         i = n.to_i64().to_u64()
         // One more than asked for, because the name of a level comes from its caller.
         levels = state.levels_of(coroutine, i + 2)
+        state.count_naming(levels)
         if i >= levels.len() { return state.give(.Nil) }
     }
 
@@ -242,6 +251,7 @@ priv fn State.add_active_lines(mut state: State, info: TableId, function: Value)
     let .Function(id) = function else { return }
     let lines = state.heap.new_table(0)
     let prototype = state.heap.functions.items[id.index].prototype.index
+    state.count_work(state.prototypes.items[prototype].code.len())
     for i in 0..state.prototypes.items[prototype].code.len() {
         // Parameters that closures share are put in cells in the line of the word `function`. That isn't code
         // that anybody wrote there.

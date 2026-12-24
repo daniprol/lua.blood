@@ -323,7 +323,7 @@ priv fn State.execute(mut state: State) -> Step fails { Error } {
                     let i = first.to_u64()
                     // `pairs` and `ipairs` give well-known functions, and we can do their work right here.
                     if registers[i] is .Native(id) && registers[i + 1] is .Table(table) {
-                        let entry = state.heap.next_entry(id, table, registers[i + 2])
+                        let entry = state.heap.next_entry(id, table, registers[i + 2], mut state.steps)
                         if entry is .Some(slot) {
                             registers[i + 3] = slot.key
                             if count > 1 { registers[i + 4] = slot.value }

@@ -34,6 +34,7 @@ pub fn TableFunction.run(function: TableFunction, mut state: State) fails { Erro
         .Insert => state.table_insert()?
         .Maxn => {
             let table = state.table(1)?
+            state.count_work(state.heap.tables.items[table.index].slots.len())
             state.give_number(largest_key(state.heap.tables.items[table.index]))
         }
         .Move => state.table_move()?
@@ -72,11 +73,13 @@ priv fn State.table_insert(mut state: State) fails { Error } {
     let value = state.argument(3)
     let length = state.length_of(table).to_i64()
     if position >= 1 && position <= length {
+        state.count_work((length - position).to_u64())
         state.heap.insert_item(table, position.to_u64() - 1, value)
         return
     }
     if position < LOWEST_POSITION { fail state.argument_error(2, "position out of bounds") }
     if position < 1 {
+        state.count_work((length - position).to_u64())
         // The list goes up by one, and then the keys below it.
         let zero = state.heap.get(table, .Number(0.0))
         if length > 0 { state.heap.insert_item(table, 0, zero) } else { state.heap.set(table, .Number(1.0), zero) }
@@ -97,6 +100,7 @@ priv fn State.table_remove(mut state: State) fails { Error } {
     let position = state.integer_or(2, length.to_i64())?
     // As in Lua 5.1, there is no result then, not even nil.
     if position < 1 || position > length.to_i64() { return }
+    state.count_work(length - position.to_u64())
     state.give(state.heap.tables.items[table.index].remove_item(position.to_u64() - 1))
 }
 
@@ -112,6 +116,8 @@ priv fn State.table_move(mut state: State) fails { Error } {
     let count = last - first + 1.0
     if count > 0.0 {
         if count > MAX_MOVED { fail state.argument_error(3, "too many elements to move") }
+        state.count_work(count.to_u64())
+        state.check_work()?
         // If the two ranges overlap, start at the end where nothing gets lost.
         let goes_up = to <= first || to > last || source != target
         for i in 0..count.to_u64() {
@@ -153,8 +159,10 @@ priv fn State.table_concat(mut state: State) fails { Error } {
         // Before adding 1, because `to` may be the largest number there is.
         if i == to { break }
         i += 1
+        state.check_room(bytes.len() + state.heap.text_bytes(separator).len())?
         bytes.push_bytes(state.heap.text_bytes(separator))
     }
+    state.count_work(std.num.max(i - from, 0).to_u64())
     state.give_text(bytes)
 }
 
@@ -179,7 +187,7 @@ pub fn table_foreach<World>(mut vm: Vm<World>) fails { Error } {
     defer vm.state.scratch.truncate(place)
     vm.state.scratch.push(.Nil)
     loop {
-        let entry = vm.state.heap.tables.items[table.index].next(vm.state.scratch[place])
+        let entry = vm.state.heap.tables.items[table.index].next(vm.state.scratch[place], mut vm.state.steps)
         let .Some(slot) = entry else { fail vm.state.error("invalid key to 'next'") }
         if slot.key.is_nil() { return }
         vm.state.scratch[place] = slot.key

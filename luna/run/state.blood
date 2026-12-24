@@ -11,6 +11,7 @@
 ///     call.blood          starting a call, and handing over its results
 ///     coroutine.blood     switching to another thread
 ///     unwind.blood        what happens after an error
+///     work.blood          making the work of library functions count
 namespace luna
 
 pub struct State {
@@ -22,20 +23,29 @@ pub struct State {
     pub current: CoroutineId
     /// The table with the global variables.
     pub globals: TableId
-    /// What scripts can reach through `debug.getregistry()`, and what `Vm.pin` keeps alive.
+    /// What scripts can reach through `debug.getregistry()`.
     pub registry: TableId
+    /// What `Vm.pin` keeps alive. Not in the registry, or a script could throw it away.
+    pub pins: TableId
 
     /// The function written in Blood that runs now, or ran last.
     pub call: NativeCall
+    /// How many functions of `control.blood` are calling each other right now.
+    pub control_depth: u64 = 0
     /// Results on their way from a function to its caller, from `results_start` on. What is before
     /// belongs to calls that aren't done yet.
     pub results: Vec<Value> = []
     pub results_start: u64 = 0
     /// Values that a function of the library works on. They are here so that the garbage collector sees them.
     pub scratch: Vec<Value> = []
+    /// How many bytes such functions keep in Blood while they call the script, such as the new text of `gsub`.
+    /// The heap doesn't know about those, but they count for the memory limit.
+    pub held: u64 = 0
 
     /// Calls and loop turns until the loop has to ask whether it may go on; see `Limits.steps`.
     pub steps: i64 = 0
+    /// The part of `Limits.steps` that the loop hasn't got yet.
+    pub steps_left: u64 = 0
     /// How many calls may be going on, and how many bytes may be in use.
     pub max_frames: u64
     pub max_bytes: u64
@@ -82,9 +92,10 @@ pub fn State.new(seed: u64, max_frames: u64, max_bytes: u64) -> State {
     heap.coroutines.items[main.index].status = .Running
     let globals = heap.new_table(0)
     let registry = heap.new_table(0)
+    let pins = heap.new_table(0)
     let nobody = NativeCall { native: NativeId { index: 0 }, first: 0, count: 0, then: .Discard }
     State {
-        heap, thread: Thread.new(), current: main, globals, registry, call: nobody
+        heap, thread: Thread.new(), current: main, globals, registry, pins, call: nobody
         max_frames, max_bytes, output: std.bytes.Bytes.new(), random: seed
     }
 }

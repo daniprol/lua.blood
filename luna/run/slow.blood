@@ -158,6 +158,12 @@ priv fn State.set_list(mut state: State, table: u16, count: u16, batch: u16) {
 
 // ---- Operators ----
 
+/// `Heap.to_number` for a value that the script chose. Reading a very long text takes work.
+pub fn State.to_number(mut state: State, v: Value) -> Option<f64> {
+    if v is .Text(id) { state.count_work(state.heap.text_bytes(id).len()) }
+    state.heap.to_number(v)
+}
+
 /// The number that a value stands for in arithmetic: `"10" + 1` is 11.
 pub fn Heap.to_number(heap: Heap, v: Value) -> Option<f64> {
     match v {
@@ -169,8 +175,8 @@ pub fn Heap.to_number(heap: Heap, v: Value) -> Option<f64> {
 
 priv fn State.arithmetic(mut state: State, event: Event, to: u16, left: u16, y: Value, right: Option<u16>) -> Step fails { Error } {
     let x = state.register(left)
-    let a = state.heap.to_number(x)
-    let b = state.heap.to_number(y)
+    let a = state.to_number(x)
+    let b = state.to_number(y)
     if a is .Some(m) && b is .Some(n) {
         state.set_register(to, .Number(compute(event, m, n)))
         return .Continue
@@ -260,6 +266,7 @@ priv fn State.join(mut state: State, from: u64, to: u64) -> Value fails { Error 
     let size: u64 = 0
     for i in from..to { if state.thread.stack[i] is .Text(id) { size += state.heap.text_bytes(id).len() } }
     state.check_room(size)?
+    state.count_work(size)
     let bytes = std.bytes.Bytes.with_capacity(size + 16)
     for i in from..to {
         match state.thread.stack[i] {
@@ -280,11 +287,17 @@ priv fn State.answer(mut state: State, answer: bool, expected: bool, target: u16
     .Continue
 }
 
+/// `Heap.text_less`, which may have to look at every byte of the shorter one.
+pub fn State.text_less(mut state: State, a: TextId, b: TextId) -> bool {
+    state.count_work(std.num.min(state.heap.text_bytes(a).len(), state.heap.text_bytes(b).len()))
+    state.heap.text_less(a, b)
+}
+
 /// x < y
 priv fn State.less(mut state: State, x: Value, y: Value, expected: bool, target: u16) -> Step fails { Error } {
     match (x, y) {
         (.Number(a), .Number(b)) => return state.answer(a < b, expected, target)
-        (.Text(a), .Text(b)) => return state.answer(state.heap.text_less(a, b), expected, target)
+        (.Text(a), .Text(b)) => return state.answer(state.text_less(a, b), expected, target)
         _ => {}
     }
     let handler = state.shared_metamethod(x, y, .Less)
@@ -296,7 +309,7 @@ priv fn State.less(mut state: State, x: Value, y: Value, expected: bool, target:
 priv fn State.less_equal(mut state: State, x: Value, y: Value, expected: bool, target: u16) -> Step fails { Error } {
     match (x, y) {
         (.Number(a), .Number(b)) => return state.answer(a <= b, expected, target)
-        (.Text(a), .Text(b)) => return state.answer(!state.heap.text_less(b, a), expected, target)
+        (.Text(a), .Text(b)) => return state.answer(!state.text_less(b, a), expected, target)
         _ => {}
     }
     let handler = state.shared_metamethod(x, y, .LessEqual)
@@ -329,7 +342,7 @@ priv fn State.start_for(mut state: State, base: u16, target: u16) -> Step fails 
     let numbers: [f64; 3] = [0.0, 0.0, 0.0]
     for i in 0..3 {
         let register = base + i.to_u16()
-        let .Some(n) = state.heap.to_number(state.register(register)) else {
+        let .Some(n) = state.to_number(state.register(register)) else {
             fail state.error("'for' ${names[i]} must be a number")
         }
         numbers[i] = n
@@ -369,6 +382,7 @@ priv fn State.varargs(mut state: State, to: u16, count: u16) fails { Error } {
     let wanted = if count == OPEN { available } else { count.to_u64() }
     if count == OPEN {
         if first + wanted > MAX_STACK { fail state.stack_overflow() }
+        state.count_work(wanted)
         state.thread.reserve(first + wanted)
         state.thread.open_end = first + wanted
     }

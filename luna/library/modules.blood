@@ -140,6 +140,8 @@ priv fn Vm.require_module<World>(mut vm: Vm<World>) fails { Error } {
 priv fn Vm.find_module<World>(mut vm: Vm<World>, name: TextId) -> Value fails { Error } {
     // What the ones that didn't find it have said.
     let messages = std.bytes.Bytes.new()
+    let held = vm.state.held
+    defer vm.state.let_go(held)
     let i = 1.0
     loop {
         let .Table(loaders) = vm.state.package_field("loaders") else { fail vm.state.error("'package.loaders' must be a table") }
@@ -150,7 +152,10 @@ priv fn Vm.find_module<World>(mut vm: Vm<World>, name: TextId) -> Value fails { 
         }
         let answer = vm.call_for_one(loader, [.Text(name)])?
         if answer is .Function(_) | .Native(_) { return answer }
-        if answer is .Text(_) | .Number(_) { vm.state.heap.push_shown(answer, mut messages) }
+        if answer is .Text(_) | .Number(_) {
+            if answer is .Text(id) { vm.state.hold(vm.state.heap.text_bytes(id).len())? }
+            vm.state.heap.push_shown(answer, mut messages)
+        }
         i += 1.0
     }
 }
@@ -190,6 +195,9 @@ priv fn State.module_table(mut state: State, name: TextId) -> TableId fails { Er
     if state.heap.get(loaded, .Text(name)) is .Table(id) { return id }
     let table = state.globals
     let shown = state.shown_text(name)
+    // "a.a.a.a" makes a table for each letter.
+    state.check_room(shown.len() * TABLE_BYTES)?
+    state.count_work(shown.len())
     for part in shown.split(".") {
         let key = state.heap.text_value(part)
         match state.heap.get(table, key) {
@@ -246,14 +254,16 @@ priv fn Vm.load_script<World>(mut vm: Vm<World>) fails { Error } {
 /// Calls the function in argument 1 until it gives nil or an empty text, and joins the pieces.
 priv fn Vm.read_script<World>(mut vm: Vm<World>) -> std.bytes.Bytes fails { Error } {
     let source = std.bytes.Bytes.new()
+    let held = vm.state.held
+    defer vm.state.let_go(held)
     loop {
         match vm.call_for_one(vm.state.argument(1), [])? {
             .Nil => return source
             .Text(id) => {
                 let piece = vm.state.heap.text_bytes(id)
                 if piece.len() == 0 { return source }
-                vm.state.check_room(source.len() + piece.len())?
-                source.push_bytes(piece)
+                vm.state.hold(piece.len())?
+                source.push_bytes(vm.state.heap.text_bytes(id))
             }
             .Number(n) => push_number(mut source, n)
             _ => fail Error { value: vm.state.heap.text_value("reader function must return a string") }

@@ -36,7 +36,7 @@ pub fn State.any(mut state: State, i: u64) -> Value fails { Error } {
 @inline
 pub fn State.number(mut state: State, i: u64) -> f64 fails { Error } {
     if state.argument(i) is .Number(n) { return n }
-    let .Some(n) = state.heap.to_number(state.argument(i)) else { fail state.wrong_type(i, "number") }
+    let .Some(n) = state.to_number(state.argument(i)) else { fail state.wrong_type(i, "number") }
     n
 }
 
@@ -90,6 +90,8 @@ pub fn State.function(mut state: State, i: u64) -> Value fails { Error } {
 pub fn State.give(mut state: State, value: Value) { state.results.push(value) }
 
 pub fn State.give_text(mut state: State, bytes: [u8]) {
+    // Whoever made these bytes has done about as much work as they are long.
+    state.count_work(bytes.len())
     let value = state.heap.text_value(bytes)
     state.results.push(value)
 }
@@ -107,6 +109,7 @@ pub fn State.wrong_type(mut state: State, i: u64, expected: str) -> Error {
 @cold
 pub fn State.argument_error(mut state: State, i: u64, problem: str) -> Error {
     let name = state.function_name()
+    if !state.thread.frames.is_empty() { state.count_work(state.thread.frame().next.to_u64()) }
     if state.is_method_call() {
         // In `text:rep("x")` the script doesn't count `text` as an argument.
         if i == 1 { return state.error("calling '$name' on bad self ($problem)") }

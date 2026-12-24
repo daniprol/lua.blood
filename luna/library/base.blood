@@ -57,7 +57,7 @@ pub fn BaseFunction.run(function: BaseFunction, mut state: State) fails { Error 
         }
         .Next => {
             let table = state.table(1)?
-            let entry = state.heap.tables.items[table.index].next(state.argument(2))
+            let entry = state.heap.tables.items[table.index].next(state.argument(2), mut state.steps)
             let .Some(slot) = entry else { fail state.error("invalid key to 'next'") }
             state.give(slot.key)
             if !slot.key.is_nil() { state.give(slot.value) }
@@ -124,6 +124,7 @@ priv fn State.raise_error(mut state: State) fails { Error } {
         let bytes = std.bytes.Bytes.new()
         bytes.push_str(state.position(level.to_u64()))
         bytes.push_bytes(state.heap.text_bytes(id))
+        state.count_work(bytes.len())
         fail Error { value: state.heap.text_value(bytes) }
     }
     fail Error { value }
@@ -166,6 +167,7 @@ pub fn State.unpack(mut state: State) fails { Error } {
     let to = if state.argument(3).is_nil() { state.heap.tables.items[table.index].length().to_f64() } else { std.f64.trunc(state.number(3)?) }
     // As floats, these can't overflow, whatever the script asks for.
     if to - from >= MAX_RESULTS { fail state.error("too many results to unpack") }
+    state.count_work(std.num.max(to - from, 0.0).to_u64())
     // Count with whole numbers. For a float as large as 1e300, adding 1 changes nothing.
     for i in 0..(to - from + 1.0).to_u64() {
         let value = state.heap.get(table, .Number(from + i.to_f64()))
@@ -195,12 +197,13 @@ priv fn State.convert_to_number(mut state: State) fails { Error } {
     let value = state.any(1)?
     let base = state.integer_or(2, 10)?
     if base == 10 {
-        let number = state.heap.to_number(value)
+        let number = state.to_number(value)
         state.give(if number is .Some(n) { .Number(n) } else { .Nil })
         return
     }
     let id = state.text(1)?
     if base < 2 || base > 36 { fail state.argument_error(2, "base out of range") }
+    state.count_work(state.heap.text_bytes(id).len())
     let number = parse_digits(state.heap.text_bytes(id), base.to_f64())
     state.give(if number is .Some(n) { .Number(n) } else { .Nil })
 }
@@ -288,6 +291,8 @@ pub fn State.give_loaded(mut state: State, source: TextId, name: TextId, globals
     // Clones, because compiling adds texts to the heap that `source` is in.
     let bytes = state.heap.text_bytes(source).to_vec()
     let label = std.text.from_utf8_lossy(state.heap.text_bytes(name))
+    // Compiling takes far longer than copying: about a step for each byte.
+    state.count_work(bytes.len() * WORK_PER_STEP)
     match (try state.load(bytes, label)) {
         .Ok(function) => {
             if function is .Function(id) { state.heap.functions.items[id.index].globals = globals }

@@ -90,7 +90,7 @@ pub fn Vm.start<World>(mut vm: Vm<World>, source: [u8], name: str) fails { Error
     if vm.is_paused { fail vm.fault("the last script from `start` isn't done yet; use `abandon` to stop it") }
     if vm.nesting > 0 { fail vm.fault("a script can't `start` another one") }
     let main = vm.load(source, name)?
-    vm.steps_left = vm.limits.steps
+    vm.state.steps_left = vm.limits.steps
     vm.state.steps = 1
     let _ = enter(mut vm, .Function(main), [])?
     vm.is_paused = true

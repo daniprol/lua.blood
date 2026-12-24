@@ -37,6 +37,7 @@ priv struct Replacing {
 priv fn State.start_replacing(mut state: State) -> Replacing fails { Error } {
     let (text, pattern) = (state.text(1)?, state.text(2)?)
     let limit = state.integer_or(4, std.i64.MAX)?
+    state.count_work(state.heap.text_bytes(text).len())
     Replacing { text, pattern, limit, captures: Captures.new(), result: std.bytes.Bytes.new() }
 }
 
@@ -157,8 +158,12 @@ pub fn gsub_calling<World>(mut vm: Vm<World>) fails { Error } {
     // As many as a pattern can have captures. They aren't kept anywhere else, but `call_values` puts them on
     // the stack before anything can collect garbage.
     let arguments: [Value; 32] = [Value.Nil; 32]
+    let held = vm.state.held
+    defer vm.state.let_go(held)
     while replacing.advance(mut vm.state)? {
         let count = if replacement is .Table(_) { 1 } else { replacing.captures.value_count() }
+        let result_size = replacing.result.len()
+        if result_size > vm.state.held - held { vm.state.hold(result_size - (vm.state.held - held))? }
         for i in 0..count { arguments[i] = vm.state.captured(replacing.text, replacing.captures, i, replacing.whole)? }
         let value = if replacement is .Table(_) { vm.index(replacement, arguments[0])? }
             else { vm.call_for_one(replacement, arguments[0..count])? }

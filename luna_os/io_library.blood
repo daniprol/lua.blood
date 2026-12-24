@@ -281,8 +281,13 @@ fn write<World>(mut vm: luna.Vm<World>, id: u32, first: u64) fails { luna.Error 
             .Number(_) => {}
             _ => fail vm.state.wrong_type(i, "string")
         }
-        if id == luna.STDOUT { vm.state.heap.push_shown(value, mut vm.state.output) }
-        else { vm.state.heap.push_shown(value, mut vm.streams.list[id].output) }
+        if id == luna.STDOUT { vm.state.push_output(value)?; continue }
+        if value is .Text(text) {
+            let length = vm.state.heap.text_bytes(text).len()
+            vm.state.check_room(vm.streams.list[id].output.len() + length)?
+            vm.state.count_work(length)
+        }
+        vm.state.heap.push_shown(value, mut vm.streams.list[id].output)
     }
     vm.give(true)?
     let waiting = vm.streams.list[id].output.len()

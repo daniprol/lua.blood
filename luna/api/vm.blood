@@ -41,8 +41,6 @@ pub struct Vm<World> {
     priv after: After = After.Return
 
     priv limits: Limits
-    /// The part of `limits.steps` that the run loop hasn't got yet.
-    priv steps_left: u64 = 0
     /// How many calls from Blood are going on inside each other.
     priv nesting: u64 = 0
     /// Whether the innermost of them has a block that can answer functions from `allow`.
@@ -55,8 +53,7 @@ pub struct Vm<World> {
 
     /// Whether a script from `start` isn't done yet.
     priv is_paused: bool = false
-    /// The table behind `pin`, and the number for the next one.
-    priv pins: TableId
+    /// The number for the next `pin`.
     priv next_pin: u64 = 1
 }
 
@@ -69,10 +66,7 @@ pub fn Vm.with_options<World>(move world: World, options: Options) -> Vm<World> 
     limits.memory = std.num.min(limits.memory, 1 << 50)
     let state = State.new(options.seed, limits.depth, limits.memory)
     state.heap.collect_at = std.num.min(state.heap.collect_at, limits.memory)
-    // What is in the registry is never garbage.
-    let pins = state.heap.new_table(0)
-    state.heap.set_field(state.registry, "luna.pins", .Table(pins))
-    let vm = Vm { world: move world, state: move state, limits, pins }
+    let vm = Vm { world: move world, state: move state, limits }
     vm.state.install_all()
     vm.install_callbacks()
     vm
@@ -137,6 +131,8 @@ priv fn new_native<World>(mut vm: Vm<World>, name: str, kind: Value, function: N
 pub fn Vm.bind<World>(mut vm: Vm<World>, function: Value, values: [Value]) -> Value {
     let .Native(id) = function else { return function }
     let native = vm.state.heap.natives.items[id.index].clone()
+    // A function of the library keeps no name and no kind.
+    if native.kept.len() < KEPT_VALUES { return function }
     let kept: Vec<Value> = [native.kept[KEPT_NAME], native.kept[KEPT_KIND]]
     for value in values { kept.push(value) }
     let name = std.text.from_utf8_lossy(vm.state.heap.text_bytes(native.name))

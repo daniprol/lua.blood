@@ -15,6 +15,7 @@ pub fn State.error(mut state: State, message: str) -> Error {
 
 /// The message with the place in front, as a text.
 pub fn State.with_position(mut state: State, message: [u8]) -> TextId {
+    state.count_work(message.len())
     let bytes = std.bytes.Bytes.new()
     bytes.push_str(state.position(1))
     bytes.push_bytes(message)
@@ -59,6 +60,8 @@ pub fn State.wrong_operand(mut state: State, what: str, value: Value, source: Op
     let kind = value.type_name()
     if source is .Some(register) {
         let frame = state.thread.frame()
+        // Finding the name means going through the instructions of the function up to here.
+        state.count_work(frame.next.to_u64())
         if name_of(state.prototype_of(frame.function), frame.next - 1, register, state.heap) is .Some(name) {
             return state.error("attempt to $what $name (a $kind value)")
         }

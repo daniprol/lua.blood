@@ -75,6 +75,7 @@ pub fn StringFunction.run(function: StringFunction, mut state: State) fails { Er
             let length = state.heap.text_bytes(id).len()
             let from = std.num.max(position_from_start(state.integer(2)?, length), 1)
             let to = std.num.min(position_from_start(state.integer_or(3, -1)?, length), length)
+            if from <= to { state.count_work(to - from) }
             let part = if from <= to { state.heap.part_of_text(id, from - 1, to) } else { state.heap.text("") }
             state.give(.Text(part))
         }
@@ -168,6 +169,7 @@ priv fn State.string_find(mut state: State) fails { Error } {
     let (text, pattern) = (state.text(1)?, state.text(2)?)
     let start = state.search_start(text)?
     if state.argument(4).is_true() || !has_pattern_characters(state.heap.text_bytes(pattern)) {
+        state.count_work(state.heap.text_bytes(text).len() - start)
         let found = find_plain(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start)
         let .Some(at) = found else { state.give(.Nil); return }
         state.give_number((at + 1).to_f64())
@@ -196,10 +198,9 @@ priv fn State.next_match(mut state: State) fails { Error } {
     let kept: view Vec<Value> = state.heap.natives.items[own].kept
     let (.Text(text), .Text(pattern), .Number(start)) = (kept[0], kept[1], kept[2]) else { return }
     let captures = Captures.new()
-    let found = find_next(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start.to_u64(), mut captures) catch {
-        PatternError { message } => fail state.error(message)
-    }
-    let .Some(whole) = found else { return }
+    captures.work_left = state.work_left()
+    let result = try find_next(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start.to_u64(), mut captures)
+    let .Some(whole) = state.found(move result, captures)? else { return }
     // After an empty match go one byte further, or the loop would never end.
     let next = if whole.end > whole.start { whole.end } else { whole.end + 1 }
     state.heap.natives.items[own].kept[2] = .Number(next.to_f64())
@@ -210,8 +211,20 @@ priv fn State.next_match(mut state: State) fails { Error } {
 pub fn State.search(
     mut state: State, text: TextId, pattern: TextId, start: u64, mut captures: Captures,
 ) -> Option<PatternMatch> fails { Error } {
-    find_pattern(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start, mut captures) catch {
-        PatternError { message } => fail state.error(message)
+    captures.work_left = state.work_left()
+    let result = try find_pattern(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start, mut captures)
+    state.found(move result, captures)?
+}
+
+/// Counts the work of a search that is done, and answers what it found.
+priv fn State.found(
+    mut state: State, move result: Result<Option<PatternMatch>, PatternError>, captures: Captures,
+) -> Option<PatternMatch> fails { Error } {
+    state.count_work(state.work_left() - captures.work_left)
+    state.check_work()?
+    match result {
+        .Ok(whole) => whole
+        .Err(e) => fail state.error(e.message)
     }
 }
 
@@ -221,7 +234,10 @@ pub fn State.captured(
 ) -> Value fails { Error } {
     let capture = captures.get(i, whole) catch { PatternError { message } => fail state.error(message) }
     match capture {
-        .Text { start, end } => .Text(state.heap.part_of_text(text, start, end))
+        .Text { start, end } => {
+            state.count_work(end - start)
+            .Text(state.heap.part_of_text(text, start, end))
+        }
         .Position(position) => .Number((position + 1).to_f64())
         // `Captures.get` refuses these.
         .Open(_) => .Nil

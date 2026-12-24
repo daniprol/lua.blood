@@ -166,9 +166,11 @@ impl<T: FromLua> FromLua for Map<str, T> {
         let .Table(table) = v else { fail wrong("table", v) }
         let out: Map<str, T> = Map.new()
         let key: Value = .Nil
+        // The host's own work, which nobody counts.
+        let steps: i64 = 0
         loop {
             // The same as `for key, value in pairs(t)`.
-            let .Some(slot) = heap.tables.items[table.index].next(key) else { break }
+            let .Some(slot) = heap.tables.items[table.index].next(key, mut steps) else { break }
             if slot.key.is_nil() { break }
             key = slot.key
             let name: str = try { FromLua.from_lua(key, heap)? } catch { Wrong { text } => fail Wrong { text: "a key of the table: $text" } }

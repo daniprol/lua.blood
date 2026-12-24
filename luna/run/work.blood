@@ -1,0 +1,50 @@
+/// Counting the work of functions that are written in Blood, so that `Limits.steps` covers it.
+///
+/// The run loop counts a step for each call and each turn of a loop. That's fair as long as a step takes
+/// about the same time. But one call of a library function can do as much as a million turns:
+///
+///     ("x"):rep(50000000)                              copies 50 MB
+///     ("a"):rep(50):find(("a?"):rep(50) .. "b")        tries 2^50 ways
+///
+/// So a function whose work depends on sizes that the script chose says how much it does:
+///
+///     state.count_work(text.len())
+///
+/// That takes steps away, and the run loop notices at its next step. For most functions that is soon enough,
+/// because what they work on has to fit in memory. The few that could go on for very long also call
+/// `check_work`, which stops them.
+namespace luna
+
+/// This much work counts as one step. A unit of work is a byte that is copied, or an item that is looked at.
+pub const WORK_PER_STEP: u64 = 64
+
+/// Counts work that is done now. Less than a whole step is free: the call itself counted.
+@inline
+pub fn State.count_work(mut state: State, units: u64) {
+    state.steps -= (units / WORK_PER_STEP).to_i64()
+}
+
+/// Fails if the work that was counted so far is more than the script may do.
+@inline
+pub fn State.check_work(mut state: State) fails { Error } {
+    if state.steps < 0 && state.debt() >= state.steps_left { fail state.too_many_steps() }
+}
+
+/// How much work it takes until `check_work` fails, in units.
+pub fn State.work_left(state: State) -> u64 {
+    let steps = if state.steps >= 0 { state.steps_left.saturating_add(state.steps.to_u64() + 1) }
+        else { state.steps_left.saturating_sub(state.debt()) }
+    steps.saturating_mul(WORK_PER_STEP)
+}
+
+/// How many steps were counted beyond those that the run loop had. The loop itself stops at -1, so that is no
+/// debt yet.
+@inline
+pub fn State.debt(state: State) -> u64 { if state.steps < 0 { (-(state.steps + 1)).to_u64() } else { 0 } }
+
+@cold
+pub fn State.too_many_steps(mut state: State) -> Error {
+    let error = state.error("too many steps")
+    error.is_limit = true
+    error
+}

@@ -123,6 +123,7 @@ priv fn State.utf8_codepoint(mut state: State) fails { Error } {
     if to > length { fail state.argument_error(3, "out of range") }
     if from > to { return }
     if to - from >= MAX_RESULTS.to_u64() { fail state.error("string slice too long") }
+    state.count_work(to - from)
     let at = from - 1
     while at < to {
         let .Some(character) = read_character(state.heap.text_bytes(id), at) else { fail state.error("invalid UTF-8 code") }
@@ -140,6 +141,7 @@ priv fn State.utf8_len(mut state: State) fails { Error } {
     let to = position_from_start(state.integer_or(3, -1)?, length)
     if from < 1 || from > length + 1 { fail state.argument_error(2, "initial position out of string") }
     if to > length { fail state.argument_error(3, "final position out of string") }
+    state.count_work(length)
     let count: u64 = 0
     let at = from - 1
     while at < to {
@@ -165,6 +167,7 @@ priv fn State.utf8_offset(mut state: State) fails { Error } {
     let at = start - 1
     if n != 0 && continues(state.heap.text_bytes(id), at) { fail state.error("initial position is a continuation byte") }
 
+    state.count_work(length)
     let text = state.heap.text_bytes(id)
     // Go over whole characters until none are left to go. Each turn moves, so the length of the text limits them.
     let left = if n > 0 { n - 1 } else { n }
@@ -190,6 +193,7 @@ priv fn State.utf8_next_code(mut state: State) fails { Error } {
     // `previous` counts from 1, so this is the byte after the start of the previous character.
     let at = if previous > 0 { previous.to_u64() } else { 0 }
     if previous > 0 { while continues(text, at) { at += 1 } }
+    if previous > 0 { state.count_work(at - previous.to_u64()) }
     if at >= text.len() { return }
     let found = read_character(text, at)
     let has_extra_bytes = found is .Some(character) && continues(text, at + character.size)

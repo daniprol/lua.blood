@@ -69,7 +69,11 @@ pub fn Vm.yields<World>(mut vm: Vm<World>) { vm.after = .Yield }
 
 /// Lets `function` go on in the place of this one: it gets what you gave as its arguments, and its results
 /// go to the script. Unlike `call_value` this doesn't nest, so the function may do anything, also wait.
-pub fn Vm.then_call<World>(mut vm: Vm<World>, function: Value) { vm.after = .Call(function) }
+pub fn Vm.then_call<World>(mut vm: Vm<World>, function: Value) {
+    vm.after = .Call(function)
+    // Before the call, `call_host` may ask the block to write the output, and that may run Lua.
+    vm.state.scratch.push(function)
+}
 
 /// For a function that can do its work alone most of the time, and only sometimes needs a file. It gives
 /// nothing and calls this. Then the block of `run_with` is called for it, as if it came from `allow`.

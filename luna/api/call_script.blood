@@ -61,17 +61,22 @@ priv fn nest<World>(
 ) -> u64 fails { Error } {
     if vm.nesting >= vm.limits.nesting { fail vm.fault("stack overflow (Blood and Lua call each other too deep)") }
     let is_outermost = vm.nesting == 0
+    if !is_outermost {
+        // `gsub` may call a function a million times, and one like `math.sin` counts no step itself.
+        vm.state.steps -= 1
+        vm.state.check_work()?
+    }
 
     // The caller may be a function of the program in the middle of its own work. Remember where it was.
     let (call, results_start, after) = (vm.state.call, vm.state.results_start, vm.after)
     let (free, scratch) = (vm.state.thread.free, vm.state.scratch.len())
-    let (steps, steps_left, had_host) = (vm.state.steps, vm.steps_left, vm.has_host)
+    let (steps, steps_left, had_host) = (vm.state.steps, vm.state.steps_left, vm.has_host)
 
     let results = vm.state.results.len()
     vm.state.results_start = results
     vm.nesting += 1
     vm.has_host = has_host
-    if is_outermost { vm.steps_left = vm.limits.steps; let _ = grant_steps(mut vm, SLICE) }
+    if is_outermost { vm.state.steps_left = vm.limits.steps; vm.state.steps = 0; let _ = grant_steps(mut vm, SLICE) }
 
     let done = try {
         let step = enter(mut vm, begin, arguments)?
@@ -82,14 +87,14 @@ priv fn nest<World>(
 
     vm.nesting -= 1
     vm.has_host = had_host
-    if is_outermost { vm.state.steps = steps; vm.steps_left = steps_left }
+    if is_outermost { vm.state.steps = steps; vm.state.steps_left = steps_left }
     vm.state.scratch.truncate(scratch)
     vm.state.thread.free = free
     vm.state.call = call
     vm.state.results_start = results_start
     vm.after = after
-    if done.is_err() || flushed.is_err() {
-        vm.state.results.truncate(results)
+    if done.is_err() || flushed.is_err() { vm.state.results.truncate(results) }
+    if done is .Err(error) && error.is_limit {
         // After "not enough memory", what filled the memory may still lie in old registers. The collector
         // would take it for the registers of the next call, and that would fail as well.
         for i in free..vm.state.thread.stack.len() { vm.state.thread.stack[i] = .Nil }
@@ -131,8 +136,8 @@ priv fn drive<World>(mut vm: Vm<World>, first: Step, may_pause: bool, host: (mut
             .Finished => return true
             .CallHost => step = vm.call_host(host)?
             .OutOfSteps => {
-                if may_pause && vm.steps_left > 0 { return false }
-                step = if grant_steps(mut vm, SLICE) { .Continue } else { vm.state.unwind(too_many_steps(mut vm))? }
+                if may_pause && vm.state.steps_left > 0 { return false }
+                step = if grant_steps(mut vm, SLICE) { .Continue } else { vm.state.unwind(vm.state.too_many_steps())? }
             }
         }
     }
@@ -141,6 +146,7 @@ priv fn drive<World>(mut vm: Vm<World>, first: Step, may_pause: bool, host: (mut
 /// Does the call that `state.call` describes, and what the function asked for after it.
 priv fn Vm.call_host<World>(mut vm: Vm<World>, host: (mut Vm<World>) -> Result<(), Error>) -> Step fails { Error } {
     let call = vm.state.call
+    let scratch = vm.state.scratch.len()
     vm.after = .Return
     let next = try {
         if vm.state.heap.natives.items[call.native.index].kind is .Registered(i) {
@@ -162,6 +168,7 @@ priv fn Vm.call_host<World>(mut vm: Vm<World>, host: (mut Vm<World>) -> Result<(
             }
         }
     }
+    vm.state.scratch.truncate(scratch)
     match next {
         .Ok(step) => step
         .Err(error) => vm.state.unwind(error)?

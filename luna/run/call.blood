@@ -5,6 +5,9 @@ namespace luna
 /// forever.
 pub const MAX_STACK: u64 = 1_000_000
 
+/// How many library functions such as `pcall` can call each other directly. Real Lua has the same limit.
+const MAX_CONTROL_DEPTH: u64 = 200
+
 /// Calls the value in `stack[at]` with the `count` values after it. A Lua function only gets a frame
 /// here; the loop then runs it. A function of the library runs right away.
 @inline
@@ -68,7 +71,14 @@ pub fn State.call_native(mut state: State, id: NativeId, at: u64, count: u64, th
             }
             state.finish(then)?
         }
-        .Control(control) => control.run(mut state)?
+        .Control(control) => {
+            // `pcall(pcall, pcall, ..)`: these call each other on Blood's own stack, before the loop goes on.
+            if state.control_depth == MAX_CONTROL_DEPTH { fail state.error("C stack overflow") }
+            state.control_depth += 1
+            let step = try control.run(mut state)
+            state.control_depth -= 1
+            step?
+        }
         .Registered(_) | .Allowed => .CallHost
     }
 }
@@ -142,7 +152,12 @@ pub fn State.finish(mut state: State, first_then: Then) -> Step fails { Error } 
                 state.thread.frames.truncate(count - 1)
                 match frame.kind {
                     .Script => {}
-                    .Protected => state.put_first(.Bool(true))
+                    .Protected => {
+                        state.put_first(.Bool(true))
+                        // `pcall(pcall, pcall, ..)` can come here very often in one step.
+                        state.count_work(state.result_count())
+                        state.check_work()?
+                    }
                     .Boundary => {
                         state.thread.boundaries -= 1
                         return .Finished
@@ -179,6 +194,7 @@ priv fn State.store_results(mut state: State, first: u16, wanted: u16) {
     let to = state.thread.frame().base.to_u64() + first.to_u64()
     let count = if wanted == OPEN { state.result_count() } else { wanted.to_u64() }
     if wanted == OPEN {
+        state.count_work(count)
         state.thread.reserve(to + count)
         state.thread.open_end = to + count
     }
@@ -193,6 +209,7 @@ pub fn State.return_values(mut state: State, from: u64, count: u64) -> Step fail
     state.thread.frames.truncate(here)
     if then is .Store { first, count: wanted } && wanted == OPEN {
         let to = state.thread.frame().base.to_u64() + first.to_u64()
+        state.count_work(count)
         state.thread.reserve(to + count)
         for i in 0..count { state.thread.stack[to + i] = state.thread.stack[from + i] }
         state.thread.open_end = to + count

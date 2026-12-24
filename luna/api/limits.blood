@@ -42,16 +42,12 @@ const SLICE: u64 = 100_000
 
 /// Gives the run loop up to `wanted` steps of what is left. Answers false if nothing is left.
 priv fn grant_steps<World>(mut vm: Vm<World>, wanted: u64) -> bool {
-    let steps = std.num.min(wanted, vm.steps_left)
+    // First pay for work that took more steps than the loop had; see `work.blood`.
+    vm.state.steps_left -= std.num.min(vm.state.debt(), vm.state.steps_left)
+    vm.state.steps = 0
+    let steps = std.num.min(wanted, vm.state.steps_left)
     if steps == 0 && wanted > 0 { return false }
-    vm.steps_left -= steps
+    vm.state.steps_left -= steps
     vm.state.steps = std.num.min(steps, SLICE * SLICE).to_i64()
     true
-}
-
-@cold
-priv fn too_many_steps<World>(mut vm: Vm<World>) -> Error {
-    let error = vm.fault("too many steps")
-    error.is_limit = true
-    error
 }

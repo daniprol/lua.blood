@@ -294,20 +294,21 @@ pub fn Table.with_room(count: u64) -> Table { Table { list: Vec.with_capacity(co
 
 /// The entry after `key`, for `next(t, key)`. A nil key asks for the first one. The answer has a nil key
 /// if there are no more, and `.None` if the table never had `key`.
-pub fn Table.next(t: Table, key: Value) -> Option<Slot> {
+///
+/// It takes work to walk past empty places. A script can fill a table with a million fields, set them all to
+/// nil, and then ask for the first one over and over. So that costs `steps`; see `work.blood`.
+pub fn Table.next(t: Table, key: Value, mut steps: i64) -> Option<Slot> {
     let .Some(start) = t.position_after(key) else { return .None }
+    let length = t.list.len()
     let position = start
-    while position < t.list.len() {
-        if !t.list[position].is_nil() {
-            return .Some(Slot { key: .Number((position + 1).to_f64()), value: t.list[position] })
-        }
-        position += 1
+    while position < length && t.list[position].is_nil() { position += 1 }
+    if position >= length {
+        while position - length < t.slots.len() && t.slots[position - length].value.is_nil() { position += 1 }
     }
-    position -= t.list.len()
-    while position < t.slots.len() {
-        if !t.slots[position].value.is_nil() { return .Some(t.slots[position]) }
-        position += 1
-    }
+    if position - start >= WORK_PER_STEP { steps -= ((position - start) / WORK_PER_STEP).to_i64() }
+
+    if position < length { return .Some(Slot { key: .Number((position + 1).to_f64()), value: t.list[position] }) }
+    if position - length < t.slots.len() { return .Some(t.slots[position - length]) }
     .Some(Slot { key: .Nil, value: .Nil })
 }
 

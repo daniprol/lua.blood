@@ -17,9 +17,19 @@
 /// function is by far the most expensive part.
 namespace luna
 
+/// What an item takes: a place in `items`, one in `scratch` and one where `merge_sort` puts it.
+const SORT_BYTES: u64 = 3 * VALUE_BYTES
+
 pub fn table_sort<World>(mut vm: Vm<World>) fails { Error } {
     let table = vm.state.table(1)?
     let comparison = if vm.state.argument(2).is_nil() { Value.Nil } else { vm.state.function(2)? }
+    let length = vm.state.length_of(table)
+    // A merge sort looks at each item about as often as the length can be halved.
+    vm.state.count_work(length * (64 - std.u64.leading_zeros(length)))
+    vm.state.check_work()?
+    let held = vm.state.held
+    defer vm.state.let_go(held)
+    vm.state.hold(length * SORT_BYTES)?
     // Sort a copy, since the function could change the table meanwhile. For the same reason the values are in
     // `scratch` too: the garbage collector can't see the copy, and must not take any of them.
     let items = vm.state.heap.tables.items[table.index].list.clone()
@@ -35,7 +45,7 @@ priv fn Vm.comes_first<World>(mut vm: Vm<World>, comparison: Value, a: Value, b:
     if !comparison.is_nil() { return vm.call_for_one(comparison, [a, b])?.is_true() }
     match (a, b) {
         (.Number(x), .Number(y)) => x < y
-        (.Text(x), .Text(y)) => vm.state.heap.text_less(x, y)
+        (.Text(x), .Text(y)) => vm.state.text_less(x, y)
         _ => {
             let handler = vm.state.shared_metamethod(a, b, .Less)
             if handler.is_nil() { fail vm.state.not_comparable(a, b) }

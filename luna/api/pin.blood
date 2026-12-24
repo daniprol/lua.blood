@@ -25,14 +25,14 @@ pub fn Vm.pin<World>(mut vm: Vm<World>, value: Value) -> Pin {
     let pin = Pin { number: vm.next_pin }
     // No number is used twice, so an old pin can never stand for a new value.
     vm.next_pin += 1
-    vm.state.heap.set(vm.pins, pin.key(), value)
+    vm.state.heap.set(vm.state.pins, pin.key(), value)
     pin
 }
 
 /// The value of a pin, or nil if it isn't kept any more.
-pub fn Vm.pinned<World>(vm: Vm<World>, pin: Pin) -> Value { vm.state.heap.get(vm.pins, pin.key()) }
+pub fn Vm.pinned<World>(vm: Vm<World>, pin: Pin) -> Value { vm.state.heap.get(vm.state.pins, pin.key()) }
 
 /// Lets go of a value. Without this it stays in memory as long as the `Vm`.
-pub fn Vm.unpin<World>(mut vm: Vm<World>, pin: Pin) { vm.state.heap.set(vm.pins, pin.key(), .Nil) }
+pub fn Vm.unpin<World>(mut vm: Vm<World>, pin: Pin) { vm.state.heap.set(vm.state.pins, pin.key(), .Nil) }
 
 priv fn Pin.key(pin: Pin) -> Value { .Number(pin.number.to_f64()) }

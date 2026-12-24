@@ -109,6 +109,7 @@ priv fn move_to_heap(move finished: Vec<Prototype>, all_texts: [Vec<u8>], mut he
         }
         // Inner functions come first in `finished`, so their real ids are known already.
         for function in mut prototype.functions { function = ids[function.index] }
+        heap.bytes += prototype.bytes()
         ids.push(PrototypeId { index: prototypes.add(move prototype) })
     }
     ids[ids.len() - 1]

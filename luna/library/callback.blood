@@ -28,10 +28,21 @@ priv fn print<World>(mut vm: Vm<World>) -> Result<(), Error> {
         for i in 1..=vm.state.argument_count() {
             if i > 1 { vm.state.output.push_byte('\t') }
             let text = vm.to_text(vm.state.argument(i))?
-            vm.state.heap.push_shown(text, mut vm.state.output)
+            vm.state.push_output(text)?
         }
         vm.state.output.push_byte('\n')
     }
+}
+
+/// Appends a text or a number to the output. The same long text can be printed many times in one call, so
+/// this looks at the memory limit each time.
+pub fn State.push_output(mut state: State, value: Value) fails { Error } {
+    if value is .Text(id) {
+        let length = state.heap.text_bytes(id).len()
+        state.check_room(state.output.len() + length)?
+        state.count_work(length)
+    }
+    state.heap.push_shown(value, mut state.output)
 }
 
 /// What `tostring(value)` answers, with metamethods.

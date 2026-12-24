@@ -80,6 +80,11 @@ fn require<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio, std
     let name: str = vm.arg(1)?
     let key = luna.Value.Text(vm.state.text(1)?)
     let (loaded, loaders) = (package_table(mut vm, "loaded")?, package_table(mut vm, "loaders")?)
+    // A module may put other tables in `package`. These two must not become garbage before we are done.
+    let kept = vm.state.scratch.len()
+    defer vm.state.scratch.truncate(kept)
+    vm.state.scratch.push(.Table(loaded))
+    vm.state.scratch.push(.Table(loaders))
     let known = vm.state.heap.get(loaded, key)
     // While a module is loading, this stands in `package.loaded`. It's an object that doesn't exist, so that no
     // module can be the same by accident, and `module` doesn't take it for the table of the module.
@@ -91,7 +96,10 @@ fn require<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio, std
     for i in 1..=vm.state.heap.tables.items[loaders.index].length() {
         let loader = vm.state.heap.get(loaders, .Number(i.to_f64()))
         match call_one(mut vm, loader, key)? {
-            .Text(id) => problems.push(std.text.from_utf8_lossy(vm.state.heap.text_bytes(id)))
+            .Text(id) => {
+                vm.state.check_room(problems.len() + vm.state.heap.text_bytes(id).len())?
+                problems.push(std.text.from_utf8_lossy(vm.state.heap.text_bytes(id)))
+            }
             .Function(id) => { finish_module(mut vm, loaded, key, marker, .Function(id))?; return }
             .Native(id) => { finish_module(mut vm, loaded, key, marker, .Native(id))?; return }
             _ => {}
