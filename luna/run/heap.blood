@@ -13,6 +13,8 @@ namespace luna
 pub struct Heap {
     pub texts: Pool<Text> = Pool {}
     pub text_index: TextIndex
+    /// For the hash of the keys of tables, see `Table.secret`.
+    priv secret: u64
     pub tables: Pool<Table> = Pool {}
     pub functions: Pool<Closure> = Pool {}
     pub natives: Pool<Native> = Pool {}
@@ -34,7 +36,7 @@ pub const FIRST_COLLECTION: u64 = 1 << 20
 
 // About how many bytes an object takes besides its contents.
 pub const TEXT_BYTES: u64 = 48
-pub const TABLE_BYTES: u64 = 72
+pub const TABLE_BYTES: u64 = 88
 pub const CLOSURE_BYTES: u64 = 40
 pub const NATIVE_BYTES: u64 = 56
 pub const CELL_BYTES: u64 = 24
@@ -72,16 +74,23 @@ pub enum NativeKind {
 /// Texts that the interpreter uses itself get the first ids, in the order of `EVENT_NAMES`. So the name of
 /// an event is known without searching. They are never freed.
 pub fn Heap.new(seed: u64) -> Heap {
-    let heap = Heap { text_index: TextIndex.new(seed), type_metatables: Vec.filled(TYPES, NO_TABLE) }
+    let heap = Heap {
+        text_index: TextIndex.new(seed), secret: from_seed(seed, "tables") | 1
+        type_metatables: Vec.filled(TYPES, NO_TABLE)
+    }
     for name in EVENT_NAMES { let _ = heap.text(name) }
     let _ = heap.text(OUT_OF_MEMORY_MESSAGE)
     heap
 }
 
+/// A number made from the seed of the host. Scripts see some of them, such as what `math.random` gives, but from
+/// those they can't compute the seed, or the number for another `purpose`.
+pub fn from_seed(seed: u64, purpose: str) -> u64 { std.crypto.siphash13(seed, 0, std.bytes.of_str(purpose)) }
+
 // ---- Making objects ----
 
 pub fn Heap.new_table(mut heap: Heap, room: u64) -> TableId {
-    let table = Table.with_room(room)
+    let table = Table.with_room(room, heap.secret)
     heap.bytes += table.bytes()
     TableId { index: heap.tables.add(move table) }
 }

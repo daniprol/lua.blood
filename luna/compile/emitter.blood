@@ -34,6 +34,8 @@ priv struct Emitter {
     pub gotos: Vec<PendingGoto> = []
     /// Which instruction each label stands for.
     pub labels: Map<u32, u64> = Map.new()
+    /// Where the last stretch of code without a break started; see `break_up_long_code`.
+    pub stretch: u64 = 0
 }
 
 @derive(Copy)
@@ -146,6 +148,18 @@ pub fn Instruction.with_target(instruction: Instruction, target: u16) -> Instruc
         .ForCheck { base, .. } => .ForCheck { base, target }
         _ => instruction
     }
+}
+
+/// After this many instructions in a row there is one that counts as a step.
+const LONG_STRETCH: u64 = 1000
+
+/// One turn of a loop counts as one step, but a script can write a body of a million instructions. So long
+/// code gets a `JumpBack` now and then, which only goes on with the next instruction: it's there to count.
+pub fn Compiler.break_up_long_code(mut compiler: Compiler, line: u32) {
+    let next = compiler.here() + 1
+    if next - compiler.current.stretch <= LONG_STRETCH || next > std.u16.MAX.to_u64() { return }
+    compiler.emit(.JumpBack { target: next.to_u16() }, line)
+    compiler.current.stretch = next
 }
 
 // ---- Constants ----

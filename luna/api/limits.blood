@@ -31,8 +31,8 @@ pub const MAX_NESTING: u64 = 200
 
 @derive(Copy)
 pub struct Options {
-    /// Mixes up the hash of texts, and starts `math.random`. If you run scripts of people you don't trust,
-    /// pass a random number. With a known seed, they can choose texts that make tables very slow.
+    /// Mixes up the hash of texts and of table keys, and starts `math.random`. If you run scripts of people you
+    /// don't trust, pass a random number. With a known seed, they can choose keys that make tables very slow.
     pub seed: u64 = 0
     pub limits: Limits = Limits {}
 }

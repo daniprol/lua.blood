@@ -8,6 +8,9 @@
 /// Looking up `t[2]` is reading the list. For `t.name` the hash of the key gives the slot to start at.
 /// If another key is there already, the search goes on with the next slot, up to a free one.
 ///
+/// A script could choose its keys so that they all want the same slot, and every search would walk past all of
+/// them. When that happens the table changes the way it computes the hash, to one that no script can know.
+///
 /// A script sees one table and can't tell the two parts apart. Keys move from the hash part to the
 /// list when that makes sense, see `rebuild`.
 ///
@@ -24,6 +27,10 @@ pub struct Table {
     priv keys: u64 = 0
     /// The metatable, or `NO_TABLE`.
     pub metatable: TableId = NO_TABLE
+    /// The odd number that spreads the keys over the slots, see `hash`.
+    priv spread: u64 = SPREAD
+    /// The one to take instead when a search had to walk far.
+    priv secret: u64 = SPREAD
 }
 
 /// One entry of the hash part. A free slot has a nil key. A removed entry keeps its key and gets a
@@ -60,7 +67,7 @@ pub fn Table.get(t: Table, key: Value) -> Value {
 pub fn Table.get_text(t: Table, name: TextId) -> Value {
     if t.slots.len() == 0 { return .Nil }
     let last = t.slots.len() - 1
-    let at = hash_id(name.index) & last
+    let at = hash_id(name.index, t.spread) & last
     loop {
         let key = t.slots[at].key
         if key is .Text(id) && id == name { return t.slots[at].value }
@@ -97,7 +104,7 @@ pub fn Table.replace(mut t: Table, key: Value, value: Value) -> bool {
 pub fn Table.replace_text(mut t: Table, name: TextId, value: Value) -> bool {
     if t.slots.len() == 0 { return false }
     let last = t.slots.len() - 1
-    let at = hash_id(name.index) & last
+    let at = hash_id(name.index, t.spread) & last
     loop {
         let key = t.slots[at].key
         if key is .Text(id) && id == name {
@@ -197,7 +204,10 @@ priv fn Table.set_in_slots(mut t: Table, key: Value, value: Value) {
         }
         if value.is_nil() { return }
         // The key is new. Keep a quarter of the slots free, or searches get long.
-        if (t.keys + 1) * 4 <= t.slots.len() * 3 {
+        let start = hash(key, t.spread) & (t.slots.len() - 1)
+        let walk = if at >= start { at - start } else { at + t.slots.len() - start }
+        if walk > LONG_WALK { t.spread = t.secret }
+        else if (t.keys + 1) * 4 <= t.slots.len() * 3 {
             t.slots[at] = Slot { key, value }
             t.keys += 1
             return
@@ -212,7 +222,7 @@ priv fn Table.set_in_slots(mut t: Table, key: Value, value: Value) {
 /// The slot that has `key`, or the free slot where it belongs. The hash part can't be empty.
 priv fn Table.find_slot(t: Table, key: Value) -> u64 {
     let last = t.slots.len() - 1
-    let at = hash(key) & last
+    let at = hash(key, t.spread) & last
     while !t.slots[at].key.is_nil() && t.slots[at].key != key {
         at = (at + 1) & last
     }
@@ -287,8 +297,8 @@ priv fn power_above(i: u64) -> u64 {
     p
 }
 
-/// Makes room for `count` items, if the caller knows that they come.
-pub fn Table.with_room(count: u64) -> Table { Table { list: Vec.with_capacity(count) } }
+/// Makes room for `count` items, if the caller knows that they come. `secret` is an odd number for the hash.
+pub fn Table.with_room(count: u64, secret: u64) -> Table { Table { list: Vec.with_capacity(count), secret } }
 
 // ---- Walking over all entries ----
 
@@ -341,30 +351,38 @@ priv fn list_position(n: f64) -> u64 {
     if whole.to_f64() == n && whole != 0 { whole.to_u64() - 1 } else { NOT_IN_LIST }
 }
 
-/// Spreads keys over the slots: multiplying by a large odd number mixes every bit into the high
-/// half, which is the half that we use.
-@inline(always)
-priv fn mix(bits: u64) -> u64 { bits.wrapping_mul(0x9e3779b97f4a7c15) >> 32 }
+/// Multiplying a key by a large odd number mixes every bit into the high half, which is the half that we use.
+const SPREAD: u64 = 0x9e3779b97f4a7c15
+
+/// No search has to walk this far, unless a script has chosen its keys to make that happen.
+const LONG_WALK: u64 = 1000
 
 @inline(always)
-priv fn hash_id(id: u32) -> u64 { mix(id.to_u64()) }
+priv fn hash_id(id: u32, spread: u64) -> u64 { id.to_u64().wrapping_mul(spread) >> 32 }
 
-priv fn hash(key: Value) -> u64 {
+/// The hash of two halves of a key. Each has its own odd number: `spread`, and `spread` with its halves swapped.
+/// Without knowing these, nobody can find two keys that are likely to clash.
+@inline(always)
+priv fn hash_halves(low: u64, high: u64, spread: u64) -> u64 {
+    let other = (spread << 32) | (spread >> 32) | 1
+    low.wrapping_mul(spread).wrapping_add(high.wrapping_mul(other)) >> 32
+}
+
+priv fn hash(key: Value, spread: u64) -> u64 {
     match key {
-        .Text(id) => hash_id(id.index)
-        // Small whole numbers only differ in the high bits of a float: fold those down first.
+        .Text(id) => hash_id(id.index, spread)
         // Adding 0.0 turns -0.0 into 0.0, which is the same key.
         .Number(n) => {
             let bits = (n + 0.0).to_bits()
-            mix(bits ^ (bits >> 32))
+            hash_halves(bits & 0xffffffff, bits >> 32, spread)
         }
-        // The added number keeps a table and a text with the same id apart.
-        .Table(id) => mix(id.index.to_u64() + (1 << 32))
-        .Function(id) => mix(id.index.to_u64() + (2 << 32))
-        .Native(id) => mix(id.index.to_u64() + (3 << 32))
-        .Coroutine(id) => mix(id.index.to_u64() + (4 << 32))
-        .Cell(id) => mix(id.index.to_u64() + (5 << 32))
-        .Object(object) => mix((object.kind.to_u64() << 32) ^ object.id.to_u64() ^ (6 << 60))
+        // The other half keeps a table and a text with the same id apart.
+        .Table(id) => hash_halves(id.index.to_u64(), 1, spread)
+        .Function(id) => hash_halves(id.index.to_u64(), 2, spread)
+        .Native(id) => hash_halves(id.index.to_u64(), 3, spread)
+        .Coroutine(id) => hash_halves(id.index.to_u64(), 4, spread)
+        .Cell(id) => hash_halves(id.index.to_u64(), 5, spread)
+        .Object(object) => hash_halves(object.id.to_u64(), object.kind.to_u64() + 6, spread)
         .Bool(b) => if b { 1 } else { 2 }
         .Nil => 0
     }

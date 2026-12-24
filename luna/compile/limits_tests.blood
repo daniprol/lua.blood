@@ -134,6 +134,14 @@ test "too many shared variables" {
     assert mistake_in(source) == "test.lua:3: function at line 3 has more than 255 upvalues"
 }
 
+test "a long stretch of code counts as more than one step" {
+    // Every thousand instructions there is a jump to the next one, only to count.
+    let statements = main_function(std.text.repeat("x = 1 ", 5_000))?.code
+    assert count(statements, "JumpBack") == 9
+    assert statements[1000] == .JumpBack { target: 1001 }
+    assert count(main_function("return {${std.text.repeat("x, ", 10_000)}}")?.code, "JumpBack") == 10
+}
+
 // ---- Deep trees ----
 
 // Compiling them must not use up the stack, because that would end the whole program. These trees are
@@ -143,7 +151,7 @@ priv fn at_line_1(move kind: ExpressionKind) -> Expression { Expression { line: 
 
 priv fn global(name: str) -> Expression { at_line_1(.Global(name.clone())) }
 
-/// `return expression`, compiled. Answers how many instructions that takes.
+/// `return expression`, compiled. Answers how many instructions that takes, without the breaks in long code.
 priv fn code_length(move expression: Expression) -> u64 fails { SyntaxError } {
     let statement = Statement { line: 1, kind: .Return([move expression]) }
     let main = FunctionBody {
@@ -153,7 +161,7 @@ priv fn code_length(move expression: Expression) -> u64 fails { SyntaxError } {
     let heap = Heap.new(0)
     let prototypes: Pool<Prototype> = Pool {}
     let id = compile(Tree { main: move main, locals: [] }, "test.lua", mut heap, mut prototypes)?
-    prototypes.items[id.index].code.len()
+    prototypes.items[id.index].code.len() - count(prototypes.items[id.index].code, "JumpBack")
 }
 
 /// More than the parser lets through, and far more than anyone writes.

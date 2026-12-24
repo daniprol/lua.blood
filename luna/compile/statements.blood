@@ -11,6 +11,7 @@ pub fn Compiler.block(mut compiler: Compiler, block: Block) fails { SyntaxError 
 pub fn Compiler.statements(mut compiler: Compiler, block: Block) fails { SyntaxError } {
     for statement in block.statements {
         compiler.line = statement.line
+        compiler.break_up_long_code(statement.line)
         compiler.statement(statement)?
         // Scratch values don't outlive a statement.
         compiler.current.free = compiler.current.variables_end

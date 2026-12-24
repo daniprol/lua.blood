@@ -78,6 +78,7 @@ priv fn inside_parentheses(expression: Expression) -> Option<view Expression> {
 /// One step of `value`: computes `expression`, of which the left side was computed already.
 priv fn Compiler.one_expression(mut compiler: Compiler, expression: Expression, left: Operand, to: u16) -> Operand fails { SyntaxError } {
     let line = expression.line
+    compiler.break_up_long_code(line)
     match expression.kind {
         .Nil => return .Constant(.Nil)
         .True => return .Constant(.Bool(true))
