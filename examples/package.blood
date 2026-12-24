@@ -1,0 +1,15 @@
+/// How to use luna in your own program, one folder for each idea. Start with `hello`, then `config` and `game`.
+/// Each runs by itself, from the folder that has `workspace.blood` in it:
+///
+///     blood run examples.hello.main
+///
+/// `caps` lists what this package may do: read files, look at the clock, write to the screen. The package
+/// `luna` gets none of it.
+Package {
+    name: "examples"
+    caps: [.Fs, .Clock, .Stdio, .Env]
+    deps: [
+        Dep { name: "luna", caps: [] }
+        Dep { name: "luna-os", caps: [.Fs, .Clock, .Stdio, .Env] }
+    ]
+}

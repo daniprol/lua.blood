@@ -1,0 +1,140 @@
+/// Conversions there and back, and what they say when a value doesn't fit.
+namespace luna
+
+@derive(Copy, FromLua, ToLua)
+struct Size { width: u32, height: u32 }
+
+@derive(FromLua, ToLua)
+struct Settings { title: str, size: Size, volume: Option<f64>, levels: Vec<str>, prices: Map<str, f64>, spots: Vec<(f64, f64)> }
+
+const SETTINGS: str = "settings = {
+    title = 'Orcs', size = { width = 800, height = 600 }, levels = { 'cave', 'tower' },
+    prices = { sword = 12.5, axe = 9 }, spots = { { 1, 2 }, { 3, 4 } },
+}"
+
+test "a table becomes a struct, and a struct a table" {
+    let vm = Vm.new(())
+    vm.run(SETTINGS, "settings.lua")?
+    let settings: Settings = vm.global("settings")?
+    assert settings.title == "Orcs" && settings.size.width == 800 && settings.volume is .None
+    assert settings.levels.len() == 2 && settings.levels[1] == "tower"
+    assert (settings.prices.get("sword") ?? 0.0) == 12.5 && settings.prices.len() == 2
+    assert settings.spots[1].0 == 3.0 && settings.spots[1].1 == 4.0
+    settings.size.width = 1024
+    settings.volume = .Some(0.5)
+    vm.set_global("copy", settings)?
+    vm.run("
+        assert(copy.title == 'Orcs' and copy.size.width == 1024 and copy.volume == 0.5)
+        assert(copy.levels[2] == 'tower' and #copy.levels == 2 and copy.prices.axe == 9)
+        assert(copy.spots[2][1] == 3)
+    ", "check.lua")?
+}
+
+test "a wrong field is named, however deep it is" {
+    let cases: Vec<(str, str)> = [
+        ("settings.title = nil", "field 'title': string expected, got nil")
+        ("settings.size.height = 'tall'", "field 'size': field 'height': number expected, got string")
+        ("settings.size = 5", "field 'size': table expected, got number")
+        ("settings.levels[2] = {}", "field 'levels': [2]: string expected, got table")
+        ("settings.prices.axe = true", "field 'prices': field 'axe': number expected, got boolean")
+        ("settings.prices[1] = 5", "field 'prices': a key of the table: string expected, got number")
+        ("settings.spots[1][2] = nil", "field 'spots': [1]: [2]: number expected, got nil")
+        ("settings.title = '\\255'", "field 'title': valid UTF-8 expected, but byte 1 isn't")
+        ("settings = 'all'", "table expected, got string")
+    ]
+    for case in cases {
+        let vm = Vm.new(())
+        vm.run("$SETTINGS\n${case.0}", "settings.lua")?
+        let result: Result<Settings, Error> = try vm.global("settings")
+        std.r#test.assert_eq(case.0, message_of(mut vm, move result), "bad global 'settings' (${case.1})")
+    }
+}
+
+/// Whether Lua's number `text` can become a `T`.
+fn fits<T: FromLua>(text: str) -> Option<T> from {} fails { Error } {
+    let vm = Vm.new(())
+    let main = vm.load("return $text", "number.lua")?
+    let result: Result<T, Error> = try vm.call_value(main, ())
+    match move result { .Ok(x) => .Some(x), .Err(_) => .None }
+}
+
+test "whole numbers have to fit exactly" {
+    assert (fits<u8>("255")? ?? 0) == 255
+    assert (fits<i8>("-128")? ?? 0) == -128
+    assert (fits<u32>("4294967295")? ?? 0) == 4294967295
+    assert (fits<i32>("-2147483648")? ?? 0) == -2147483648
+    assert (fits<u64>("9007199254740992")? ?? 0) == 9007199254740992
+    assert (fits<i64>("-9007199254740992")? ?? 0) == -9007199254740992
+    for text in ["256", "-1", "1.5", "0/0", "1/0", "'7'", "nil"] {
+        let byte: Option<u8> = fits(text)?
+        assert byte is .None
+    }
+    for text in ["9007199254740994", "-1", "0/0", "1/0", "-1/0"] {
+        let large: Option<u64> = fits(text)?
+        assert large is .None
+    }
+}
+
+test "a number that Lua can't hold is refused" {
+    let vm = Vm.new(())
+    vm.set_global("id", 9007199254740992u64)?
+    let result = try vm.set_global("id", 9007199254740994u64)
+    std.r#test.assert_eq("large", message_of(mut vm, move result), "bad global 'id' (a number beyond 2^53 doesn't fit in a Lua number; pass it as a text)")
+}
+
+test "bytes pass through unchanged" {
+    let vm = Vm.new(())
+    vm.run("bytes = '\\0\\255x'", "a.lua")?
+    let bytes: std.bytes.Bytes = vm.global("bytes")?
+    assert bytes == b"\x00\xffx"
+    vm.set_global("copy", bytes)?
+    vm.run("assert(copy == bytes)", "b.lua")?
+}
+
+@derive(Copy)
+struct Purse { gold: f64 = 0.0 }
+
+@derive(Function)
+fn earn(mut purse: Purse, amount: f64, reason: Option<str>) -> str fails { Wrong } {
+    if amount < 0.0 { fail Wrong { text: "can't earn $amount" } }
+    purse.gold += amount
+    "${purse.gold} by ${reason ?? "luck"}"
+}
+
+@derive(Function)
+fn divide(mut purse: Purse, a: i64, b: i64) -> (f64, i64) fails { Wrong } {
+    if b == 0 { fail Wrong { text: "division by zero" } }
+    ((a / b).to_f64(), a % b)
+}
+
+@derive(Function)
+fn reset(mut purse: Purse) { purse.gold = 0.0 }
+
+test "derived functions convert by themselves" {
+    let vm = Vm.new(Purse {})
+    vm.register("earn", Function_for_earn)
+    vm.register("divide", Function_for_divide)
+    vm.register("reset", Function_for_reset)
+    vm.run("
+        text = earn(5, 'work') .. ', ' .. earn(2)
+        a, b = divide(17, 5)
+        none = select('#', reset())
+        _, wrong_type = pcall(earn, 'many')
+        _, own = pcall(function()
+            earn(-5) end)
+        _, missing = pcall(divide, 1)
+    ", "a.lua")?
+    let (text, a, b): (str, f64, f64) = (vm.global("text")?, vm.global("a")?, vm.global("b")?)
+    std.r#test.assert_eq("text", text, "5.0 by work, 7.0 by luck")
+    assert a == 3.0 && b == 2.0
+    let none: f64 = vm.global("none")?
+    assert none == 0.0 && vm.world.gold == 0.0
+    for (name, expected) in [
+        ("wrong_type", "bad argument #1 to 'earn' (number expected, got string)")
+        ("own", "a.lua:7: can't earn -5.0")
+        ("missing", "bad argument #2 to 'divide' (number expected, got no value)")
+    ] {
+        let got: str = vm.global(name)?
+        std.r#test.assert_eq(name, got, expected)
+    }
+}

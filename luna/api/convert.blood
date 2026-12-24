@@ -1,0 +1,202 @@
+/// Turning Blood values into Lua values, and back.
+///
+///     Blood                                 Lua
+///     bool, str                             boolean, string
+///     f64, u32, i64 and all other sizes     number
+///     Vec<T>                                table with 1, 2, 3, ..
+///     Map<str, T>                           table with names
+///     Option<T>                             nil, or what T is
+///     a struct with @derive(luna.FromLua)   table with the names of its fields
+///     (A, B)                                two arguments or results; inside a table, { a, b }
+///     luna.Object                           userdata; see objects.blood
+///     std.bytes.Bytes                       string that needn't be valid text
+///     luna.Value                            anything
+///
+/// Nothing is converted silently. A script that passes "10" where you want a number gets an error, and so
+/// does one that passes 1.5 or -1 where you want a `u32`.
+///
+/// To let scripts use another type of yours, write an `impl` of these two traits. A trait is a set of
+/// functions that many types can have, each its own: what other languages call an interface.
+///
+/// A conversion may make many tables, one after another. None of them can be garbage before it's done:
+/// the collector only runs while Lua runs.
+namespace luna
+
+/// What went wrong, in words. The functions that convert don't know where in the script they are; the
+/// `Vm` turns this into an `Error` that does. A function with `@derive(luna.Function)` may fail with it too.
+pub struct Wrong { pub text: str }
+
+@deriver(luna.derive_to_lua, uses: [luna.new_record, luna.put_field, luna.Value, luna.TableId])
+pub trait ToLua {
+    fn to_lua(x: Self, mut heap: Heap) -> Value fails { Wrong }
+    /// As arguments or results. Most types are one value. A tuple is several, and `()` is none.
+    fn to_values(x: Self, mut heap: Heap, mut out: Vec<Value>) -> () fails { Wrong } { out.push(ToLua.to_lua(x, mut heap)?) }
+}
+
+/// `from {}` says that the answer borrows nothing from the heap: it stays good when the script goes on.
+@deriver(luna.derive_from_lua, uses: [luna.read_field])
+pub trait FromLua {
+    fn from_lua(v: Value, heap: Heap) -> Self from {} fails { Wrong }
+    fn from_values(values: [Value], heap: Heap) -> Self from {} fails { Wrong } {
+        FromLua.from_lua(if values.len() > 0 { values[0] } else { .Nil }, heap)?
+    }
+}
+
+@cold
+priv fn wrong(expected: str, v: Value) -> Wrong { Wrong { text: "$expected expected, got ${v.type_name()}" } }
+
+// ---- One value ----
+
+impl ToLua for Value { fn to_lua(x: Value, mut heap: Heap) -> Value fails { Wrong } { x } }
+impl FromLua for Value { fn from_lua(v: Value, heap: Heap) -> Value fails { Wrong } { v } }
+
+impl ToLua for bool { fn to_lua(x: bool, mut heap: Heap) -> Value fails { Wrong } { .Bool(x) } }
+impl FromLua for bool {
+    fn from_lua(v: Value, heap: Heap) -> bool fails { Wrong } { if v is .Bool(b) { b } else { fail wrong("boolean", v) } }
+}
+
+impl ToLua for f64 { fn to_lua(x: f64, mut heap: Heap) -> Value fails { Wrong } { .Number(x) } }
+impl FromLua for f64 {
+    fn from_lua(v: Value, heap: Heap) -> f64 fails { Wrong } { if v is .Number(n) { n } else { fail wrong("number", v) } }
+}
+
+impl ToLua for str { fn to_lua(x: str, mut heap: Heap) -> Value fails { Wrong } { heap.text_value(x) } }
+impl FromLua for str {
+    fn from_lua(v: Value, heap: Heap) -> str fails { Wrong } {
+        let .Text(id) = v else { fail wrong("string", v) }
+        try { std.text.from_utf8_slice(heap.text_bytes(id))? } catch { std.Malformed { at } => fail Wrong { text: "valid UTF-8 expected, but byte ${at + 1} isn't" } }
+    }
+}
+
+impl ToLua for std.bytes.Bytes { fn to_lua(x: std.bytes.Bytes, mut heap: Heap) -> Value fails { Wrong } { heap.text_value(x) } }
+impl FromLua for std.bytes.Bytes {
+    fn from_lua(v: Value, heap: Heap) -> std.bytes.Bytes fails { Wrong } {
+        let .Text(id) = v else { fail wrong("string", v) }
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(heap.text_bytes(id))
+        out
+    }
+}
+
+impl ToLua for Object { fn to_lua(x: Object, mut heap: Heap) -> Value fails { Wrong } { .Object(x) } }
+impl FromLua for Object {
+    fn from_lua(v: Value, heap: Heap) -> Object fails { Wrong } { if v is .Object(object) { object } else { fail wrong("userdata", v) } }
+}
+
+/// `nil` or a missing field is `.None`.
+impl<T: ToLua> ToLua for Option<T> {
+    fn to_lua(x: Option<T>, mut heap: Heap) -> Value fails { Wrong } { if x is .Some(y) { ToLua.to_lua(y, mut heap)? } else { .Nil } }
+}
+impl<T: FromLua> FromLua for Option<T> {
+    fn from_lua(v: Value, heap: Heap) -> Option<T> fails { Wrong } { if v is .Nil { .None } else { .Some(FromLua.from_lua(v, heap)?) } }
+}
+
+// ---- Whole numbers ----
+
+/// Lua numbers are `f64`, which has every whole number up to 2^53. Beyond that there are gaps.
+const EXACT: f64 = 9007199254740992.0
+
+/// A whole number from `least` to `most`.
+priv fn whole(v: Value, least: f64, most: f64) -> f64 fails { Wrong } {
+    let .Number(n) = v else { fail wrong("number", v) }
+    // NaN fails the last test, because it isn't equal to itself.
+    if n < least || n > most || std.f64.trunc(n) != n { fail Wrong { text: "whole number from ${least.to_i64()} to ${most.to_i64()} expected, got $n" } }
+    n
+}
+
+/// Large numbers are refused instead of changed: the id 9007199254740993 must not become ..992.
+priv fn exact(n: f64) -> Value fails { Wrong } {
+    if n > EXACT || n < -EXACT { fail Wrong { text: "a number beyond 2^53 doesn't fit in a Lua number; pass it as a text" } }
+    .Number(n)
+}
+
+impl ToLua for u8 { fn to_lua(x: u8, mut heap: Heap) -> Value fails { Wrong } { .Number(x.to_f64()) } }
+impl ToLua for u16 { fn to_lua(x: u16, mut heap: Heap) -> Value fails { Wrong } { .Number(x.to_f64()) } }
+impl ToLua for u32 { fn to_lua(x: u32, mut heap: Heap) -> Value fails { Wrong } { .Number(x.to_f64()) } }
+impl ToLua for u64 { fn to_lua(x: u64, mut heap: Heap) -> Value fails { Wrong } { exact(x.to_f64())? } }
+impl ToLua for i8 { fn to_lua(x: i8, mut heap: Heap) -> Value fails { Wrong } { .Number(x.to_f64()) } }
+impl ToLua for i16 { fn to_lua(x: i16, mut heap: Heap) -> Value fails { Wrong } { .Number(x.to_f64()) } }
+impl ToLua for i32 { fn to_lua(x: i32, mut heap: Heap) -> Value fails { Wrong } { .Number(x.to_f64()) } }
+impl ToLua for i64 { fn to_lua(x: i64, mut heap: Heap) -> Value fails { Wrong } { exact(x.to_f64())? } }
+
+impl FromLua for u8 { fn from_lua(v: Value, heap: Heap) -> u8 fails { Wrong } { whole(v, 0.0, 255.0)?.to_u8() } }
+impl FromLua for u16 { fn from_lua(v: Value, heap: Heap) -> u16 fails { Wrong } { whole(v, 0.0, 65535.0)?.to_u16() } }
+impl FromLua for u32 { fn from_lua(v: Value, heap: Heap) -> u32 fails { Wrong } { whole(v, 0.0, 4294967295.0)?.to_u32() } }
+impl FromLua for u64 { fn from_lua(v: Value, heap: Heap) -> u64 fails { Wrong } { whole(v, 0.0, EXACT)?.to_u64() } }
+impl FromLua for i8 { fn from_lua(v: Value, heap: Heap) -> i8 fails { Wrong } { whole(v, -128.0, 127.0)?.to_i8() } }
+impl FromLua for i16 { fn from_lua(v: Value, heap: Heap) -> i16 fails { Wrong } { whole(v, -32768.0, 32767.0)?.to_i16() } }
+impl FromLua for i32 { fn from_lua(v: Value, heap: Heap) -> i32 fails { Wrong } { whole(v, -2147483648.0, 2147483647.0)?.to_i32() } }
+impl FromLua for i64 { fn from_lua(v: Value, heap: Heap) -> i64 fails { Wrong } { whole(v, -EXACT, EXACT)?.to_i64() } }
+
+// ---- Lists and maps ----
+
+/// `.None` becomes nil, so a `Vec` of `Option` may give a list with holes.
+impl<T: ToLua> ToLua for Vec<T> {
+    fn to_lua(x: Vec<T>, mut heap: Heap) -> Value fails { Wrong } {
+        let table = heap.new_table(x.len())
+        for i in 0..x.len() {
+            let value = ToLua.to_lua(x[i], mut heap)?
+            heap.set(table, .Number((i + 1).to_f64()), value)
+        }
+        .Table(table)
+    }
+}
+
+/// Reads `t[1]` to `t[#t]`.
+impl<T: FromLua> FromLua for Vec<T> {
+    fn from_lua(v: Value, heap: Heap) -> Vec<T> fails { Wrong } {
+        let .Table(table) = v else { fail wrong("table", v) }
+        let out: Vec<T> = []
+        for i in 1..=heap.tables.items[table.index].length() { out.push(read_item(v, heap, i)?) }
+        out
+    }
+}
+
+impl<T: ToLua> ToLua for Map<str, T> {
+    fn to_lua(x: Map<str, T>, mut heap: Heap) -> Value fails { Wrong } {
+        let table = heap.new_table(0)
+        let (names, items) = (x.keys_view(), x.values_view())
+        for i in 0..names.len() { put_field(mut heap, table, names[i], items[i])? }
+        .Table(table)
+    }
+}
+
+impl<T: FromLua> FromLua for Map<str, T> {
+    fn from_lua(v: Value, heap: Heap) -> Map<str, T> fails { Wrong } {
+        let .Table(table) = v else { fail wrong("table", v) }
+        let out: Map<str, T> = Map.new()
+        let key: Value = .Nil
+        loop {
+            // The same as `for key, value in pairs(t)`.
+            let .Some(slot) = heap.tables.items[table.index].next(key) else { break }
+            if slot.key.is_nil() { break }
+            key = slot.key
+            let name: str = try { FromLua.from_lua(key, heap)? } catch { Wrong { text } => fail Wrong { text: "a key of the table: $text" } }
+            let item: T = try { FromLua.from_lua(slot.value, heap)? } catch { Wrong { text } => fail Wrong { text: "field '$name': $text" } }
+            out.insert(name, item)
+        }
+        out
+    }
+}
+
+/// `t[i]`, and says which one it was if that is wrong.
+priv fn read_item<T: FromLua>(v: Value, heap: Heap, i: u64) -> T from {} fails { Wrong } {
+    let .Table(table) = v else { fail wrong("table", v) }
+    let item = heap.get(table, .Number(i.to_f64()))
+    try { FromLua.from_lua(item, heap)? } catch { Wrong { text } => fail Wrong { text: "[$i]: $text" } }
+}
+
+// ---- What the code from `derive.blood` calls, once for each field ----
+
+pub fn new_record(mut heap: Heap) -> TableId { heap.new_table(0) }
+
+pub fn put_field<T: ToLua>(mut heap: Heap, table: TableId, name: str, x: T) -> () fails { Wrong } {
+    let value = try { ToLua.to_lua(x, mut heap)? } catch { Wrong { text } => fail Wrong { text: "field '$name': $text" } }
+    heap.set_field(table, name, value)
+}
+
+pub fn read_field<T: FromLua>(v: Value, heap: Heap, name: str) -> T from {} fails { Wrong } {
+    let .Table(table) = v else { fail wrong("table", v) }
+    let field: Value = if heap.find_text(name) is .Some(key) { heap.get(table, .Text(key)) } else { .Nil }
+    try { FromLua.from_lua(field, heap)? } catch { Wrong { text } => fail Wrong { text: "field '$name': $text" } }
+}

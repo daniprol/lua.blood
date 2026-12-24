@@ -1,0 +1,149 @@
+/// Scripts in files: `dofile`, `loadfile`, and `require` for modules that are files.
+///
+///     require("game.orc")      looks for ./game/orc.lua, then ./game/orc/init.lua
+///
+/// `package.path` says where to look: a list of patterns with a `?` for the name.
+namespace luna_os
+
+const DEFAULT_PATH: str = "./?.lua;./?/init.lua"
+
+fn install_modules<World>(mut vm: luna.Vm<World>) {
+    vm.allow("loadfile")
+    vm.allow("dofile")
+    // The core has `package` and a `require` for modules that the program adds itself. If it's there, it
+    // gets one more way to find a module.
+    let package: Option<luna.Value> = vm.global("package") catch { luna.Error { .. } => .None }
+    let .Some(.Table(id)) = package else { return }
+    let loaders: luna.Value = field_of(vm, id, "loaders")
+    let .Table(list) = loaders else { return }
+    vm.allow("package.search_files")
+    let search = field_of(vm, id, "search_files")
+    vm.state.heap.set_field(id, "search_files", .Nil)
+    vm.state.heap.append(list, search)
+    let path = field_of(vm, id, "path")
+    if !(path is .Text(_)) || vm.explain(luna.Error { value: path }).is_empty() {
+        let default = vm.state.heap.text_value(DEFAULT_PATH)
+        vm.state.heap.set_field(id, "path", default)
+    }
+    vm.allow("require")
+}
+
+/// `table.name`, or nil.
+fn field_of<World>(vm: luna.Vm<World>, table: luna.TableId, name: str) -> luna.Value {
+    luna.read_field(luna.Value.Table(table), vm.state.heap, name) catch { luna.Wrong { .. } => .Nil }
+}
+
+// ---- dofile and loadfile ----
+
+/// Reads and compiles a script. The failure is the message.
+fn load_script<World>(mut vm: luna.Vm<World>, path: Option<str>) -> luna.Value needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+    let source = std.bytes.Bytes.new()
+    let done = match path {
+        .Some(name) => try std.sys.Fs.read_into(name, mut source)
+        .None => try { while std.sys.Stdio.read_in(mut source)? > 0 {} }
+    }
+    if done is .Err(error) {
+        let message = "cannot open ${path ?? "stdin"}: ${error.kind.message()}"
+        fail luna.Error { value: vm.state.heap.text_value(message) }
+    }
+    let chunk = if path is .Some(name) { "@$name" } else { "=stdin" }
+    vm.load(without_first_line(source), chunk)?
+}
+
+/// Leaves out a first line such as `#!/usr/bin/env luna`. Its end stays, so that line numbers are right.
+pub fn without_first_line(source: [u8]) -> [u8] {
+    if source.len() == 0 || source[0] != '#' { return source }
+    source[(std.bytes.find_byte_opt(source, '\n') ?? source.len())..]
+}
+
+/// `loadfile(path)`: the function, or nil and a message.
+fn load_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+    let path: Option<str> = vm.arg(1)?
+    match (try load_script(mut vm, path)) {
+        .Ok(main) => vm.give(main)?
+        .Err(error) => vm.give((luna.Value.Nil, error.value))?
+    }
+}
+
+/// `dofile(path)`: runs the file, and gives its results.
+fn do_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+    let path: Option<str> = vm.arg(1)?
+    // The script takes our place. So it may do everything that the one which called us may.
+    vm.then_call(load_script(mut vm, path)?)
+}
+
+// ---- require ----
+
+/// `require(name)`. It does the same as the one in the core, but gives the modules our block. So a module may
+/// use `io` while it's loading.
+fn require<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+    let name: str = vm.arg(1)?
+    let key = luna.Value.Text(vm.state.text(1)?)
+    let (loaded, loaders) = (package_table(mut vm, "loaded")?, package_table(mut vm, "loaders")?)
+    let known = vm.state.heap.get(loaded, key)
+    // While a module is loading, this stands in `package.loaded`. It's an object that doesn't exist, so that no
+    // module can be the same by accident, and `module` doesn't take it for the table of the module.
+    let marker: luna.Value = .Object(luna.Object { kind: 0xffffffff, id: 0xffffffff })
+    if known == marker { fail vm.fault("loop or previous error loading module '$name'") }
+    if known.is_true() { vm.give(known)?; return }
+
+    let problems = ""
+    for i in 1..=vm.state.heap.tables.items[loaders.index].length() {
+        let loader = vm.state.heap.get(loaders, .Number(i.to_f64()))
+        match call_one(mut vm, loader, key)? {
+            .Text(id) => problems.push(std.text.from_utf8_lossy(vm.state.heap.text_bytes(id)))
+            .Function(id) => { finish_module(mut vm, loaded, key, marker, .Function(id))?; return }
+            .Native(id) => { finish_module(mut vm, loaded, key, marker, .Native(id))?; return }
+            _ => {}
+        }
+    }
+    fail vm.fault("module '$name' not found:$problems")
+}
+
+/// Runs what a loader found, and notes the answer for the next `require`.
+fn finish_module<World>(
+    mut vm: luna.Vm<World>, loaded: luna.TableId, key: luna.Value, marker: luna.Value, module: luna.Value
+) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+    vm.state.heap.set(loaded, key, marker)
+    let answer = call_one(mut vm, module, key)?
+    if !answer.is_nil() { vm.state.heap.set(loaded, key, answer) }
+    if vm.state.heap.get(loaded, key) == marker { vm.state.heap.set(loaded, key, .Bool(true)) }
+    vm.give(vm.state.heap.get(loaded, key))?
+}
+
+/// Calls a function with the name of the module, and answers its first result.
+fn call_one<World>(mut vm: luna.Vm<World>, function: luna.Value, name: luna.Value) -> luna.Value
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error }
+{
+    let from = vm.call_values_with(function, [name]) { mut vm => answer(mut vm) }?
+    let first: luna.Value = if from < vm.state.results.len() { vm.state.results[from] } else { .Nil }
+    vm.state.results.truncate(from)
+    first
+}
+
+fn package_table<World>(mut vm: luna.Vm<World>, name: str) -> luna.TableId fails { luna.Error } {
+    let package: luna.Value = vm.global("package")?
+    let field: luna.Value = if package is .Table(id) { field_of(vm, id, name) } else { .Nil }
+    let .Table(id) = field else { fail vm.fault("'package.$name' must be a table") }
+    id
+}
+
+/// The loader for files: gives the function of the module, or a text that says where it looked.
+fn search_files<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+    let name: str = vm.arg(1)?
+    let package: luna.Value = vm.global("package")?
+    let path: luna.Value = if package is .Table(id) { field_of(vm, id, "path") } else { .Nil }
+    let .Text(_) = path else { fail vm.fault("'package.path' must be a string") }
+    let places = ""
+    for pattern in vm.explain(luna.Error { value: path }).split(";") {
+        if pattern.is_empty() { continue }
+        let file = pattern.replace("?", name.replace(".", "/"))
+        if !(std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => false }) { places.push("\n\tno file '$file'"); continue }
+        match (try load_script(mut vm, .Some(file.clone()))) {
+            .Ok(main) => vm.give(main)?
+            .Err(error) => fail vm.fault("error loading module '$name' from file '$file':\n\t${vm.explain(error)}")
+        }
+        return
+    }
+    vm.give(places)?
+}

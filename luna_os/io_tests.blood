@@ -1,0 +1,177 @@
+/// `io` with real files in a folder that is removed afterwards.
+namespace luna_os
+
+/// Runs a script with everything that this package has. The global `dir` is the folder for its files.
+fn run_script(source: str, dir: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    let vm = luna.Vm.new(())
+    install(mut vm)
+    // `nested` calls the script back from Blood.
+    vm.register("ends_with") { mut vm => try {
+        let (text, end): (str, str) = (vm.arg(1)?, vm.arg(2)?)
+        vm.give(text.ends_with(end))?
+    } }
+    vm.register("nested") { mut vm => try { let _: () = vm.call_value(vm.state.argument(1), ())? } }
+    try {
+        vm.set_global("dir", dir)?
+        vm.run_with(source, "test.lua") { mut vm => answer(mut vm) }?
+        "ok"
+    } catch { e => vm.explain(e) }
+}
+
+/// Runs each script and wants it to end well.
+fn check_scripts(scripts: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("luna")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    for script in scripts { assert run_script(script, folder.path()) == "ok" }
+}
+
+test "writing a file and reading it in every way" {
+    provide { std.sys.Host } { check_scripts([
+        "local f = assert(io.open(dir .. '/a.txt', 'w'))
+        assert(f:write('one\\n', 2, '\\nthree 4.5 0x10\\nlast') == true)
+        assert(io.type(f) == 'file')
+        assert(f:close() == true and io.type(f) == 'closed file' and tostring(f) == 'file (closed)')"
+        "local f = io.open(dir .. '/a.txt')
+        assert(f:read() == 'one')
+        local n, rest = f:read('*n', '*l')
+        assert(n == 2 and rest == '')
+        assert(f:read(5) == 'three' and f:read('*n') == 4.5 and f:read('*n') == 16)
+        assert(f:read(0) == '' and f:read('*L') == '\\n' and f:read('*a') == 'last')
+        assert(f:read('*a') == '' and f:read('*l') == nil and f:read(0) == nil and f:read(1) == nil)
+        f:close()"
+        "local seen = {}
+        for line in io.lines(dir .. '/a.txt') do seen[#seen + 1] = line end
+        assert(#seen == 4 and seen[1] == 'one' and seen[4] == 'last')
+        local f = io.open(dir .. '/a.txt')
+        local count = 0
+        for a, b in f:lines(1, '*l') do count = count + 1 if count == 1 then assert(a == 'o' and b == 'ne') end end
+        assert(count == 4 and io.type(f) == 'file')
+        f:close()"
+        "local f = io.open(dir .. '/a.txt', 'a') f:write('+') assert(f:seek('cur') == 26) f:close()
+        f = io.open(dir .. '/a.txt', 'a+') f:write('+') f:seek('set') assert(f:read() == 'one') f:write('!') f:close()
+        f = io.open(dir .. '/a.txt') f:seek('end', -4) assert(f:read('*a') == 't++!') f:close()"
+    ])? }
+}
+
+test "reading and writing the same file" {
+    provide { std.sys.Host } { check_scripts([
+        "local f = assert(io.open(dir .. '/b.txt', 'w+'))
+        f:write('hello world')
+        assert(f:seek('cur') == 11 and f:seek('set', 6) == 6 and f:read('*a') == 'world')
+        f:seek('set', 0) assert(f:read(1) == 'h')
+        f:write('E') f:seek('set') assert(f:read('*a') == 'hEllo world')
+        assert(f:seek('end') == 11)
+        local ok, message, number = f:seek('set', -1)
+        assert(ok == nil and message == 'Invalid argument' and number == 22)
+        f:close()
+        f = io.open(dir .. '/b.txt', 'r+') f:write('J') f:close()
+        f = io.open(dir .. '/b.txt') assert(f:read('*a') == 'JEllo world') f:close()"
+    ])? }
+}
+
+test "a large file goes through the buffers unchanged" {
+    provide { std.sys.Host } { check_scripts([
+        "local f = io.open(dir .. '/big.txt', 'w')
+        for i = 1, 30000 do f:write('line number ', i, '\\n') end
+        f:close()
+        local i = 0
+        for line in io.lines(dir .. '/big.txt') do i = i + 1 assert(line == 'line number ' .. i) end
+        assert(i == 30000)
+        f = io.open(dir .. '/big.txt')
+        local all = f:read('*a')
+        assert(#all == f:seek('end') and #all == 528894)
+        f:close()"
+    ])? }
+}
+
+test "files that can't be used" {
+    provide { std.sys.Host } { check_scripts([
+        "local function fails(want, ...) local ok, got = ... if got ~= want then error(tostring(got) .. ' instead of ' .. want, 2) end end
+        fails(dir .. '/no: No such file or directory', io.open(dir .. '/no'))
+        assert(select(3, io.open(dir .. '/no')) == 2)
+        fails('x: Invalid argument', io.open('x', 'q'))
+        local f = io.open(dir .. '/c.txt', 'w')
+        fails('Bad file descriptor', f:read())
+        f:close()
+        fails('attempt to use a closed file', pcall(f.read, f))
+        fails('attempt to use a closed file', pcall(f.close, f))
+        f = io.open(dir .. '/c.txt') fails('Bad file descriptor', f:write('x')) f:close()
+        f = io.open(dir) fails('Is a directory', f:read('*a')) f:close()
+        fails('bad argument #1 to \\'lines\\' (' .. dir .. '/no: No such file or directory)', pcall(io.lines, dir .. '/no'))
+        fails('bad argument #1 to \\'input\\' (' .. dir .. '/no: No such file or directory)', pcall(io.input, dir .. '/no'))
+        fails('bad argument #1 to \\'read\\' (FILE* expected, got no value)', pcall(f.read))
+        fails('bad argument #1 to \\'write\\' (string expected, got table)', pcall(io.write, {}))
+        fails('bad argument #1 to \\'read\\' (invalid format)', pcall(io.read, '*x'))
+        fails('cannot close standard file', io.stdout:close())
+        assert(io.type(5) == nil)"
+    ])? }
+}
+
+test "the default files can be changed" {
+    provide { std.sys.Host } { check_scripts([
+        "io.output(dir .. '/d.txt') io.write('a', 1, '\\n', 'b') io.close()
+        assert(not pcall(io.write, 'x'))
+        io.output(io.stdout)
+        assert(io.output() == io.stdout and io.input() == io.stdin)
+        io.input(dir .. '/d.txt')
+        assert(io.read() == 'a1' and io.read('*a') == 'b')
+        io.input():close()
+        assert(not pcall(io.read))
+        io.input(io.stdin)"
+    ])? }
+}
+
+test "files work inside a call from Blood as far as the buffer goes" {
+    provide { std.sys.Host } { check_scripts([
+        "local f = io.open(dir .. '/e.txt', 'w')
+        nested(function() f:write('written inside\\n') f:flush() io.write('') io.stdout:flush() end)
+        f:close()
+        f = io.open(dir .. '/e.txt')
+        assert(f:read(1) == 'w')
+        nested(function() assert(f:read(2) == 'ri') end)
+        local ok, message = pcall(nested, function() f:close() end)
+        assert(message == \"test.lua:7: 'close' can't be used here, inside a call from a function like 'sort'\", message)
+        f:close()"
+    ])? }
+}
+
+test "what is written stays in order, and arrives before input is asked for" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("Ann\n7 8\nrest")
+        let result = run_script("
+            print('name?') io.write('> ')
+            local name = io.read()
+            io.stderr:write('noted ', name, '\\n')
+            print('hi ' .. name, io.read('*n', '*n'))
+            io.stdout:write(io.read('*l'), io.read('*a'), '\\n')
+            assert(io.read() == nil)
+            for i = 1, 3000 do io.write('.') end
+            error('stop')
+        ", "")
+        std.r#test.assert_eq("result", result, "test.lua:9: stop")
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.starts_with("name?\n> hi Ann\t7\t8\nrest\n...") && out.len() == 3000 + 24
+        assert std.sys.Stdio.Capture.stderr_text()? == "noted Ann\n"
+    }
+}
+
+test "file objects survive garbage collection" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("luna")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let vm = luna.Vm.new(())
+        install(mut vm)
+        vm.state.collects_always = true
+        vm.state.heap.collect_at = 0
+        vm.set_global("path", "${folder.path()}/f.txt")?
+        vm.run_with("
+            local f = io.open(path, 'w') for i = 1, 50 do f:write('line ' .. i, '\\n') end f:close()
+            local t = {}
+            for line, next in io.lines(path, '*l', 2) do t[#t + 1] = { line .. (next or '') } end
+            text = t[1][1] .. ', ' .. t[25][1]
+        ", "test.lua") { mut vm => answer(mut vm) }?
+        let text: str = vm.global("text")?
+        std.r#test.assert_eq("text", text, "line 1li, ne 25li")
+        assert vm.state.audit() == 0
+    }
+}

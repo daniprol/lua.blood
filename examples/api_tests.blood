@@ -1,0 +1,199 @@
+/// The public API as another package sees it: one test for each thing that a program may want to do. Copy from
+/// here.
+namespace examples.api
+
+struct Enemy { name: str, hp: f64 }
+
+/// Everything of the game that scripts may touch.
+struct World { score: f64 = 0.0, enemies: Vec<Enemy> = [], enemy_kind: u32 = 0 }
+
+test "1. run a script" {
+    let vm = luna.Vm.new(())
+    vm.run("answer = 6 * 7", "hello.lua")?
+    let answer: f64 = vm.global("answer")?
+    assert answer == 42.0
+}
+
+test "2. give scripts a function that changes the game" {
+    let vm = luna.Vm.new(World {})
+    vm.register("add_score") { mut vm => try {
+        let points: f64 = vm.arg(1)?
+        vm.world.score += points
+        vm.give(vm.world.score)?
+    } }
+    vm.run("add_score(10) total = add_score(5)", "game.lua")?
+    assert vm.world.score == 15.0
+}
+
+/// A longer function has a name of its own.
+fn spawn(mut vm: luna.Vm<World>) -> Result<(), luna.Error> {
+    try {
+        let name: str = vm.arg(1)?
+        let hp: Option<f64> = vm.arg(2)?
+        vm.world.enemies.push(Enemy { name, hp: hp ?? 100.0 })
+        let id = (vm.world.enemies.len() - 1).to_u32()
+        vm.give(luna.Object { kind: vm.world.enemy_kind, id })?
+    }
+}
+
+test "3. give scripts objects with methods" {
+    let vm = luna.Vm.new(World {})
+    let enemy = vm.new_kind("Enemy")
+    vm.world.enemy_kind = enemy
+    vm.register("game.spawn", spawn)
+    vm.method(enemy, "hurt") { mut vm => try {
+        let id = vm.this()?
+        vm.world.enemies[id].hp -= vm.arg(2)?
+        vm.give(vm.world.enemies[id].hp)?
+    } }
+    vm.run("orc = game.spawn('orc') orc:hurt(30) left = orc:hurt(5) wrong = function() orc.hurt('hello', 5) end", "game.lua")?
+    assert vm.world.enemies[0].hp == 65.0
+    let r: Result<(), luna.Error> = try vm.call("wrong", ())
+    let .Err(e) = r else { std.r#test.fail_msg("it ran"); return }
+    std.r#test.assert_eq("a wrong receiver", vm.explain(e), "game.lua:1: bad argument #1 to 'hurt' (Enemy expected, got string)")
+}
+
+test "4. call a function of a script" {
+    let vm = luna.Vm.new(World {})
+    vm.run("function damage(base, weapon) if weapon == 'sword' then return base * 2 end return base end", "rules.lua")?
+    let hit: f64 = vm.call("damage", (12.0f64, "sword"))?
+    assert hit == 24.0
+    let r: Result<str, luna.Error> = try vm.call("damage", (12.0f64, "fist"))
+    let .Err(e) = r else { std.r#test.fail_msg("a number became a text"); return }
+    std.r#test.assert_eq("a wrong type", vm.explain(e), "bad result (string expected, got number)")
+}
+
+@derive(Copy, luna.FromLua, luna.ToLua)
+struct Window { width: u32, height: u32 }
+
+@derive(luna.FromLua, luna.ToLua)
+struct Config { title: str, window: Window, volume: Option<f64>, levels: Vec<str> }
+
+test "5. read a table into a struct, and make one of it" {
+    let vm = luna.Vm.new(())
+    vm.run("config = { title = 'Orcs', window = { width = 800, height = 600 }, levels = { 'cave', 'tower' } }", "config.lua")?
+    let config: Config = vm.global("config")?
+    assert config.title == "Orcs" && config.window.width == 800 && config.volume is .None && config.levels.len() == 2
+    config.window.width = 1024
+    vm.set_global("config", config)?
+    vm.run("width = config.window.width broken = { title = 'x', window = { width = 'wide' } }", "config.lua")?
+    let width: u32 = vm.global("width")?
+    assert width == 1024
+    let r: Result<Config, luna.Error> = try vm.global("broken")
+    let .Err(e) = r else { std.r#test.fail_msg("it was fine"); return }
+    std.r#test.assert_eq("says where", vm.explain(e), "bad global 'broken' (field 'window': field 'width': number expected, got string)")
+}
+
+/// A function that uses a service can't be stored, so the block of `run_with` does it.
+fn run_with_save(source: str) -> u64 needs { std.sys.Fs } fails { luna.Error } {
+    let vm = luna.Vm.new(())
+    let saves: u64 = 0
+    vm.allow("save")
+    vm.run_with(source, "game.lua") { mut vm => try {
+        match vm.called() {
+            "save" => {
+                let (path, text): (str, str) = (vm.arg(1)?, vm.arg(2)?)
+                try { std.sys.Fs.write_atomic(path, text)? } catch { e => fail vm.fault("$e") }
+                // Unlike a registered function, the block can change a variable from around it. But only
+                // in the function that made the `Vm`: elsewhere Blood fears that the `Vm` keeps it.
+                saves += 1
+            }
+            name => fail vm.fault("no function '$name'")
+        }
+    } }?
+    saves
+}
+
+test "6. a function that writes a file" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("luna")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let path = "${dir.path()}/save.txt"
+        assert run_with_save("save('$path', 'one') save('$path', 'two')")? == 2
+        assert std.sys.Fs.read_text(path)? == "two"
+    }
+}
+
+test "7. opt in to files and the clock" {
+    provide { std.sys.Host } {
+        let vm = luna.Vm.new(())
+        luna_os.install(mut vm)
+        vm.run_with("text, problem = io.open('/no/such/file') now = os.clock()", "game.lua") { mut vm => luna_os.answer(mut vm) }?
+        let problem: str = vm.global("problem")?
+        std.r#test.assert_eq("problem", problem, "/no/such/file: No such file or directory")
+    }
+    // Without that, scripts have no `io` at all.
+    let plain = luna.Vm.new(())
+    let r = try plain.run("io.write('hi')", "game.lua")
+    let .Err(e) = r else { std.r#test.fail_msg("it ran"); return }
+    std.r#test.assert_eq("no io", plain.explain(e), "game.lua:1: attempt to index global 'io' (a nil value)")
+}
+
+test "8. a function that waits: the script reads as if it blocked" {
+    let vm = luna.Vm.new(World {})
+    // `wait` ends the turn of the coroutine. The game resumes it when the time has come.
+    vm.register("wait") { mut vm => try {
+        let seconds: f64 = vm.arg(1)?
+        vm.yields()
+        vm.give(seconds)?
+    } }
+    vm.run("function guard() print('left') local late = wait(2) print('right, ' .. late .. ' late') wait(1) print('home') end", "ai.lua")?
+    let guard = vm.spawn("guard")?
+    let now: f64 = 0.0
+    let wake_at: f64 = 0.0
+    while now < 10.0 {
+        if now >= wake_at {
+            let .Yielded(.Number(seconds)) = vm.resume(guard, (now - wake_at,))? else { break }
+            wake_at = now + seconds
+        }
+        now += 0.75
+    }
+    std.r#test.assert_eq("printed", vm.take_output(), "left\nright, 0.25 late\nhome\n")
+}
+
+/// Gives a script until `deadline`. The same loop could look at a `std.tasks.CancelToken`.
+fn run_until(mut vm: luna.Vm<World>, source: str, deadline: u64) -> bool needs { std.sys.Clock } fails { luna.Error } {
+    vm.start(source, "game.lua")?
+    while !vm.go_on(10_000)? {
+        if std.sys.Clock.now() > deadline { vm.abandon(); return false }
+    }
+    true
+}
+
+test "9. stop a script after some time" {
+    provide { std.sys.Host } {
+        let vm = luna.Vm.new(World {})
+        assert !run_until(mut vm, "while true do pcall(function() while true do end end) end", std.sys.Clock.now() + 2_000_000)?
+        assert run_until(mut vm, "x = 1", std.sys.Clock.now() + 2_000_000_000)?
+    }
+}
+
+test "10. run a changed script again and keep its state" {
+    let vm = luna.Vm.new(())
+    vm.run("state = state or { hits = 0 } function hit() state.hits = state.hits + 1 return state.hits end", "v1.lua")?
+    let _: f64 = vm.call("hit", ())?
+    vm.run("state = state or { hits = 0 } function hit() state.hits = state.hits + 10 return state.hits end", "v2.lua")?
+    let hits: f64 = vm.call("hit", ())?
+    assert hits == 11.0
+}
+
+@derive(luna.Function)
+fn award(mut world: World, points: f64, reason: Option<str>) -> str fails { luna.Wrong } {
+    if points < 0.0 { fail luna.Wrong { text: "points can't be negative" } }
+    world.score += points
+    "${world.score.to_u64()} for ${reason ?? "nothing"}"
+}
+
+test "11. let the compiler write the conversions" {
+    let vm = luna.Vm.new(World {})
+    vm.register("award", Function_for_award)
+    vm.run("text = award(5, 'courage')", "game.lua")?
+    let text: str = vm.global("text")?
+    std.r#test.assert_eq("text", text, "5 for courage")
+    vm.run("ok, problem = pcall(award, 'many')", "game.lua")?
+    let problem: str = vm.global("problem")?
+    std.r#test.assert_eq("a wrong argument", problem, "bad argument #1 to 'award' (number expected, got string)")
+    vm.run("local before = 1\nok, problem = pcall(function() award(-5) end)", "game.lua")?
+    problem = vm.global("problem")?
+    std.r#test.assert_eq("its own failure", problem, "game.lua:2: points can't be negative")
+}

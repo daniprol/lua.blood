@@ -1,0 +1,37 @@
+/// Running scripts of people you don't know.
+///
+///     blood run examples.sandbox.main
+///
+/// Three things keep the program safe:
+///   - A script can't reach files, the network or the clock. They aren't there. That is not a setting that
+///     somebody could forget: the package `luna` has `caps: []`, so Blood wouldn't even compile such code.
+///   - `Limits` stop scripts that run forever or fill the memory.
+///   - Each script here gets a `Vm` of its own, so none can change what the next one sees.
+namespace examples.sandbox
+
+/// Runs a script and answers what it printed, or why it was stopped.
+fn run_guarded(source: str) -> str {
+    let limits = luna.Limits { steps: 1_000_000, memory: 10_000_000 }
+    // For real strangers also pass `seed`, a random number; see `luna.Options`.
+    let vm = luna.Vm.with_options((), luna.Options { limits })
+    try {
+        vm.run(source, "guest.lua")?
+        vm.take_output()
+    } catch {
+        // `is_limit` tells "it did too much" from an ordinary mistake.
+        error => "${if error.is_limit { "stopped" } else { "failed" }}: ${vm.explain(error)}\n"
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let guests: Vec<(str, str)> = [
+        ("a friendly one", "local sum = 0 for i = 1, 100 do sum = sum + i end print(sum)")
+        ("one that never ends", "while true do end")
+        // `pcall` catches errors, but not these. Otherwise this one would go on.
+        ("one that doesn't give up", "while true do pcall(function() while true do end end) end")
+        ("one that wants all the memory", "local t = {} while true do t[#t + 1] = { 1, 2, 3 } end")
+        ("one that calls itself forever", "local function f() return 1 + f() end f()")
+        ("one that looks for files", "print(io, os)")
+    ]
+    for (who, source) in guests { std.sys.Stdio.write_out("$who: ${run_guarded(source)}")? }
+}

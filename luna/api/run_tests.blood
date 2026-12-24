@@ -1,0 +1,251 @@
+/// Running scripts and calling them, and that the `Vm` is as good as new after any error.
+namespace luna
+
+struct Counter { count: u64 = 0, log: Vec<str> = [] }
+
+/// The message of the error with which `result` failed.
+fn message_of<T, World>(mut vm: Vm<World>, move result: Result<T, Error>) -> str {
+    match move result {
+        .Ok(_) => "no error"
+        .Err(error) => vm.explain(error)
+    }
+}
+
+/// Fails if anything of a call is left behind.
+fn assert_at_rest<World>(vm: Vm<World>) {
+    let state: view State = vm.state
+    assert state.thread.frames.len() == 0
+    assert state.thread.boundaries == 0
+    assert state.thread.free == 0
+    assert state.results.len() == 0
+    assert state.results_start == 0
+    assert state.scratch.len() == 0
+    assert state.current.index == 0
+    assert vm.nesting == 0
+}
+
+/// `coroutine.create` and `wrap`, as the library has them.
+fn with_coroutines<World>(mut vm: Vm<World>) {
+    vm.register("coroutine.create") { mut vm => try {
+        let id = vm.state.heap.new_coroutine(vm.state.function(1)?, false)
+        vm.give(Value.Coroutine(id))?
+    } }
+    vm.register("coroutine.wrap") { mut vm => try {
+        let id = vm.state.heap.new_coroutine(vm.state.function(1)?, true)
+        vm.give(vm.state.heap.new_native("wrap", .Control(.Wrapped), [.Coroutine(id)]))?
+    } }
+}
+
+test "a script runs, and its globals can be read" {
+    let vm = Vm.new(())
+    vm.run("answer = 6 * 7 print('hi', answer)", "hello.lua")?
+    let answer: f64 = vm.global("answer")?
+    assert answer == 42.0
+    assert vm.take_output() == "hi\t42\n"
+    assert vm.take_output() == ""
+    assert_at_rest(vm)
+}
+
+test "errors have the file and the line" {
+    let vm = Vm.new(())
+    let cases: Vec<(str, str)> = [
+        ("local a\n\na.b = 1", "game.lua:3: attempt to index local 'a' (a nil value)")
+        ("x = = 1", "game.lua:1: unexpected symbol near '='")
+        ("\nif x then", "game.lua:2: 'end' expected near '<eof>'")
+        ("error('plain', 0)", "plain")
+        ("error(setmetatable({}, { __tostring = function() return 'an object' end }))", "an object")
+        ("error(12)", "12")
+        ("nothing()", "game.lua:1: attempt to call global 'nothing' (a nil value)")
+    ]
+    for case in cases {
+        let result = try vm.run(case.0, "game.lua")
+        std.r#test.assert_eq(case.0, message_of(mut vm, move result), case.1)
+        assert_at_rest(vm)
+    }
+}
+
+test "a traceback names the places from the inside out" {
+    let vm = Vm.new(())
+    let result = try vm.run("function f() error('no') end\nfunction g() f() return 1 end\ng()", "game.lua")
+    std.r#test.assert_eq("message", message_of(mut vm, move result), "game.lua:1: no")
+    // Lines without a place in a script, such as that of `error` itself, don't matter here.
+    let places: Vec<str> = []
+    for line in vm.traceback().split("\n") { if line.contains("game.lua:") { places.push(line.clone()) } }
+    assert places.len() == 3
+    assert places[0].contains("game.lua:1:") && places[1].contains("game.lua:2:") && places[2].contains("game.lua:3:")
+}
+
+test "call passes several arguments and reads several results" {
+    let vm = Vm.new(())
+    vm.run("function swap(a, b) return b, a end function count(...) return select('#', ...) end", "a.lua")?
+    let (a, b): (str, f64) = vm.call("swap", (1.0f64, "one"))?
+    assert a == "one" && b == 1.0
+    let none: u32 = vm.call("count", ())?
+    let one: u32 = vm.call("count", "x")?
+    let four: u32 = vm.call("count", (1u32, true, "x", 2.0f64))?
+    assert none == 0 && one == 1 && four == 4
+    let _: () = vm.call("swap", (1u8, 2u8))?
+    let missing: Option<str> = vm.call("swap", (1u8,))?
+    assert missing is .None
+    assert_at_rest(vm)
+}
+
+test "call says what went wrong" {
+    let vm = Vm.new(())
+    vm.run("function name() return 5 end function pair() return 1, {} end function broken()\nlocal t = nil; return t.x end", "a.lua")?
+    let text: Result<str, Error> = try vm.call("name", ())
+    std.r#test.assert_eq("type", message_of(mut vm, move text), "bad result (string expected, got number)")
+    let pair: Result<(f64, f64), Error> = try vm.call("pair", ())
+    std.r#test.assert_eq("second", message_of(mut vm, move pair), "bad result (#2: number expected, got table)")
+    let absent: Result<f64, Error> = try vm.call("absent", ())
+    std.r#test.assert_eq("absent", message_of(mut vm, move absent), "there is no function 'absent'")
+    let broken: Result<f64, Error> = try vm.call("broken", ())
+    std.r#test.assert_eq("inside", message_of(mut vm, move broken), "a.lua:2: attempt to index local 't' (a nil value)")
+    assert_at_rest(vm)
+}
+
+test "load and call_value run a file that returns something" {
+    let vm = Vm.new(())
+    let main = vm.load("local a, b = ... return { a, b }", "settings.lua")?
+    let list: Vec<f64> = vm.call_value(main, (3.0f64, 4.0f64))?
+    assert list.len() == 2 && list[1] == 4.0
+}
+
+/// `twice(f)`: a function of the program that calls the script, which may call it again.
+fn twice(mut vm: Vm<Counter>) -> Result<(), Error> {
+    try {
+        vm.world.count += 1
+        let f: Value = vm.arg(1)?
+        vm.give("before")?
+        let a: f64 = vm.call_value(f, 1.0f64)?
+        // The inner call used the same `state.call` and `state.results`. Both are back.
+        assert vm.arg_count() == 2 && vm.called() == "lib.twice"
+        let f: Value = vm.arg(1)?
+        let b: f64 = vm.call_value(f, 2.0f64)?
+        vm.give(a + b)?
+    }
+}
+
+test "Blood calls Lua calls Blood calls Lua" {
+    let vm = Vm.new(Counter {})
+    vm.register("lib.twice", twice)
+    vm.run("
+        local function inner(n) return n * 10 end
+        word, sum = lib.twice(function(n)
+            local _, s = lib.twice(inner, 0)
+            return s + n
+        end, 0)
+        ok, problem = pcall(lib.twice, function() lib.twice(function() error('deep') end, 0) end, 0)
+        after = select('#', lib.twice(inner, 0))
+    ", "a.lua")?
+    let (word, sum): (str, f64) = (vm.global("word")?, vm.global("sum")?)
+    assert word == "before" && sum == 63.0
+    let problem: str = vm.global("problem")?
+    std.r#test.assert_eq("problem", problem, "a.lua:7: deep")
+    let after: u32 = vm.global("after")?
+    assert after == 2
+    assert_at_rest(vm)
+}
+
+test "a library function that starts a coroutine keeps its arguments" {
+    // `print` has no Lua function below it here, and calls `__tostring` while it still needs argument 2.
+    let vm = Vm.new(())
+    with_coroutines(mut vm)
+    vm.run("
+        local t = setmetatable({}, { __tostring = function() local a, b, c = 1, 2, 3 return 'T' end })
+        local ok, problem = coroutine.resume(coroutine.create(print), t, 'second', t)
+        assert(ok, problem)
+    ", "a.lua")?
+    std.r#test.assert_eq("output", vm.take_output(), "T\tsecond\tT\n")
+}
+
+test "globals can be set, also in libraries" {
+    let vm = Vm.new(())
+    vm.set_global("speed", 2.5f64)?
+    vm.set_global("game.info.version", "1.0")?
+    vm.set_global("game.info.levels", 3u8)?
+    vm.run("text = game.info.version .. game.info.levels .. speed", "a.lua")?
+    let text: str = vm.global("text")?
+    assert text == "1.032.5"
+    let wrong: Result<u8, Error> = try vm.global("speed")
+    std.r#test.assert_eq("wrong", message_of(mut vm, move wrong), "bad global 'speed' (whole number from 0 to 255 expected, got 2.5)")
+}
+
+test "the block of run_with answers functions from allow" {
+    let vm = Vm.new(())
+    let saved: Vec<str> = []
+    vm.allow("disk.save")
+    vm.run_with("size = disk.save('a') + disk.save('bc') ok, problem = pcall(disk.save)", "a.lua") { mut vm => try {
+        match vm.called() {
+            "disk.save" => {
+                let text: str = vm.arg(1)?
+                vm.give(text.len())?
+                saved.push(text)
+            }
+            name => fail vm.fault("no function '$name'")
+        }
+    } }?
+    let (size, problem): (u32, str) = (vm.global("size")?, vm.global("problem")?)
+    assert size == 3
+    std.r#test.assert_eq("problem", problem, "bad argument #1 to 'save' (string expected, got no value)")
+    // The `Vm` borrows what the block uses. So this comes after the last use of `vm`.
+    assert saved.len() == 2
+}
+
+test "a function from allow says so when nobody can answer it" {
+    let vm = Vm.new(())
+    vm.allow("save")
+    vm.register("run") { mut vm => try { let _: () = vm.call_value(vm.state.argument(1), ())? } }
+    let plain = try vm.run("save()", "a.lua")
+    std.r#test.assert_eq("run", message_of(mut vm, move plain), "a.lua:1: 'save' only works if the program uses `run_with` or `call_with`")
+    let nested = try vm.run_with("run(function() save() end)", "a.lua") { mut _vm => .Ok(()) }
+    std.r#test.assert_eq("nested", message_of(mut vm, move nested), "a.lua:1: 'save' can't be used here, inside a call from a function like 'sort'")
+    assert_at_rest(vm)
+}
+
+test "the block writes the output while the script runs" {
+    let vm = Vm.new(())
+    let writes: Vec<str> = []
+    vm.stream_output(8)
+    let result = try vm.run_with("print('short') print('longer') print('end') error('x')", "a.lua") { mut vm => {
+        assert vm.called() == "(flush)"
+        writes.push(vm.take_output())
+        .Ok(())
+    } }
+    // What was printed before the error is not lost.
+    assert result.is_err()
+    std.r#test.assert_eq("writes", std.text.join(writes, "|"), "short\nlonger\n|end\n")
+}
+
+test "bind makes a function that remembers something" {
+    let vm = Vm.new(())
+    let add = vm.new_function("add") { mut vm => try {
+        let .Number(a) = vm.kept(0) else { fail vm.fault("nothing kept") }
+        let b: f64 = vm.arg(1)?
+        vm.give(a + b)?
+    } }
+    let add_ten = vm.bind(add, [.Number(10.0)])
+    vm.set_global("add_ten", add_ten)?
+    vm.run("sum = add_ten(5)", "a.lua")?
+    let sum: f64 = vm.global("sum")?
+    assert sum == 15.0
+}
+
+test "then_call lets another function finish the work" {
+    let vm = Vm.new(())
+    with_coroutines(mut vm)
+    vm.register("run") { mut vm => try {
+        let f: Value = vm.arg(1)?
+        let n: f64 = vm.arg(2)?
+        vm.give((n, "extra"))?
+        vm.then_call(f)
+    } }
+    // This doesn't nest, so the function may even yield.
+    vm.run("
+        a, b = run(function(n, word) return n + 1, word end, 1)
+        local co = coroutine.wrap(function() return run(function(n) return coroutine.yield(n) end, 7) end)
+        c, d = co(), co('back')
+    ", "a.lua")?
+    let (a, b, c, d): (f64, str, f64, str) = (vm.global("a")?, vm.global("b")?, vm.global("c")?, vm.global("d")?)
+    assert a == 2.0 && b == "extra" && c == 7.0 && d == "back"
+}

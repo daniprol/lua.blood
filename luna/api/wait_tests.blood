@@ -1,0 +1,146 @@
+/// Scripts that wait, and scripts that run in parts.
+namespace luna
+
+fn with_wait() -> Vm<Counter> {
+    let vm = Vm.new(Counter {})
+    with_coroutines(mut vm)
+    vm.register("wait") { mut vm => try {
+        let seconds: f64 = vm.arg(1)?
+        vm.yields()
+        vm.give(seconds)?
+    } }
+    vm.register("run") { mut vm => try { let _: () = vm.call_value(vm.state.argument(1), ())? } }
+    vm
+}
+
+test "a script waits where it likes" {
+    let vm = with_wait()
+    // In a loop, in a called function, inside pcall, and inside a metamethod.
+    vm.run("
+        local lazy = setmetatable({}, { __index = function(_, name) return name .. wait(3) end })
+        local function nap() wait(2) end
+        function guard(name)
+            for i = 1, 2 do print(name, i, wait(1)) end
+            nap()
+            print(pcall(function() print(lazy.x) error('oops', 0) end))
+            return 'home'
+        end
+    ", "ai.lua")?
+    let guard = vm.spawn("guard")?
+    let waits: Vec<f64> = []
+    let progress = vm.resume(guard, "Bob")?
+    loop {
+        match progress {
+            .Yielded(.Number(seconds)) => { waits.push(seconds); progress = vm.resume(guard, waits.len())? }
+            .Yielded(_) => std.r#test.fail_msg("it yielded something else")
+            .Done(value) => { std.r#test.assert_eq("answer", vm.explain(Error { value }), "home"); break }
+        }
+    }
+    assert waits == [1.0, 1.0, 2.0, 3.0]
+    std.r#test.assert_eq("output", vm.take_output(), "Bob\t1\t1\nBob\t2\t2\nx4\nfalse\toops\n")
+    let again = try vm.resume(guard, ())
+    std.r#test.assert_eq("again", message_of(mut vm, move again), "cannot resume dead coroutine")
+    assert_at_rest(vm)
+}
+
+test "an error in a coroutine ends only that coroutine" {
+    let vm = with_wait()
+    vm.run("function bad() wait(1) error('fell over') end function good() wait(1) wait(1) end", "ai.lua")?
+    let (bad, good) = (vm.spawn("bad")?, vm.spawn("good")?)
+    let _ = vm.resume(bad, ())?
+    let _ = vm.resume(good, ())?
+    let result = try vm.resume(bad, ())
+    std.r#test.assert_eq("bad", message_of(mut vm, move result), "ai.lua:1: fell over")
+    assert vm.resume(good, ())? is .Yielded(_)
+    assert vm.resume(good, ())? is .Done(_)
+    assert vm.pinned(bad).is_nil() && vm.pinned(good).is_nil()
+    assert_at_rest(vm)
+}
+
+test "waiting coroutines survive garbage collection" {
+    let vm = with_wait()
+    vm.state.collects_always = true
+    vm.state.heap.collect_at = 0
+    vm.run("function count() local t = {} for i = 1, 5 do t[i] = { i .. '!' } wait(i) end return t[5][1] end", "ai.lua")?
+    let all: Vec<Pin> = []
+    for _ in 0..5 { all.push(vm.spawn("count")?) }
+    for turn in 0..6 {
+        for pin in all {
+            let progress = vm.resume(pin, ())?
+            if turn < 5 { assert progress is .Yielded(_) } else {
+                let .Done(.Text(id)) = progress else { std.r#test.fail_msg("not done"); return }
+                assert vm.state.heap.text_bytes(id) == b"5!"
+            }
+        }
+    }
+    vm.state.collect()
+    assert vm.state.audit() == 0
+}
+
+test "a script can't wait through a function that calls it back" {
+    let vm = with_wait()
+    vm.run("function guard() run(function() wait(1) end) end", "ai.lua")?
+    let guard = vm.spawn("guard")?
+    let result = try vm.resume(guard, ())
+    std.r#test.assert_eq("nested", message_of(mut vm, move result), "ai.lua:1: attempt to yield across metamethod/C-call boundary")
+    let outside = try vm.run("wait(1)", "main.lua")
+    std.r#test.assert_eq("outside", message_of(mut vm, move outside), "main.lua:1: attempt to yield from outside a coroutine")
+    assert_at_rest(vm)
+}
+
+test "a script runs in parts, and other calls may come in between" {
+    let vm = with_wait()
+    vm.start("n = 0 for i = 1, 1000 do n = n + 1 end function double(x) for i = 1, 500 do end return x * 2 end for i = 1, 1000 do n = n + 1 end", "long.lua")?
+    let parts: u64 = 0
+    while !vm.go_on(100)? {
+        parts += 1
+        let n: Option<f64> = vm.global("n")?
+        if (n ?? 0.0) > 1000.0 {
+            let ten: f64 = vm.call("double", 5.0f64)?
+            assert ten == 10.0
+        }
+    }
+    assert parts >= 19 && parts <= 21
+    let n: f64 = vm.global("n")?
+    assert n == 2000.0
+    assert vm.go_on(100)?
+    assert_at_rest(vm)
+}
+
+test "a script in parts can be abandoned anywhere" {
+    let vm = with_wait()
+    let scripts: Vec<str> = [
+        "while true do end"
+        "while true do pcall(function() while true do end end) end"
+        "xpcall(function() while true do end end, print)"
+        "coroutine.wrap(function() coroutine.wrap(function() while true do end end)() end)()"
+        "run(function() for i = 1, 1000 do end end) while true do end"
+    ]
+    for script in scripts {
+        vm.start(script, "a.lua")?
+        for _ in 0..5 { assert !vm.go_on(50)? }
+        let twice = try vm.start("x = 1", "b.lua")
+        assert twice.is_err()
+        vm.abandon()
+        assert_at_rest(vm)
+        assert vm.go_on(50)?
+        assert vm.traceback().contains("a.lua:1:")
+        vm.run("x = 1", "c.lua")?
+    }
+}
+
+test "a script in parts can fail, and has one budget for all parts" {
+    let vm = Vm.with_options(Counter {}, Options { limits: Limits { steps: 1000 } })
+    vm.start("for i = 1, 50 do end error('late')", "a.lua")?
+    assert !vm.go_on(20)?
+    let failed = try vm.go_on(100)
+    std.r#test.assert_eq("failed", message_of(mut vm, move failed), "a.lua:1: late")
+    assert_at_rest(vm)
+    vm.start("while true do end", "b.lua")?
+    let parts: u64 = 0
+    let last: Result<bool, Error> = .Ok(false)
+    while last is .Ok(false) { last = try vm.go_on(100); parts += 1 }
+    std.r#test.assert_eq("budget", message_of(mut vm, move last), "b.lua:1: too many steps")
+    assert parts == 11 || parts == 10
+    assert_at_rest(vm)
+}

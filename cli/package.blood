@@ -2,6 +2,9 @@
 Package {
     name: "luna-cli"
     entry: "luna_cli.main"
-    caps: [.Env, .Fs, .Stdio, .Clock]
-    deps: [Dep { name: "luna", caps: [] }]
+    caps: [.Env, .Fs, .Stdio, .Clock, .Random]
+    deps: [
+        Dep { name: "luna", caps: [] }
+        Dep { name: "luna-os", caps: [.Env, .Fs, .Stdio, .Clock] }
+    ]
 }

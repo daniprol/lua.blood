@@ -35,6 +35,11 @@ pub fn State.collect_or_fail(mut state: State) fails { Error } {
     // The limit counts even if the script has stopped the collector.
     if !state.collector_stopped || state.heap.bytes > state.max_bytes { state.collect() }
     else { state.heap.collect_at = state.heap.bytes * 2 }
+    if state.heap.bytes > state.max_bytes && !state.trace.is_empty() {
+        // The traceback of the last error keeps functions alive, and whatever these refer to. It has to go.
+        state.trace.truncate(0)
+        state.collect()
+    }
     if state.heap.bytes > state.max_bytes { fail state.out_of_memory() }
 }
 
@@ -51,7 +56,7 @@ pub fn State.collect(mut state: State) {
     while marking.to_visit.try_pop() is .Some(object) { state.visit(object, mut marking) }
     for weak in marking.weak { state.heap.clear_weak(weak) }
     state.sweep()
-    state.heap.collect_at = if state.collects_always { 0 } else {
+    state.heap.collect_at = if state.collects_always { state.heap.bytes } else {
         std.num.min(std.num.max(state.heap.bytes * 2, FIRST_COLLECTION), std.num.max(state.max_bytes, state.heap.bytes))
     }
     state.collections += 1

@@ -1,0 +1,127 @@
+/// Tuples: several arguments or results at once.
+///
+///     vm.call("damage", (12.0f64, "sword"))             two arguments
+///     let (x, y): (f64, f64) = vm.call("position", ())? two results
+///     vm.give((x, y))?                                  gives two results
+///
+/// Inside a table there is only room for one value. There a tuple is a list: a `Vec<(str, f64)>` is
+/// `{ { "sword", 12 }, { "axe", 15 } }`.
+///
+/// Blood has no way to say "a tuple of any length", so here is the same thing for one to five parts.
+namespace luna
+
+/// Part `i` of several results.
+priv fn read_value<T: FromLua>(values: [Value], heap: Heap, i: u64) -> T from {} fails { Wrong } {
+    let value: Value = if i <= values.len() { values[i - 1] } else { .Nil }
+    try { FromLua.from_lua(value, heap)? } catch { Wrong { text } => fail Wrong { text: "#$i: $text" } }
+}
+
+/// Makes a list of the parts.
+priv fn list_of(mut heap: Heap, values: [Value]) -> Value {
+    let table = heap.new_table(values.len())
+    for i in 0..values.len() { heap.set(table, .Number((i + 1).to_f64()), values[i]) }
+    .Table(table)
+}
+
+/// No arguments, or a call whose result doesn't matter.
+impl ToLua for () {
+    fn to_lua(x: (), mut heap: Heap) -> Value fails { Wrong } { .Nil }
+    fn to_values(x: (), mut heap: Heap, mut out: Vec<Value>) -> () fails { Wrong } {}
+}
+impl FromLua for () { fn from_lua(v: Value, heap: Heap) -> () fails { Wrong } {} }
+
+impl<A: ToLua> ToLua for (A,) {
+    fn to_lua(x: (A,), mut heap: Heap) -> Value fails { Wrong } {
+        let parts: Vec<Value> = []
+        ToLua.to_values(x, mut heap, mut parts)?
+        list_of(mut heap, parts)
+    }
+    fn to_values(x: (A,), mut heap: Heap, mut out: Vec<Value>) -> () fails { Wrong } {
+        out.push(ToLua.to_lua(x.0, mut heap)?)
+    }
+}
+impl<A: FromLua> FromLua for (A,) {
+    fn from_lua(v: Value, heap: Heap) -> (A,) fails { Wrong } { (read_item(v, heap, 1)?,) }
+    fn from_values(values: [Value], heap: Heap) -> (A,) fails { Wrong } {
+        (read_value(values, heap, 1)?,)
+    }
+}
+
+impl<A: ToLua, B: ToLua> ToLua for (A, B) {
+    fn to_lua(x: (A, B), mut heap: Heap) -> Value fails { Wrong } {
+        let parts: Vec<Value> = []
+        ToLua.to_values(x, mut heap, mut parts)?
+        list_of(mut heap, parts)
+    }
+    fn to_values(x: (A, B), mut heap: Heap, mut out: Vec<Value>) -> () fails { Wrong } {
+        out.push(ToLua.to_lua(x.0, mut heap)?)
+        out.push(ToLua.to_lua(x.1, mut heap)?)
+    }
+}
+impl<A: FromLua, B: FromLua> FromLua for (A, B) {
+    fn from_lua(v: Value, heap: Heap) -> (A, B) fails { Wrong } { (read_item(v, heap, 1)?, read_item(v, heap, 2)?) }
+    fn from_values(values: [Value], heap: Heap) -> (A, B) fails { Wrong } {
+        (read_value(values, heap, 1)?, read_value(values, heap, 2)?)
+    }
+}
+
+impl<A: ToLua, B: ToLua, C: ToLua> ToLua for (A, B, C) {
+    fn to_lua(x: (A, B, C), mut heap: Heap) -> Value fails { Wrong } {
+        let parts: Vec<Value> = []
+        ToLua.to_values(x, mut heap, mut parts)?
+        list_of(mut heap, parts)
+    }
+    fn to_values(x: (A, B, C), mut heap: Heap, mut out: Vec<Value>) -> () fails { Wrong } {
+        out.push(ToLua.to_lua(x.0, mut heap)?)
+        out.push(ToLua.to_lua(x.1, mut heap)?)
+        out.push(ToLua.to_lua(x.2, mut heap)?)
+    }
+}
+impl<A: FromLua, B: FromLua, C: FromLua> FromLua for (A, B, C) {
+    fn from_lua(v: Value, heap: Heap) -> (A, B, C) fails { Wrong } { (read_item(v, heap, 1)?, read_item(v, heap, 2)?, read_item(v, heap, 3)?) }
+    fn from_values(values: [Value], heap: Heap) -> (A, B, C) fails { Wrong } {
+        (read_value(values, heap, 1)?, read_value(values, heap, 2)?, read_value(values, heap, 3)?)
+    }
+}
+
+impl<A: ToLua, B: ToLua, C: ToLua, D: ToLua> ToLua for (A, B, C, D) {
+    fn to_lua(x: (A, B, C, D), mut heap: Heap) -> Value fails { Wrong } {
+        let parts: Vec<Value> = []
+        ToLua.to_values(x, mut heap, mut parts)?
+        list_of(mut heap, parts)
+    }
+    fn to_values(x: (A, B, C, D), mut heap: Heap, mut out: Vec<Value>) -> () fails { Wrong } {
+        out.push(ToLua.to_lua(x.0, mut heap)?)
+        out.push(ToLua.to_lua(x.1, mut heap)?)
+        out.push(ToLua.to_lua(x.2, mut heap)?)
+        out.push(ToLua.to_lua(x.3, mut heap)?)
+    }
+}
+impl<A: FromLua, B: FromLua, C: FromLua, D: FromLua> FromLua for (A, B, C, D) {
+    fn from_lua(v: Value, heap: Heap) -> (A, B, C, D) fails { Wrong } { (read_item(v, heap, 1)?, read_item(v, heap, 2)?, read_item(v, heap, 3)?, read_item(v, heap, 4)?) }
+    fn from_values(values: [Value], heap: Heap) -> (A, B, C, D) fails { Wrong } {
+        (read_value(values, heap, 1)?, read_value(values, heap, 2)?, read_value(values, heap, 3)?, read_value(values, heap, 4)?)
+    }
+}
+
+impl<A: ToLua, B: ToLua, C: ToLua, D: ToLua, E: ToLua> ToLua for (A, B, C, D, E) {
+    fn to_lua(x: (A, B, C, D, E), mut heap: Heap) -> Value fails { Wrong } {
+        let parts: Vec<Value> = []
+        ToLua.to_values(x, mut heap, mut parts)?
+        list_of(mut heap, parts)
+    }
+    fn to_values(x: (A, B, C, D, E), mut heap: Heap, mut out: Vec<Value>) -> () fails { Wrong } {
+        out.push(ToLua.to_lua(x.0, mut heap)?)
+        out.push(ToLua.to_lua(x.1, mut heap)?)
+        out.push(ToLua.to_lua(x.2, mut heap)?)
+        out.push(ToLua.to_lua(x.3, mut heap)?)
+        out.push(ToLua.to_lua(x.4, mut heap)?)
+    }
+}
+impl<A: FromLua, B: FromLua, C: FromLua, D: FromLua, E: FromLua> FromLua for (A, B, C, D, E) {
+    fn from_lua(v: Value, heap: Heap) -> (A, B, C, D, E) fails { Wrong } { (read_item(v, heap, 1)?, read_item(v, heap, 2)?, read_item(v, heap, 3)?, read_item(v, heap, 4)?, read_item(v, heap, 5)?) }
+    fn from_values(values: [Value], heap: Heap) -> (A, B, C, D, E) fails { Wrong } {
+        (read_value(values, heap, 1)?, read_value(values, heap, 2)?, read_value(values, heap, 3)?, read_value(values, heap, 4)?, read_value(values, heap, 5)?)
+    }
+}
+

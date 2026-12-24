@@ -1,0 +1,187 @@
+/// Open files as far as `io` can deal with them without touching a disk.
+///
+/// This package may not open files; `luna_os` does. But most calls of `file:read()` don't need the disk.
+/// They take the next bytes from a buffer that was filled before:
+///
+///     file:     first line\nsecond line\nthird ...
+///     input:    [ first line\nsecond line\nth ]
+///                 used       ^next               the rest isn't read yet
+///
+///     read("*l")   the buffer has a whole line: here it is
+///     read("*l")   and another one
+///     read("*l")   "th", but maybe the line goes on in the file: `NeedMore`
+///
+/// `luna_os` answers `NeedMore` by filling the buffer, and then asks again. That way the reading itself
+/// is plain code that can be tested without files, and it works also where the disk is out of reach, such
+/// as in a comparison function for `table.sort`.
+namespace luna
+
+pub struct Streams {
+    /// A file is an `Object` whose id is its position here. The first three are always there.
+    pub list: Vec<Stream> = []
+    /// Which kind of object files are.
+    pub kind: u32 = 0
+    /// What `io.read` and `io.write` use.
+    pub input: u32 = STDIN
+    pub output: u32 = STDOUT
+}
+
+pub const STDIN: u32 = 0
+pub const STDOUT: u32 = 1
+pub const STDERR: u32 = 2
+
+pub struct Stream {
+    pub is_open: bool = true
+    /// The number that the operating system gave it.
+    pub handle: i32
+    pub can_read: bool
+    pub can_write: bool
+    /// All writes go to the end of the file.
+    pub appends: bool = false
+    /// It has a size and positions, unlike a terminal or a pipe.
+    pub is_regular: bool = false
+    /// Where in the file `input` ends, or where `output` will go. Never are both of them in use.
+    pub position: u64 = 0
+
+    /// What was read from the file. The script has got everything before `next`.
+    pub input: std.bytes.Bytes
+    pub next: u64 = 0
+    /// The file has nothing after `input`.
+    pub is_at_end: bool = false
+
+    /// What was written but isn't in the file yet. The standard output doesn't use this: its buffer is
+    /// `State.output`, so that `print` and `io.write` stay in order.
+    pub output: std.bytes.Bytes
+    pub buffering: Buffering = Buffering.Full
+}
+
+/// When `output` goes to the file: `file:setvbuf`.
+@derive(Copy, Eq)
+pub enum Buffering { None, Line, Full }
+
+/// What a file was opened for.
+@derive(Copy, Eq)
+pub enum Access { Read, Write, Both }
+
+pub fn Stream.new(handle: i32, access: Access) -> Stream {
+    let (can_read, can_write) = (access != .Write, access != .Read)
+    Stream { handle, can_read, can_write, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new() }
+}
+
+/// What `file:read` can be asked for.
+@derive(Copy, Eq)
+pub enum ReadFormat {
+    /// "*n"
+    Number
+    /// "*l", or "*L" which keeps the end of the line.
+    Line { keeps_end: bool }
+    /// "*a"
+    All
+    /// A number: at most so many bytes.
+    Bytes(u64)
+}
+
+/// `Text` says which part of `input` it is.
+@derive(Copy, Eq)
+pub enum ReadAnswer {
+    Text { from: u64, to: u64 }
+    Number(f64)
+    /// There is nothing more, or no number: the script gets nil.
+    Nothing
+    /// The buffer doesn't have enough. Nothing was taken from it.
+    NeedMore
+}
+
+/// What a format such as "*l" means. LuaJIT and later versions of Lua allow it without the star.
+pub fn read_format(name: [u8]) -> Option<ReadFormat> {
+    let letters = if name.len() > 0 && name[0] == '*' { name[1..] } else { name }
+    if letters.len() == 0 { return .None }
+    match letters[0] {
+        'n' => .Some(.Number)
+        'l' => .Some(.Line { keeps_end: false })
+        'L' => .Some(.Line { keeps_end: true })
+        'a' => .Some(.All)
+        _ => .None
+    }
+}
+
+/// Takes the next piece from the buffer.
+pub fn Stream.read(mut stream: Stream, format: ReadFormat) -> ReadAnswer {
+    let (from, end) = (stream.next, stream.input.len())
+    match format {
+        .Line { keeps_end } => {
+            if std.bytes.find_byte_opt(stream.input.view_of()[from..], '\n') is .Some(length) {
+                stream.next = from + length + 1
+                return .Text { from, to: if keeps_end { stream.next } else { from + length } }
+            }
+            if !stream.is_at_end { return .NeedMore }
+            stream.take_until(end, end > from)
+        }
+        .All => if stream.is_at_end { stream.take_until(end, true) } else { .NeedMore }
+        .Bytes(count) => {
+            // Reading 0 bytes asks whether there is anything left.
+            if end > from && end - from >= count { return stream.take_until(from + count, true) }
+            if !stream.is_at_end { return .NeedMore }
+            stream.take_until(end, end > from)
+        }
+        .Number => stream.read_number()
+    }
+}
+
+/// Everything from `next` to `to`, or nothing if `is_something` is false.
+priv fn Stream.take_until(mut stream: Stream, to: u64, is_something: bool) -> ReadAnswer {
+    let from = stream.next
+    stream.next = to
+    if is_something { .Text { from, to } } else { .Nothing }
+}
+
+/// Skips spaces and takes as much as can belong to a number: `-1.5e3`, `0x1f`.
+priv fn Stream.read_number(mut stream: Stream) -> ReadAnswer {
+    let bytes = stream.input.view_of()
+    let from = stream.next
+    while from < bytes.len() && is_space(bytes[from]) { from += 1 }
+    let to = from
+    let is_hexadecimal = false
+    while to < bytes.len() && to - from < LONGEST_NUMBER {
+        let letter = bytes[to]
+        let before: u8 = if to > from { bytes[to - 1] } else { ' ' }
+        let fits = match letter {
+            '+' | '-' => to == from || (!is_hexadecimal && (before == 'e' || before == 'E'))
+            'x' | 'X' => before == '0' && !is_hexadecimal
+            '.' => true
+            'e' | 'E' => to > from
+            _ => is_digit(letter) || (is_hexadecimal && hexadecimal_value(letter) is .Some(_))
+        }
+        if !fits { break }
+        if letter == 'x' || letter == 'X' { is_hexadecimal = true }
+        to += 1
+    }
+    if to == bytes.len() && !stream.is_at_end { return .NeedMore }
+    let is_negative = to > from && bytes[from] == '-'
+    let has_sign = to > from && (is_negative || bytes[from] == '+')
+    let number = parse_number(bytes[if has_sign { from + 1 } else { from }..to])
+    // As in C, the letters are gone even if they are no number.
+    stream.next = to
+    let .Some(n) = number else { return .Nothing }
+    .Number(if is_negative { -n } else { n })
+}
+
+/// Enough for any sensible number. Without a limit, a file full of digits would be one.
+const LONGEST_NUMBER: u64 = 400
+
+/// Whether the script can get this file's next bytes, or whether they are used up.
+pub fn Stream.unread(stream: Stream) -> u64 { stream.input.len() - stream.next }
+
+/// Forgets what was read ahead, before writing or going to another position.
+pub fn Stream.drop_input(mut stream: Stream) {
+    stream.position -= std.num.min(stream.unread(), stream.position)
+    stream.input.clear()
+    stream.next = 0
+    stream.is_at_end = false
+}
+
+/// Removes the part of the buffer that the script has got, to make room for more.
+pub fn Stream.drop_used_input(mut stream: Stream) {
+    stream.input.consume(stream.next)
+    stream.next = 0
+}

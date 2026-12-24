@@ -37,20 +37,38 @@ pub fn TextIndex.new(seed: u64) -> TextIndex {
 
 /// The id of the text with these bytes. The same bytes always give the same id.
 pub fn Heap.text(mut heap: Heap, bytes: [u8]) -> TextId {
-    // The hash is a well-known one that is hard to attack as long as the seed is secret.
-    let hash = std.crypto.siphash13(heap.text_index.seed, heap.text_index.seed ^ 0x6c756e61, bytes).to_u32()
+    let hash = heap.text_index.hash(bytes)
+    let at = heap.place_of_text(bytes, hash)
+    let id = heap.text_index.places[at]
+    if id == FREE_PLACE { heap.add_text(bytes, hash, at) } else { TextId { index: id } }
+}
+
+/// The same if the text is there already, without changing anything.
+pub fn Heap.find_text(heap: Heap, bytes: [u8]) -> Option<TextId> {
+    let id = heap.text_index.places[heap.place_of_text(bytes, heap.text_index.hash(bytes))]
+    if id == FREE_PLACE { .None } else { .Some(TextId { index: id }) }
+}
+
+/// A well-known hash that is hard to attack as long as the seed is secret.
+@inline
+priv fn TextIndex.hash(index: TextIndex, bytes: [u8]) -> u32 {
+    std.crypto.siphash13(index.seed, index.seed ^ 0x6c756e61, bytes).to_u32()
+}
+
+/// Where the text is in the index, or the free place where it belongs.
+@inline
+priv fn Heap.place_of_text(heap: Heap, bytes: [u8], hash: u32) -> u64 {
     let last = heap.text_index.places.len() - 1
     let at = hash.to_u64() & last
     loop {
         let id = heap.text_index.places[at]
-        if id == FREE_PLACE { break }
+        if id == FREE_PLACE { return at }
         if id != REMOVED_PLACE {
             let text: view Text = heap.texts.items[id]
-            if text.hash == hash && text.bytes == bytes { return TextId { index: id } }
+            if text.hash == hash && text.bytes == bytes { return at }
         }
         at = (at + 1) & last
     }
-    heap.add_text(bytes, hash, at)
 }
 
 /// Stores a text that isn't there yet, and puts it in place `at` of the index.
