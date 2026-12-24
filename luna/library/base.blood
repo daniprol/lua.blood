@@ -253,7 +253,8 @@ priv fn State.environment_argument(mut state: State, fallback: Option<f64>) -> E
         _ => {}
     }
     let level = if state.argument(1).is_nil() && fallback is .Some(n) { n } else { std.f64.trunc(state.number(1)?) }
-    if level < 0.0 { fail state.argument_error(1, "level must be non-negative") }
+    // Written like this, the test also refuses NaN.
+    if !(level >= 0.0) { fail state.argument_error(1, "level must be non-negative") }
     if level == 0.0 { return .Script }
     if level > state.thread.frames.len().to_f64() { fail state.argument_error(1, "invalid level") }
     let frame = state.thread.frames[state.thread.frames.len() - level.to_u64()]

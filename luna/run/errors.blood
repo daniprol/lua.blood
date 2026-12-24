@@ -84,15 +84,24 @@ pub fn State.not_callable(mut state: State, value: Value, at: u64) -> Error {
 
 // ---- Names ----
 
-/// What the script calls the value in `register` when instruction `at` runs: `local 'x'`, `field 'name'`.
+/// What a script calls a value: `kind` is `local`, `global`, `field`, `method` or `upvalue`.
+pub struct Name { pub kind: str, pub text: str }
+
+/// The same as `find_name`, in the form that error messages use: `local 'x'`, `field 'name'`.
 pub fn name_of(prototype: Prototype, at: u32, register: u16, heap: Heap) -> Option<str> {
-    if local_name(prototype, at, register) is .Some(name) { return .Some("local '$name'") }
+    let name = find_name(prototype, at, register, heap)?
+    .Some("${name.kind} '${name.text}'")
+}
+
+/// What the script calls the value in `register` when instruction `at` runs.
+pub fn find_name(prototype: Prototype, at: u32, register: u16, heap: Heap) -> Option<Name> {
+    if local_name(prototype, at, register) is .Some(text) { return .Some(Name { kind: "local", text }) }
     let .Some(origin) = last_write(prototype, at, register) else { return .None }
     match prototype.code[origin] {
-        .GetGlobal { name, .. } => .Some("global '${constant_name(prototype, name, heap)}'")
-        .GetField { name, .. } => .Some("field '${constant_name(prototype, name, heap)}'")
-        .GetMethod { name, .. } => .Some("method '${constant_name(prototype, name, heap)}'")
-        .GetCaptured { index, .. } => .Some("upvalue '${prototype.captures[index].name}'")
+        .GetGlobal { name, .. } => .Some(Name { kind: "global", text: constant_name(prototype, name, heap) })
+        .GetField { name, .. } => .Some(Name { kind: "field", text: constant_name(prototype, name, heap) })
+        .GetMethod { name, .. } => .Some(Name { kind: "method", text: constant_name(prototype, name, heap) })
+        .GetCaptured { index, .. } => .Some(Name { kind: "upvalue", text: prototype.captures[index].name.clone() })
         .GetCell { cell, .. } => name_of_variable(prototype, origin, cell)
         // Only a copy of a local variable. Of a scratch register we wouldn't learn more.
         .Move { from, .. } => name_of_variable(prototype, origin, from)
@@ -100,9 +109,9 @@ pub fn name_of(prototype: Prototype, at: u32, register: u16, heap: Heap) -> Opti
     }
 }
 
-priv fn name_of_variable(prototype: Prototype, at: u32, register: u16) -> Option<str> {
-    let name = local_name(prototype, at, register)?
-    .Some("local '$name'")
+priv fn name_of_variable(prototype: Prototype, at: u32, register: u16) -> Option<Name> {
+    let text = local_name(prototype, at, register)?
+    .Some(Name { kind: "local", text })
 }
 
 /// The local variable that lives in `register` when instruction `at` runs.

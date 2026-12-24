@@ -74,6 +74,8 @@ pub enum Then {
 
 /// How many values the stack has room for at first.
 const FIRST_STACK: u64 = 256
+const VALUE_BYTES: u64 = 16
+const FRAME_BYTES: u64 = 40
 
 pub fn Thread.new() -> Thread { Thread { stack: Vec.filled(FIRST_STACK, .Nil) } }
 
@@ -93,6 +95,9 @@ priv fn Thread.grow(mut thread: Thread, size: u64) {
     thread.stack.reserve(size * 2 - thread.stack.len())
     while thread.stack.len() < size * 2 { thread.stack.push(.Nil) }
 }
+
+/// About how much memory it takes.
+pub fn Thread.bytes(thread: Thread) -> u64 { thread.stack.len() * VALUE_BYTES + thread.frames.len() * FRAME_BYTES }
 
 /// Where the values that are in use end. The garbage collector looks at everything below.
 pub fn Thread.used(thread: Thread) -> u64 {

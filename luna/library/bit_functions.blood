@@ -1,0 +1,84 @@
+/// The `bit` library of LuaJIT: numbers as rows of 32 bits.
+///
+///     bit.band(12, 10)      8              1100 and 1010 have 1000 in common
+///     bit.lshift(1, 4)      16
+///     bit.tohex(255)        "000000ff"
+///     bit.bnot(0)           -1             results have a sign
+///
+/// Lua numbers are `f64`, so each function first turns its arguments into 32-bit integers, and at the end
+/// turns the result back. The first bit counts as the sign, therefore `bit.tobit(0xffffffff)` is -1.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum BitFunction {
+    ToBit, ToHex, And, Or, ExclusiveOr, Not
+    ShiftLeft, ShiftRight, ShiftRightSigned, RotateLeft, RotateRight, SwapBytes
+}
+
+pub fn State.install_bit(mut state: State) {
+    let functions: Vec<(str, BitFunction)> = [
+        ("tobit", .ToBit), ("tohex", .ToHex), ("band", .And), ("bor", .Or), ("bxor", .ExclusiveOr), ("bnot", .Not)
+        ("lshift", .ShiftLeft), ("rshift", .ShiftRight), ("arshift", .ShiftRightSigned)
+        ("rol", .RotateLeft), ("ror", .RotateRight), ("bswap", .SwapBytes)
+    ]
+    for (name, function) in move functions { state.install("bit", [(name, .Builtin(.Bit(function)))]) }
+}
+
+pub fn BitFunction.run(function: BitFunction, mut state: State) fails { Error } {
+    let x = state.bits(1)?
+    let answer: u32 = match function {
+        .ToBit => x
+        .Not => ~x
+        .SwapBytes => (x >> 24) | ((x >> 8) & 0xff00) | ((x << 8) & 0xff0000) | (x << 24)
+
+        // These take any number of arguments.
+        .And => { for i in 2..=state.argument_count() { x &= state.bits(i)? }; x }
+        .Or => { for i in 2..=state.argument_count() { x |= state.bits(i)? }; x }
+        .ExclusiveOr => { for i in 2..=state.argument_count() { x ^= state.bits(i)? }; x }
+
+        .ShiftLeft => x << state.distance()?
+        // Zeros come in from the left ...
+        .ShiftRight => x >> state.distance()?
+        // ... or copies of the sign, if the number counts as signed: -8 becomes -4.
+        .ShiftRightSigned => (x.to_i32() >> state.distance()?.to_i32()).to_u32()
+        .RotateLeft => rotate_left(x, state.distance()?)
+        // All the way round is 32, so 5 to the right is 27 to the left.
+        .RotateRight => rotate_left(x, (32 - state.distance()?) & 31)
+
+        .ToHex => return state.give_hex(x)?
+    }
+    state.give_number(answer.to_i32().to_f64())
+}
+
+/// Argument `i` as 32 bits: rounded to a whole number, and without the bits further left.
+///
+/// Adding 2^52 + 2^51 makes the number so big that its last digit counts ones. So the processor rounds it, and
+/// the lowest 32 bits of the `f64` are the number that we want, also if it's negative. The BitOp library
+/// did it this way, and scripts may depend on what it gives for numbers above 2^51.
+priv fn State.bits(mut state: State, i: u64) -> u32 fails { Error } {
+    (state.number(i)? + 6755399441055744.0).to_bits().to_u32()
+}
+
+/// How far to shift. Only the lowest 5 bits count, so 33 is 1.
+priv fn State.distance(mut state: State) -> u32 fails { Error } { state.bits(2)? & 31 }
+
+priv fn rotate_left(x: u32, distance: u32) -> u32 {
+    if distance == 0 { x } else { (x << distance) | (x >> (32 - distance)) }
+}
+
+/// The most digits that `tohex` gives, as in LuaJIT.
+const MAX_HEX_DIGITS: u32 = 254
+
+/// `tohex(x, digits)`. A negative number of digits asks for capital letters.
+priv fn State.give_hex(mut state: State, x: u32) fails { Error } {
+    let wanted: i32 = if state.argument(2).is_nil() { 8 } else { state.bits(2)?.to_i32() }
+    let letters: [u8] = if wanted < 0 { b"0123456789ABCDEF" } else { b"0123456789abcdef" }
+    let count = std.num.min(wanted.unsigned_abs(), MAX_HEX_DIGITS)
+    let text = std.bytes.Bytes.new()
+    for i in 0..count {
+        let place = count - 1 - i
+        let digit = if place < 8 { (x >> (place * 4)) & 15 } else { 0 }
+        text.push_byte(letters[digit])
+    }
+    state.give_text(text)
+}

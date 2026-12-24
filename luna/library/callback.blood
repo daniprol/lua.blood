@@ -11,6 +11,7 @@ namespace luna
 
 pub fn Vm.install_callbacks<World>(mut vm: Vm<World>) {
     vm.register("print") { mut vm => print(mut vm) }
+    vm.install_modules()
 }
 
 /// `print(...)`: the arguments as text, with tabs between them.

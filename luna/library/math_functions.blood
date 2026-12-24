@@ -1,0 +1,182 @@
+/// The `math` library.
+///
+///     math.floor(2.7)           2
+///     math.random(6)            one of 1 to 6
+///     math.frexp(12)            0.75  4       because 12 = 0.75 * 2^4
+///
+/// Lua 5.1 has a single kind of number, `f64`, so most functions here are one call of `std.f64`.
+/// Random numbers and the pair `frexp` and `ldexp` take a few lines more.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum MathFunction {
+    Abs, Ceil, Floor, Sqrt, Exp, Log, Log10, Pow
+    Sin, Cos, Tan, Asin, Acos, Atan, Atan2, Sinh, Cosh, Tanh, Degrees, Radians
+    Max, Min, Fmod, Modf, Frexp, Ldexp
+    Random, RandomSeed
+}
+
+pub fn State.install_math(mut state: State) {
+    let functions: Vec<(str, MathFunction)> = [
+        ("abs", .Abs), ("ceil", .Ceil), ("floor", .Floor), ("sqrt", .Sqrt), ("exp", .Exp), ("log", .Log)
+        ("log10", .Log10), ("pow", .Pow), ("sin", .Sin), ("cos", .Cos), ("tan", .Tan), ("asin", .Asin)
+        ("acos", .Acos), ("atan", .Atan), ("atan2", .Atan2), ("sinh", .Sinh), ("cosh", .Cosh), ("tanh", .Tanh)
+        ("deg", .Degrees), ("rad", .Radians), ("max", .Max), ("min", .Min), ("fmod", .Fmod), ("modf", .Modf)
+        ("frexp", .Frexp), ("ldexp", .Ldexp), ("random", .Random), ("randomseed", .RandomSeed)
+        // What `fmod` was called in Lua 5.0. Lua 5.1 still has it.
+        ("mod", .Fmod)
+    ]
+    for (name, function) in move functions { state.install("math", [(name, .Builtin(.Math(function)))]) }
+    let math = state.library_table("math")
+    state.heap.set_field(math, "pi", .Number(std.f64.PI))
+    state.heap.set_field(math, "huge", .Number(std.f64.INFINITY))
+}
+
+pub fn MathFunction.run(function: MathFunction, mut state: State) fails { Error } {
+    // The only one that can do without a first argument.
+    if function == .Random { return state.random_number()? }
+    let x = state.number(1)?
+    let answer: f64 = match function {
+        .Abs => std.f64.abs(x)
+        .Ceil => std.f64.ceil(x)
+        .Floor => std.f64.floor(x)
+        .Sqrt => std.f64.sqrt(x)
+        .Exp => std.f64.exp(x)
+        .Log => if state.argument(2).is_nil() { std.f64.ln(x) } else { logarithm(x, state.number(2)?) }
+        .Log10 => std.f64.log10(x)
+        .Pow => power(x, state.number(2)?)
+
+        .Sin => std.f64.sin(x)
+        .Cos => std.f64.cos(x)
+        .Tan => std.f64.tan(x)
+        .Asin => std.f64.asin(x)
+        .Acos => std.f64.acos(x)
+        .Atan => std.f64.atan(x)
+        .Atan2 => std.f64.atan2(x, state.number(2)?)
+        .Sinh => std.f64.sinh(x)
+        .Cosh => std.f64.cosh(x)
+        .Tanh => std.f64.tanh(x)
+        .Degrees => x / (std.f64.PI / 180.0)
+        .Radians => x * (std.f64.PI / 180.0)
+
+        .Max => state.best_argument(x) { a, b => a > b }?
+        .Min => state.best_argument(x) { a, b => a < b }?
+        // Blood's `%` is the one of C: the result has the sign of `x`. Lua's own `%` is `modulo`.
+        .Fmod => x % state.number(2)?
+        .Modf => {
+            // An infinite number has no fraction; `x - x` would be NaN.
+            let whole = std.f64.trunc(x)
+            state.give_number(whole)
+            if std.f64.is_infinite(x) { std.f64.copysign(0.0, x) } else { std.f64.copysign(x - whole, x) }
+        }
+        .Frexp => {
+            let (fraction, exponent) = split_number(x)
+            state.give_number(fraction)
+            exponent.to_f64()
+        }
+        .Ldexp => scale(x, state.integer(2)?)
+        .RandomSeed => {
+            // Every bit counts, so that 1 and 1.5 give different numbers.
+            state.random = x.to_bits()
+            return
+        }
+        .Random => return
+    }
+    state.give_number(answer)
+}
+
+/// The logarithm for any base. For 2 and 10 there are exact ways: `math.log(8, 2)` is 3, and not
+/// 2.9999999999999996.
+priv fn logarithm(x: f64, base: f64) -> f64 {
+    if base == 2.0 { return std.f64.log2(x) }
+    if base == 10.0 { return std.f64.log10(x) }
+    std.f64.ln(x) / std.f64.ln(base)
+}
+
+/// The argument that wins from all others, for `max` and `min`. `is_better` is a piece of code that the
+/// caller passes, and Blood compiles it right into the loop.
+priv fn State.best_argument(mut state: State, first: f64, is_better: fn(f64, f64) -> bool) -> f64 fails { Error } {
+    let best = first
+    for i in 2..=state.argument_count() {
+        let candidate = state.number(i)?
+        if is_better(candidate, best) { best = candidate }
+    }
+    best
+}
+
+// ---- The parts of a number ----
+//
+// An `f64` is 64 bits: a sign, 11 bits for a power of two, and 52 bits for the digits after "1.".
+//
+//     12  =  1.5 * 2^3       sign 0, power 3 + 1023, digits .1000...
+//
+// Below 2^-1022 the power can't get smaller, so those numbers lose digits instead. They are called
+// subnormal, and their power is stored as 0.
+
+/// Where the power starts, counted from the right.
+const POWER_PLACE: u32 = 52
+const POWER_MASK: u64 = 0x7ff
+/// What is added to the power, so that it's never negative.
+const POWER_OFFSET: i64 = 1023
+
+/// `math.frexp`: a fraction from 0.5 up to 1 and a power of two, which together give `x`.
+pub fn split_number(x: f64) -> (f64, i64) {
+    if x == 0.0 || !std.f64.is_finite(x) { return (x, 0) }
+    let stored = (x.to_bits() >> POWER_PLACE) & POWER_MASK
+    if stored == 0 {
+        // Subnormal. Multiplied by 2^54 it's an ordinary number with the same digits.
+        let (fraction, exponent) = split_number(x * 18014398509481984.0)
+        return (fraction, exponent - 54)
+    }
+    // The same digits, with the power that belongs to 0.5.
+    let without_power = x.to_bits() & ~(POWER_MASK << POWER_PLACE)
+    let half = (POWER_OFFSET - 1).to_u64() << POWER_PLACE
+    (std.f64.from_bits(without_power | half), stored.to_i64() - POWER_OFFSET + 1)
+}
+
+/// `math.ldexp`: x * 2^exponent.
+///
+/// The exponent may be far outside of what one `f64` can hold, although the result isn't, so it takes
+/// several steps. Only the last step may give a subnormal number: each time that digits get lost the
+/// number is rounded, and rounding twice can give another result than rounding once. Therefore a step
+/// down only goes to 2^-969, which leaves room for all 53 digits.
+pub fn scale(x: f64, exponent: i64) -> f64 {
+    let result = x
+    // Three steps are enough to get from the smallest number to infinity, or from the largest to 0.
+    let left = std.num.clamp(exponent, -3 * 969, 3 * 1023)
+    while left > 1023 { result *= power_of_two(1023); left -= 1023 }
+    while left < -1022 { result *= power_of_two(-969); left += 969 }
+    result * power_of_two(left)
+}
+
+// ---- Random numbers ----
+
+/// `math.random()`, `math.random(last)`, `math.random(first, last)`
+priv fn State.random_number(mut state: State) fails { Error } {
+    let random = state.next_random()
+    let count = state.argument_count()
+    if count == 0 { return state.give_number(random) }
+    if count > 2 { fail state.error("wrong number of arguments") }
+    // Fractions are cut off, as in Lua 5.1.
+    let first = if count == 1 { 1.0 } else { std.f64.trunc(state.number(1)?) }
+    let last = std.f64.trunc(state.number(count)?)
+    // Written like this, the test also refuses NaN.
+    if !(first <= last) { fail state.argument_error(count, "interval is empty") }
+    state.give_number(std.f64.floor(random * (last - first + 1.0)) + first)
+}
+
+/// A number from 0 up to, but not including, 1.
+///
+/// This is the generator SplitMix64: it counts in big steps and scrambles the counter. That is short, fast
+/// and random enough for games, but **not for secrets**: who sees one number can compute the next.
+/// The same seed always gives the same numbers, on every computer.
+priv fn State.next_random(mut state: State) -> f64 {
+    // `wrapping_...` lets the numbers overflow, which would stop the program otherwise.
+    state.random = state.random.wrapping_add(0x9e3779b97f4a7c15)
+    let bits = state.random
+    bits = (bits ^ (bits >> 30)).wrapping_mul(0xbf58476d1ce4e5b9)
+    bits = (bits ^ (bits >> 27)).wrapping_mul(0x94d049bb133111eb)
+    bits = bits ^ (bits >> 31)
+    // An `f64` has 53 binary digits, so use the 53 best bits: k / 2^53.
+    (bits >> 11).to_f64() / 9007199254740992.0
+}

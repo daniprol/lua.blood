@@ -30,14 +30,15 @@ pub fn State.unwind(mut state: State, failure: Error) -> Step fails { Error } {
             }
             if frame.kind == .Protected && !error.is_limit {
                 let handler = state.thread.stack[frame.base]
-                if handler.is_nil() || handler_failed { return state.caught(i, error.value)? }
+                if handler_failed { return state.handler_failed(i)? }
+                if handler.is_nil() { return state.caught(i, error.value)? }
                 state.thread.free = state.thread.used()
                 // If the handler is written in Blood it runs right away, and may fail right away.
                 match (try state.call_with(handler, [error.value], .Handled)) {
                     .Ok(step) => return step
                     .Err(e) => {
                         if e.is_limit { error = e; continue }
-                        return state.caught(i, e.value)?
+                        return state.handler_failed(i)?
                     }
                 }
             }
@@ -62,6 +63,12 @@ pub fn State.unwind(mut state: State, failure: Error) -> Step fails { Error } {
     }
 }
 
+/// The message handler of `xpcall` number `i` failed itself. Its own message isn't shown, as in real Lua.
+priv fn State.handler_failed(mut state: State, i: u64) -> Step fails { Error } {
+    let message = state.heap.text_value("error in error handling")
+    state.caught(i, message)?
+}
+
 /// `pcall` number `i` answers false and the message.
 priv fn State.caught(mut state: State, i: u64, message: Value) -> Step fails { Error } {
     let then = state.thread.frames[i].then
@@ -79,17 +86,9 @@ pub fn State.drop_to_protected(mut state: State) {
     state.thread.frames.truncate(i)
 }
 
-/// The most functions of a call chain that a traceback remembers.
-const MAX_TRACE: u64 = 100
-
 /// Notes which functions are running, for `Vm.traceback`. Only numbers: most errors are caught, and nobody
 /// wants the text.
 priv fn State.trace_error(mut state: State) {
     state.trace.truncate(0)
-    let i = state.thread.frames.len()
-    while i > 0 && state.trace.len() < MAX_TRACE {
-        i -= 1
-        let frame = state.thread.frames[i]
-        if frame.kind == .Script { state.trace.push(TraceEntry { function: frame.function, next: frame.next }) }
-    }
+    find_levels(state.thread, .Nil, state.heap, state.prototypes, LEVELS_IN_TRACEBACK, mut state.trace)
 }

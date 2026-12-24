@@ -28,7 +28,18 @@ pub fn State.load(mut state: State, source: [u8], name: str) -> Value fails { Er
     let id = try { compile(parse(source, chunk)?, chunk, mut state.heap, mut state.prototypes)? } catch {
         SyntaxError { message } => fail Error { value: .Text(state.heap.text(message)) }
     }
+    state.set_source(id, name)
     .Function(state.heap.new_closure(id, [], state.globals))
+}
+
+/// Notes the name of the script in its main function and in all functions inside.
+priv fn State.set_source(mut state: State, main: PrototypeId, name: str) {
+    let source = state.heap.text(name)
+    let waiting: Vec<PrototypeId> = [main]
+    while waiting.try_pop() is .Some(id) {
+        state.prototypes.items[id.index].source = source
+        for inner in state.prototypes.items[id.index].functions { waiting.push(inner) }
+    }
 }
 
 /// Calls a function of the script from Blood, and waits until it's done. The answer says where its results
@@ -48,7 +59,9 @@ pub fn Vm.call_values<World>(mut vm: Vm<World>, function: Value, arguments: [Val
 }
 
 priv fn Vm.call_nested<World>(mut vm: Vm<World>, function: Value, arguments: [Value]) fails { Error } {
-    let at = if vm.state.thread.frames.is_empty() { 0 } else { std.num.max(vm.state.thread.free, vm.state.thread.frame().top.to_u64()) }
+    // There may be no frame: a coroutine can start with a function that is written in Blood.
+    let top = if vm.state.thread.frames.is_empty() { 0 } else { vm.state.thread.frame().top.to_u64() }
+    let at = std.num.max(vm.state.thread.free, top)
     vm.state.thread.free = at
     vm.state.thread.boundaries += 1
     vm.state.thread.frames.push(Frame { kind: .Boundary, then: .Discard, start: at.to_u32(), base: at.to_u32(), top: at.to_u32() })

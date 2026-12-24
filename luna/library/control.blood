@@ -39,7 +39,7 @@ pub fn Control.run(control: Control, mut state: State) -> Step fails { Error } {
         }
         .Wrapped => {
             let .Coroutine(id) = state.heap.natives.items[state.call.native.index].kept[0] else { return .Continue }
-            if state.heap.coroutines.items[id.index].status != .Suspended { fail state.error(state.why_not_resumed(id)) }
+            if state.why_not_resumed(id) is .Some(reason) { fail state.error(reason) }
             state.collect_arguments(1)
             state.resume(id, then)?
         }
@@ -108,16 +108,11 @@ priv fn State.push_protected(mut state: State, handler: u64, then: Then) fails {
 
 priv fn State.resume_argument(mut state: State, then: Then) -> Step fails { Error } {
     let .Coroutine(id) = state.argument(1) else { fail state.argument_error(1, "coroutine expected") }
-    if state.heap.coroutines.items[id.index].status != .Suspended {
+    if state.why_not_resumed(id) is .Some(reason) {
         state.give(.Bool(false))
-        state.give_text(state.why_not_resumed(id))
+        state.give_text(reason)
         return state.finish(then)?
     }
     state.collect_arguments(2)
     state.resume(id, then)?
-}
-
-priv fn State.why_not_resumed(state: State, id: CoroutineId) -> str {
-    let kind = if state.heap.coroutines.items[id.index].status == .Dead { "dead" } else { "non-suspended" }
-    "cannot resume $kind coroutine"
 }

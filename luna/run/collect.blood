@@ -51,7 +51,8 @@ pub fn State.collect(mut state: State) {
     while marking.to_visit.try_pop() is .Some(object) { state.visit(object, mut marking) }
     for weak in marking.weak { state.heap.clear_weak(weak) }
     state.sweep()
-    state.heap.collect_at = if state.collects_always { 0 } else {
+    // For tests: again as soon as anything is made. With 0 the loop would only collect and never run.
+    state.heap.collect_at = if state.collects_always { state.heap.bytes } else {
         std.num.min(std.num.max(state.heap.bytes * 2, FIRST_COLLECTION), std.num.max(state.max_bytes, state.heap.bytes))
     }
     state.collections += 1
@@ -71,7 +72,7 @@ priv fn State.mark_roots(mut state: State, mut marking: Marking) {
     for metatable in state.heap.kind_metatables.clone() { state.heap.mark_table(metatable, mut marking) }
     for value in state.results { state.heap.mark(value, mut marking) }
     for value in state.scratch { state.heap.mark(value, mut marking) }
-    for entry in state.trace { state.heap.mark(.Function(entry.function), mut marking) }
+    for level in state.trace { state.heap.mark(level.function, mut marking) }
 
     // What is above the used part of the stack is left over from calls that are done. It must not keep
     // anything alive, and nobody must see it after the object is gone.
@@ -167,6 +168,7 @@ priv fn State.mark_prototype(mut state: State, id: PrototypeId, mut marking: Mar
     let waiting: Vec<PrototypeId> = [id]
     while waiting.try_pop() is .Some(next) {
         if !blacken(mut state.prototypes.marks[next.index]) { continue }
+        state.heap.mark(.Text(state.prototypes.items[next.index].source), mut marking)
         for constant in state.prototypes.items[next.index].constants { state.heap.mark(constant, mut marking) }
         for function in state.prototypes.items[next.index].functions { waiting.push(function) }
     }
@@ -219,7 +221,8 @@ priv fn Heap.is_garbage(heap: Heap, v: Value) -> bool {
 /// Frees what wasn't reached, makes the rest white for the next time, and counts how many bytes are left.
 /// `Pool.keep` does the first check for each object.
 priv fn State.sweep(mut state: State) {
-    let bytes: u64 = 0
+    // The stack of the running coroutine isn't in the heap at the moment, but it counts too.
+    let bytes = state.thread.bytes()
     for id in 0..state.heap.texts.items.len() {
         if state.heap.texts.keep(id) { bytes += TEXT_BYTES + state.heap.texts.items[id].bytes.len() }
         else if state.heap.texts.marks[id] == .White {
@@ -248,7 +251,7 @@ priv fn State.sweep(mut state: State) {
         else if state.heap.cells.marks[id] == .White { state.heap.cells.release(id, .Nil) }
     }
     for id in 0..state.heap.coroutines.items.len() {
-        if state.heap.coroutines.keep(id) { bytes += COROUTINE_BYTES + state.heap.coroutines.items[id].thread.stack.len() * 16 }
+        if state.heap.coroutines.keep(id) { bytes += COROUTINE_BYTES + state.heap.coroutines.items[id].thread.bytes() }
         else if state.heap.coroutines.marks[id] == .White {
             state.heap.coroutines.release(id, Coroutine { thread: Thread {}, start: .Nil, is_wrapped: false })
         }

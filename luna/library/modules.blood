@@ -1,0 +1,267 @@
+/// Modules, and loading scripts: `require`, `package`, `module` and `load`.
+///
+///     -- in the module "weapons"                 -- in the script
+///     local weapons = {}                         local weapons = require("weapons")
+///     function weapons.sword() ... end           weapons.sword()
+///     return weapons
+///
+/// `require(name)` runs a module once, and remembers what it returned:
+///
+///     package.loaded[name]     is it there already? Then that's the answer.
+///     package.loaders          functions that look for the module. The first that finds it answers another
+///                              function, which makes the module.
+///     package.preload[name]    where the first of those looks. `Vm.add_module` puts modules there.
+///
+/// This library can't read files. The package `luna_os` adds a function to `package.loaders` that can.
+namespace luna
+
+/// The functions that only need the `State`.
+@derive(Copy, Eq)
+pub enum ModuleFunction { FindPreloaded, SeeAll }
+
+// Where the registry keeps the tables that `require` needs, even if a script changes `package`.
+const LOADED: str = "_LOADED"
+const PACKAGE: str = "_PACKAGE"
+
+/// The value of `package.loaded[name]` while the module is being made. If somebody requires it then, two
+/// modules are waiting for each other.
+const BEING_LOADED: Value = .Object(Object { kind: NO_KIND, id: 0xffffffff })
+
+/// Where `luna_os` looks for modules. `?` stands for the name.
+const DEFAULT_PATH: str = "./?.lua;./?/init.lua"
+/// For programs that take paths apart: what is between folders, between the parts of a path, and so on.
+const PATH_SIGNS: str = "/\n;\n?\n!\n-"
+
+pub fn State.install_modules(mut state: State) {
+    let package = state.library_table("package")
+    state.heap.set_field(state.registry, PACKAGE, .Table(package))
+    let loaded = state.loaded_modules()
+    state.heap.set_field(package, "loaded", .Table(loaded))
+    state.heap.set_field(loaded, "_G", .Table(state.globals))
+    let preload = state.heap.new_table(0)
+    state.heap.set_field(package, "preload", .Table(preload))
+    let loaders = state.heap.new_table(0)
+    state.heap.set_field(package, "loaders", .Table(loaders))
+    state.add_module_loader(state.heap.new_native("find_preloaded", .Builtin(.Module(.FindPreloaded)), []))
+    for (name, text) in [("path", DEFAULT_PATH), ("cpath", ""), ("config", PATH_SIGNS)] {
+        let value = state.heap.text_value(text)
+        state.heap.set_field(package, name, value)
+    }
+    state.install("package", [("seeall", .Builtin(.Module(.SeeAll)))])
+}
+
+pub fn Vm.install_modules<World>(mut vm: Vm<World>) {
+    vm.register("load") { mut vm => try vm.load_script() }
+    vm.register("require") { mut vm => try vm.require_module() }
+    vm.register("module") { mut vm => try vm.begin_module() }
+}
+
+/// Gives scripts a module that `require(name)` finds. It's compiled now, and runs when a script first asks for it.
+pub fn Vm.add_module<World>(mut vm: Vm<World>, name: str, source: [u8]) fails { Error } {
+    let function = vm.state.load(source, "@$name")?
+    let .Table(preload) = vm.state.package_field("preload") else { fail vm.state.error("'package.preload' must be a table") }
+    vm.state.heap.set_field(preload, name, function)
+}
+
+/// Adds a function to the end of `package.loaders`. It gets the name of a module. If it finds the module, it
+/// answers a function that makes it, and if not, a text that says where it has looked, such as
+/// `\n\tno file './weapons.lua'`.
+pub fn State.add_module_loader(mut state: State, loader: Value) {
+    if state.package_field("loaders") is .Table(loaders) { state.heap.append(loaders, loader) }
+}
+
+/// `package.loaded`. All libraries are in there too, so that `require("math")` works.
+pub fn State.loaded_modules(mut state: State) -> TableId {
+    let key = state.heap.text_value(LOADED)
+    if state.heap.get(state.registry, key) is .Table(id) { return id }
+    let loaded = state.heap.new_table(0)
+    state.heap.set(state.registry, key, .Table(loaded))
+    loaded
+}
+
+/// `package[name]`, also if the script has another `package` by now.
+pub fn State.package_field(mut state: State, name: str) -> Value {
+    let package = state.heap.text_value(PACKAGE)
+    let .Table(id) = state.heap.get(state.registry, package) else { return .Nil }
+    let key = state.heap.text_value(name)
+    state.heap.get(id, key)
+}
+
+pub fn ModuleFunction.run(function: ModuleFunction, mut state: State) fails { Error } {
+    match function {
+        .FindPreloaded => {
+            let name = state.text(1)?
+            let .Table(preload) = state.package_field("preload") else { fail state.error("'package.preload' must be a table") }
+            let found = state.heap.get(preload, .Text(name))
+            if !found.is_nil() { return state.give(found) }
+            let shown = state.shown_text(name)
+            state.give_text("\n\tno field package.preload['$shown']")
+        }
+        // The module finds in the global variables what it doesn't have itself.
+        .SeeAll => {
+            let table = state.table(1)?
+            let metatable = state.heap.metatable_of(.Table(table))
+            if metatable == NO_TABLE {
+                metatable = state.heap.new_table(0)
+                state.heap.set_metatable(.Table(table), metatable)
+            }
+            state.heap.set(metatable, .Text(Event.Index.name()), .Table(state.globals))
+        }
+    }
+}
+
+/// A text as a `str`, for a message.
+priv fn State.shown_text(state: State, text: TextId) -> str { std.text.from_utf8_lossy(state.heap.text_bytes(text)) }
+
+// ---- require ----
+//
+// From here on functions of the script get called, and those may throw things away or start the garbage
+// collector. So nothing is kept in a local variable across a call: the name is safe as our argument, and the
+// tables are looked up again.
+
+priv fn Vm.require_module<World>(mut vm: Vm<World>) fails { Error } {
+    let name = vm.state.text(1)?
+    let shown = vm.state.shown_text(name)
+    let before = vm.state.heap.get(vm.state.loaded_modules(), .Text(name))
+    if before == BEING_LOADED { fail vm.state.error("loop or previous error loading module '$shown'") }
+    if before.is_true() { return vm.state.give(before) }
+
+    let make = vm.find_module(name)?
+    vm.state.heap.set(vm.state.loaded_modules(), .Text(name), BEING_LOADED)
+    let made = vm.call_for_one(make, [.Text(name)])?
+    let loaded = vm.state.loaded_modules()
+    // A module may also have put itself there, as `module` does. If it did neither, `true` says that it ran.
+    if !made.is_nil() { vm.state.heap.set(loaded, .Text(name), made) }
+    else if vm.state.heap.get(loaded, .Text(name)) == BEING_LOADED { vm.state.heap.set(loaded, .Text(name), .Bool(true)) }
+    vm.state.give(vm.state.heap.get(loaded, .Text(name)))
+}
+
+/// Asks the functions in `package.loaders`, one after the other, for the function that makes a module.
+priv fn Vm.find_module<World>(mut vm: Vm<World>, name: TextId) -> Value fails { Error } {
+    // What the ones that didn't find it have said.
+    let messages = std.bytes.Bytes.new()
+    let i = 1.0
+    loop {
+        let .Table(loaders) = vm.state.package_field("loaders") else { fail vm.state.error("'package.loaders' must be a table") }
+        let loader = vm.state.heap.get(loaders, .Number(i))
+        if loader.is_nil() {
+            let shown = vm.state.shown_text(name)
+            fail vm.state.error("module '$shown' not found:${messages.into_str_lossy()}")
+        }
+        let answer = vm.call_for_one(loader, [.Text(name)])?
+        if answer is .Function(_) | .Native(_) { return answer }
+        if answer is .Text(_) | .Number(_) { vm.state.heap.push_shown(answer, mut messages) }
+        i += 1.0
+    }
+}
+
+// ---- module ----
+
+/// `module(name, ...)`: makes a table for the module, and lets the function that called us use it for its global
+/// variables. So `function sword() end` in that file puts `sword` in the module.
+///
+/// Every further argument is a function that gets the table, such as `package.seeall`.
+priv fn Vm.begin_module<World>(mut vm: Vm<World>) fails { Error } {
+    let name = vm.state.text(1)?
+    let table = vm.state.module_table(name)?
+    let shown = vm.state.shown_text(name)
+    if vm.state.heap.get(table, vm.state.heap.text_value("_NAME")).is_nil() {
+        // For "game.weapons.sword" the package is "game.weapons.".
+        let end = (try shown.rfind("."))
+        let package = vm.state.heap.text_value(if end is .Ok(dot) { shown[0..dot + 1] } else { "" })
+        vm.state.heap.set_field(table, "_M", .Table(table))
+        vm.state.heap.set_field(table, "_NAME", .Text(name))
+        vm.state.heap.set_field(table, "_PACKAGE", package)
+    }
+
+    let caller = vm.state.thread.frame()
+    if caller.kind != .Script { fail vm.state.error("'module' not called from a Lua function") }
+    vm.state.heap.functions.items[caller.function.index].globals = table
+
+    // From here on the name isn't needed any more, and in its place the table is safe.
+    vm.state.set_argument(1, .Table(table))
+    for i in 2..=vm.state.argument_count() { let _ = vm.call_for_one(vm.state.argument(i), [.Table(table)])? }
+}
+
+/// The table of a module: from `package.loaded`, or the global variable of that name. For "game.weapons"
+/// that is the field `weapons` of the table `game`. What is missing gets made.
+priv fn State.module_table(mut state: State, name: TextId) -> TableId fails { Error } {
+    let loaded = state.loaded_modules()
+    if state.heap.get(loaded, .Text(name)) is .Table(id) { return id }
+    let table = state.globals
+    let shown = state.shown_text(name)
+    for part in shown.split(".") {
+        let key = state.heap.text_value(part)
+        match state.heap.get(table, key) {
+            .Table(id) => table = id
+            .Nil => {
+                let new = state.heap.new_table(0)
+                state.heap.set(table, key, .Table(new))
+                table = new
+            }
+            _ => fail state.error("name conflict for module '$shown'")
+        }
+    }
+    state.heap.set(loaded, .Text(name), .Table(table))
+    table
+}
+
+// ---- load ----
+
+/// `load(script, name, mode, environment)`. The script is a text, or a function that gives it piece by piece.
+/// Like `loadstring`, it answers nil and a message if there is a mistake in the script.
+priv fn Vm.load_script<World>(mut vm: Vm<World>) fails { Error } {
+    if !vm.state.argument(2).is_nil() { let _ = vm.state.text(2)? }
+    let allows_text = vm.state.argument(3).is_nil() || contains_byte(vm.state.heap.text_bytes(vm.state.text(3)?), 't')
+    if !vm.state.argument(4).is_nil() { let _ = vm.state.table(4)? }
+
+    let default_name = "=(load)"
+    if vm.state.argument(1) is .Text(_) | .Number(_) {
+        default_name = vm.state.shown_text(vm.state.text(1)?)
+    } else {
+        let _ = vm.state.function(1)?
+        match (try vm.read_script()) {
+            // As an argument, the text is safe from the garbage collector.
+            .Ok(source) => {
+                let text = vm.state.heap.text_value(source)
+                vm.state.set_argument(1, text)
+            }
+            .Err(error) => {
+                if error.is_limit { fail error }
+                vm.state.give(.Nil)
+                return vm.state.give(error.value)
+            }
+        }
+    }
+    // "b" asks for a compiled script, and we don't have those.
+    if !allows_text {
+        vm.state.give(.Nil)
+        return vm.state.give_text("attempt to load chunk with wrong mode")
+    }
+    let globals = if vm.state.argument(4).is_nil() { vm.state.globals } else { vm.state.table(4)? }
+    let name = if vm.state.argument(2).is_nil() { vm.state.heap.text(default_name) } else { vm.state.text(2)? }
+    vm.state.give_loaded(vm.state.text(1)?, name, globals)
+}
+
+/// Calls the function in argument 1 until it gives nil or an empty text, and joins the pieces.
+priv fn Vm.read_script<World>(mut vm: Vm<World>) -> std.bytes.Bytes fails { Error } {
+    let source = std.bytes.Bytes.new()
+    loop {
+        match vm.call_for_one(vm.state.argument(1), [])? {
+            .Nil => return source
+            .Text(id) => {
+                let piece = vm.state.heap.text_bytes(id)
+                if piece.len() == 0 { return source }
+                vm.state.check_room(source.len() + piece.len())?
+                source.push_bytes(piece)
+            }
+            .Number(n) => push_number(mut source, n)
+            _ => fail Error { value: vm.state.heap.text_value("reader function must return a string") }
+        }
+    }
+}
+
+priv fn contains_byte(bytes: [u8], wanted: u8) -> bool {
+    for byte in bytes { if byte == wanted { return true } }
+    false
+}

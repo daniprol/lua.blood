@@ -1,0 +1,41 @@
+/// The part of the `coroutine` library that only makes coroutines or asks about them.
+///
+///     co = coroutine.create(function() coroutine.yield(1) end)
+///     coroutine.status(co)          suspended
+///     next_one = coroutine.wrap(f)  a function that resumes f each time that it's called
+///
+/// `resume` and `yield` decide what runs next. They are in `control.blood`, and what they do to the threads is
+/// in `run/coroutine.blood`.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum CoroutineFunction { Create, Wrap, Status, Running, IsYieldable }
+
+pub fn State.install_coroutine(mut state: State) {
+    state.install("coroutine", [
+        ("create", .Builtin(.Coroutine(.Create))), ("wrap", .Builtin(.Coroutine(.Wrap)))
+        ("status", .Builtin(.Coroutine(.Status))), ("running", .Builtin(.Coroutine(.Running)))
+        ("isyieldable", .Builtin(.Coroutine(.IsYieldable)))
+    ])
+}
+
+pub fn CoroutineFunction.run(function: CoroutineFunction, mut state: State) fails { Error } {
+    match function {
+        .Create => {
+            let start = state.function(1)?
+            state.give(.Coroutine(state.heap.new_coroutine(start, false)))
+        }
+        .Wrap => {
+            let start = state.function(1)?
+            let id = state.heap.new_coroutine(start, true)
+            state.give(state.heap.new_native("wrap", .Control(.Wrapped), [.Coroutine(id)]))
+        }
+        .Status => {
+            let .Coroutine(id) = state.argument(1) else { fail state.argument_error(1, "coroutine expected") }
+            state.give_text(state.heap.coroutines.items[id.index].status.name())
+        }
+        // The main script is number 0. For that Lua 5.1 answers nil.
+        .Running => state.give(if state.current.index == 0 { .Nil } else { .Coroutine(state.current) })
+        .IsYieldable => state.give(.Bool(state.can_yield()))
+    }
+}
