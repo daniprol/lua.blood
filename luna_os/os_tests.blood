@@ -81,9 +81,6 @@ test "dofile and loadfile" {
     ])? }
 }
 
-/// As the core makes it, but without its loader for modules that the program adds.
-const PACKAGE: str = "package = { loaded = {}, loaders = { function(name) if name == 'inside' then return function() return 'from inside' end end return '\\n\\tnot inside' end } }"
-
 test "require finds files" {
     provide { std.sys.Host } {
         let folder = std.r#test.TempDir.with_prefix("luna")?
@@ -96,7 +93,7 @@ test "require finds files" {
         ] { std.sys.Fs.write_atomic("${folder.path()}/$name", text)? }
 
         let vm = luna.Vm.new(())
-        vm.run(PACKAGE, "=package")?
+        vm.run("package.preload.inside = function() return 'from inside' end", "=preload")?
         install(mut vm)
         vm.set_global("dir", folder.path().clone())?
         vm.run_with("
@@ -111,7 +108,7 @@ test "require finds files" {
         ", "main.lua") { mut vm => answer(mut vm) }?
         let dir = folder.path().clone()
         for (name, expected) in [
-            ("missing", "module 'nothing' not found:\n\tnot inside\n\tno file '$dir/nothing.lua'")
+            ("missing", "module 'nothing' not found:\n\tno field package.preload['nothing']\n\tno file '$dir/nothing.lua'")
             ("broken", "/broken.lua:1: unexpected symbol near '<eof>'")
         ] {
             let got: str = vm.global(name)?

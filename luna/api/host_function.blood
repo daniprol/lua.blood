@@ -15,12 +15,26 @@
 /// If all arguments and the result have simple types, let the compiler write this; see `derive.blood`.
 namespace luna
 
-/// Argument `i`, counted from 1, as a Blood value.
+/// Argument `i`, counted from 1, as a Blood value. As everywhere in Lua, a number may stand for a text, and a text
+/// such as "10" for a number.
 pub fn Vm.arg<T: FromLua, World>(mut vm: Vm<World>, i: u64) -> T from {} fails { Error } {
     let converted: Result<T, Wrong> = try FromLua.from_lua(vm.state.argument(i), vm.state.heap)
     match move converted {
         .Ok(x) => x
-        .Err(wrong) => fail vm.bad_argument(i, wrong.text)
+        .Err(wrong) => {
+            let other = vm.state.heap.other_form(vm.state.argument(i))
+            let second_try: Result<T, Wrong> = try FromLua.from_lua(other, vm.state.heap)
+            match move second_try { .Ok(x) => x, .Err(_) => fail vm.bad_argument(i, wrong.text) }
+        }
+    }
+}
+
+/// A number as a text, and a text that looks like a number as that. Anything else stays as it is.
+priv fn Heap.other_form(mut heap: Heap, v: Value) -> Value {
+    match v {
+        .Number(_) => heap.show(v)
+        .Text(_) => if heap.to_number(v) is .Some(n) { .Number(n) } else { v }
+        _ => v
     }
 }
 

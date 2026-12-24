@@ -4,6 +4,8 @@
 namespace luna_os
 
 fn install_os<World>(mut vm: luna.Vm<World>) {
+    // Making the table like this also lets `require("os")` find it.
+    let _ = vm.state.library_table("os")
     for name in ["clock", "date", "getenv", "remove", "rename", "time", "tmpname"] { vm.allow("os.$name") }
     vm.register("os.difftime") { mut vm => try {
         let (later, earlier): (f64, Option<f64>) = (vm.arg(1)?, vm.arg(2)?)
@@ -60,16 +62,15 @@ fn rename<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs } fails { luna.Error
     match (try std.sys.Fs.rename(from, to)) { .Ok(_) => vm.give(true)?, .Err(error) => give_failure(mut vm, from, error)? }
 }
 
-/// `os.tmpname()`: the name of a new, empty file.
-fn temporary_name<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+/// Makes a new, empty file, and answers its name.
+fn make_temporary_file<World>(mut vm: luna.Vm<World>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { luna.Error } {
     let folder = std.sys.Env.var("TMPDIR") ?? "/tmp"
     for attempt in 0..100 {
         // The time makes a good guess. `.CreateNew` refuses if some other program was faster.
         let path = "$folder/lua_${std.sys.Clock.wall().ns}_$attempt"
         if (try std.sys.Fs.open(path, .CreateNew)) is .Ok(file) {
             std.sys.Fs.close_quiet(move file)
-            vm.give(path)?
-            return
+            return path
         }
     }
     fail vm.fault("unable to generate a unique filename")
@@ -87,7 +88,7 @@ fn time<World>(mut vm: luna.Vm<World>) needs { std.sys.Clock } fails { luna.Erro
         return
     }
     let table = vm.state.table(1)?
-    let (year, month, day) = (date_field(mut vm, table, "year", .None)?, date_field(mut vm, table, "month", .None)?, date_field(mut vm, table, "day", .None)?)
+    let (day, month, year) = (date_field(mut vm, table, "day", .None)?, date_field(mut vm, table, "month", .None)?, date_field(mut vm, table, "year", .None)?)
     let (hour, minute, second) = (date_field(mut vm, table, "hour", .Some(12))?, date_field(mut vm, table, "min", .Some(0))?, date_field(mut vm, table, "sec", .Some(0))?)
     let seconds = seconds_of(year, month, day) + hour * 3600 + minute * 60 + second
     if std.num.max(seconds, -seconds) > FARTHEST.to_i64() { vm.give(luna.Value.Nil)?; return }

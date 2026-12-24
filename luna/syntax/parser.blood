@@ -22,6 +22,8 @@ pub struct Parser {
     pub lexer: Lexer
     /// The token to look at now.
     pub token: Token
+    /// The line of the token before it.
+    pub line_before: u32 = 1
     /// The one after it, if somebody has asked for it already; see `peek`.
     priv next: Option<Token> = .None
     priv chunk: str
@@ -58,6 +60,7 @@ pub fn parse(source: [u8], chunk: str) -> Tree fails { SyntaxError } {
 
 /// Goes to the next token.
 pub fn Parser.advance(mut parser: Parser) fails { SyntaxError } {
+    parser.line_before = parser.token.line
     let next = std.mem.replace(mut parser.next, .None)
     parser.token = match move next {
         .Some(token) => token

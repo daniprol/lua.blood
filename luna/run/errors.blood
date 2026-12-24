@@ -44,7 +44,7 @@ pub fn State.stack_overflow(mut state: State) -> Error { state.error("stack over
 pub fn State.out_of_memory(state: State) -> Error { Error { value: .Text(OUT_OF_MEMORY), is_limit: true } }
 
 /// The heap makes this text at the start, after the names of the events. When memory is out, it's too late.
-pub const OUT_OF_MEMORY: TextId = TextId { index: 21 }
+pub const OUT_OF_MEMORY: TextId = TextId { index: 22 }
 pub const OUT_OF_MEMORY_MESSAGE: str = "not enough memory"
 
 @cold
@@ -128,6 +128,9 @@ priv fn constant_name(prototype: Prototype, constant: u16, heap: Heap) -> str {
 
 /// The last instruction before `end` that writes `register`. It goes through the code from the start and
 /// follows jumps forward, because code that is jumped over didn't write anything.
+///
+/// In `(f or g)()` nobody knows here whether the value came from `f` or from `g`. So if there's a jump that may or
+/// may not go over a write, the answer is `.None`.
 priv fn last_write(prototype: Prototype, end: u32, register: u16) -> Option<u32> {
     let found: Option<u32> = .None
     let at: u32 = 0
@@ -135,7 +138,12 @@ priv fn last_write(prototype: Prototype, end: u32, register: u16) -> Option<u32>
         let instruction = prototype.code[at]
         if instruction.writes(register) { found = .Some(at) }
         let target = instruction.jump_target()
-        at = if target is .Some(t) && t.to_u32() > at && t.to_u32() <= end { t.to_u32() } else { at + 1 }
+        if target is .Some(t) && t.to_u32() > at && t.to_u32() <= end {
+            if !(instruction is .Jump { .. }) {
+                for skipped in at + 1..t.to_u32() { if prototype.code[skipped].writes(register) { found = .None } }
+            }
+            at = t.to_u32()
+        } else { at += 1 }
     }
     found
 }

@@ -43,15 +43,21 @@ pub fn State.collect_or_fail(mut state: State) fails { Error } {
     if state.heap.bytes > state.max_bytes { fail state.out_of_memory() }
 }
 
-/// Refuses to make something of `size` bytes if that would exceed the memory limit. Whoever makes something
+/// No text may be longer than 2 GB, whatever the memory limit is. LuaJIT has the same rule.
+const LONGEST_TEXT: u64 = 1 << 31
+
+/// Refuses to make a text of `size` bytes if that would exceed the memory limit. Whoever makes something
 /// whose size a script decides, such as `string.rep`, has to ask first.
-pub fn State.check_room(state: State, size: u64) fails { Error } {
+pub fn State.check_room(mut state: State, size: u64) fails { Error } {
+    // Nothing was made yet, and no limit of the host is in question. So `pcall` may catch this one.
+    if size > LONGEST_TEXT { fail state.error("string length overflow") }
     if size > state.max_bytes || state.heap.bytes + size > state.max_bytes * 2 { fail state.out_of_memory() }
 }
 
 /// Collects garbage now.
 pub fn State.collect(mut state: State) {
     let marking = Marking {}
+    state.heap.files_reached.truncate(0)
     state.mark_roots(mut marking)
     while marking.to_visit.try_pop() is .Some(object) { state.visit(object, mut marking) }
     for weak in marking.weak { state.heap.clear_weak(weak) }
@@ -98,9 +104,16 @@ priv fn Heap.mark(mut heap: Heap, v: Value, mut marking: Marking) {
         .Native(id) => blacken(mut heap.natives.marks[id.index])
         .Coroutine(id) => blacken(mut heap.coroutines.marks[id.index])
         .Cell(id) => blacken(mut heap.cells.marks[id.index])
-        .Nil | .Bool(_) | .Number(_) | .Object(_) => false
+        .Object(object) => { if heap.file_kind == .Some(object.kind) { heap.note_file(object.id) }; false }
+        .Nil | .Bool(_) | .Number(_) => false
     }
     if is_new { marking.to_visit.push(v) }
+}
+
+@cold
+priv fn Heap.note_file(mut heap: Heap, id: u32) {
+    while heap.files_reached.len() <= id.to_u64() { heap.files_reached.push(false) }
+    heap.files_reached[id] = true
 }
 
 priv fn Heap.mark_table(mut heap: Heap, table: TableId, mut marking: Marking) {
@@ -136,6 +149,7 @@ priv fn State.visit(mut state: State, object: Value, mut marking: Marking) {
         .Coroutine(id) => {
             let i = id.index
             state.heap.mark(state.heap.coroutines.items[i].start, mut marking)
+            state.heap.mark_table(state.heap.coroutines.items[i].globals, mut marking)
             state.heap.mark(.Coroutine(state.heap.coroutines.items[i].resumer), mut marking)
             let used = state.heap.coroutines.items[i].thread.used()
             for n in 0..used { state.heap.mark(state.heap.coroutines.items[i].thread.stack[n], mut marking) }

@@ -5,8 +5,10 @@
 namespace luna_os
 
 fn install_io<World>(mut vm: luna.Vm<World>) {
+    let library = vm.state.library_table("io")
     let file = vm.new_kind("FILE*")
     vm.streams.kind = file
+    vm.state.heap.file_kind = .Some(file)
     vm.streams.list = [luna.Stream.new(0, .Read), luna.Stream.new(1, .Write), luna.Stream.new(2, .Write)]
     vm.streams.list[luna.STDERR].buffering = .None
 
@@ -19,7 +21,7 @@ fn install_io<World>(mut vm: luna.Vm<World>) {
     vm.register("io.output") { mut vm => try { default_file(mut vm, vm.streams.output)? } }
     vm.register("io.type") { mut vm => type_of_file(mut vm) }
     vm.register("io.popen") { mut vm => .Err(vm.fault("'popen' not supported")) }
-    vm.register("io.tmpfile") { mut vm => .Err(vm.fault("'tmpfile' not supported; use os.tmpname")) }
+    vm.allow("io.tmpfile")
 
     vm.allow_method(file, "close")
     vm.allow_method(file, "seek")
@@ -49,7 +51,6 @@ fn install_io<World>(mut vm: luna.Vm<World>) {
     vm.method(file, "lines") { mut vm => try { let id = open_file_arg(mut vm)?; give_lines(mut vm, id, false, 2)? } }
 
     for (name, id) in [("stdin", luna.STDIN), ("stdout", luna.STDOUT), ("stderr", luna.STDERR)] {
-        let library = vm.state.library_table("io")
         vm.state.heap.set_field(library, name, .Object(luna.Object { kind: file, id }))
     }
 }
@@ -79,24 +80,39 @@ fn type_of_file<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> {
 // ---- Opening and closing ----
 
 /// `io.open(path, mode)`
-fn open_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs } fails { luna.Error } {
+fn open_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
     let path: str = vm.arg(1)?
     let mode: Option<str> = vm.arg(2)?
-    match (try open_stream(path, mode ?? "r")) {
+    match (try open_for_script(mut vm, path, mode ?? "r")) {
         .Ok(stream) => { let id = add_stream(mut vm, move stream); give_file(mut vm, id)? }
         .Err(error) => give_failure(mut vm, path, error)?
     }
 }
 
+/// `io.tmpfile()`: a file that is gone when it's closed.
+fn open_temporary_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+    let path = make_temporary_file(mut vm)?
+    match (try open_for_script(mut vm, path, "w+")) {
+        .Ok(stream) => {
+            // The system keeps the contents of a file without a name until it's closed, also if the program crashes.
+            std.sys.Fs.remove(path) catch { e => fail vm.fault("$e") }
+            let id = add_stream(mut vm, move stream)
+            give_file(mut vm, id)?
+        }
+        .Err(error) => give_failure(mut vm, path, error)?
+    }
+}
+
 fn add_stream<World>(mut vm: luna.Vm<World>, move stream: luna.Stream) -> u32 {
+    stream.opened_at = vm.state.collections
     vm.streams.list.push(move stream)
     (vm.streams.list.len() - 1).to_u32()
 }
 
 /// Opens the file whose name is argument 1. If that fails, it's an error for the script, and not a nil.
-fn open_or_fail<World>(mut vm: luna.Vm<World>, mode: str) -> u32 needs { std.sys.Fs } fails { luna.Error } {
+fn open_or_fail<World>(mut vm: luna.Vm<World>, mode: str) -> u32 needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
     let path: str = vm.arg(1)?
-    match (try open_stream(path, mode)) {
+    match (try open_for_script(mut vm, path, mode)) {
         .Ok(stream) => add_stream(mut vm, move stream)
         .Err(error) => fail vm.bad_argument(1, "$path: ${error.kind.message()}")
     }
@@ -107,14 +123,39 @@ fn open_or_fail<World>(mut vm: luna.Vm<World>, mode: str) -> u32 needs { std.sys
 fn default_file<World>(mut vm: luna.Vm<World>, current: u32) fails { luna.Error } {
     match vm.state.argument(1) {
         .Nil => give_file(mut vm, current)?
-        .Text(_) => vm.ask_host()
+        .Text(_) | .Number(_) => vm.ask_host()
         _ => { let id = vm.object_arg(1, vm.streams.kind)?; set_default(mut vm, id, vm.called() == "io.input")? }
     }
 }
 
-fn open_default<World>(mut vm: luna.Vm<World>, is_input: bool) needs { std.sys.Fs } fails { luna.Error } {
+fn open_default<World>(mut vm: luna.Vm<World>, is_input: bool) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
     let id = open_or_fail(mut vm, if is_input { "r" } else { "w" })?
     set_default(mut vm, id, is_input)?
+}
+
+/// Many scripts leave closing files to the garbage collector. If there are too many open files, let it run now.
+fn open_for_script<World>(mut vm: luna.Vm<World>, path: str, mode: str) -> luna.Stream needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    match (try open_stream(path, mode)) {
+        .Ok(stream) => return move stream
+        .Err(error) => if number_of(error.kind) != std.os.EMFILE { fail error }
+    }
+    vm.state.collect()
+    close_lost_files(mut vm)
+    open_stream(path, mode)?
+}
+
+/// Closes the files that no script can reach any more, if garbage was collected since the last time.
+fn close_lost_files<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } {
+    let now = vm.state.collections
+    if vm.streams.checked_at == now { return }
+    vm.streams.checked_at = now
+    for id in luna.STDERR + 1..vm.streams.list.len().to_u32() {
+        let is_reached = id.to_u64() < vm.state.heap.files_reached.len() && vm.state.heap.files_reached[id]
+        let is_default = id == vm.streams.input || id == vm.streams.output
+        if is_reached || is_default || !vm.streams.list[id].is_open || vm.streams.list[id].opened_at == now { continue }
+        // Nobody is there who could be told about a failure.
+        let _ = try close_stream(mut vm.streams.list[id])
+    }
 }
 
 fn set_default<World>(mut vm: luna.Vm<World>, id: u32, is_input: bool) fails { luna.Error } {
@@ -217,7 +258,7 @@ fn give_lines<World>(mut vm: luna.Vm<World>, id: u32, closes: bool, first: u64) 
 }
 
 /// `io.lines(path)`
-fn lines_of_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs } fails { luna.Error } {
+fn lines_of_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
     let id = open_or_fail(mut vm, "r")?
     give_lines(mut vm, id, true, 2)?
 }

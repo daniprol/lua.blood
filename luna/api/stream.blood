@@ -21,6 +21,8 @@ pub struct Streams {
     pub list: Vec<Stream> = []
     /// Which kind of object files are.
     pub kind: u32 = 0
+    /// `State.collections` when `luna_os` last looked for files that no script can reach any more.
+    pub checked_at: u64 = 0
     /// What `io.read` and `io.write` use.
     pub input: u32 = STDIN
     pub output: u32 = STDOUT
@@ -32,6 +34,8 @@ pub const STDERR: u32 = 2
 
 pub struct Stream {
     pub is_open: bool = true
+    /// `State.collections` when it was opened. Only a collection after that says whether it's still in use.
+    pub opened_at: u64 = 0
     /// The number that the operating system gave it.
     pub handle: i32
     pub can_read: bool

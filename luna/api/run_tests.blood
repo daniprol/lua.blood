@@ -54,7 +54,7 @@ test "errors have the file and the line" {
         ("\nif x then", "game.lua:2: 'end' expected near '<eof>'")
         ("error('plain', 0)", "plain")
         ("error(setmetatable({}, { __tostring = function() return 'an object' end }))", "an object")
-        ("error(12)", "12")
+        ("error(12)", "game.lua:1: 12")
         ("nothing()", "game.lua:1: attempt to call global 'nothing' (a nil value)")
     ]
     for case in cases {

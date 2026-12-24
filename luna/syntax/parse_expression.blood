@@ -77,11 +77,11 @@ priv fn parse_operators(mut parser: Parser, limit: u8) -> Expression fails { Syn
     let left = parse_operand(mut parser)?
     while joint_of(parser.token.kind) is .Some((joint, strength)) {
         if strength.left <= limit { break }
-        let line = parser.token.line
         parser.advance()?
         let right = parse_operators(mut parser, strength.right)?
         parser.lengthen_chain()?
-        left = Expression { line, kind: join(joint, move left, move right) }
+        // If the operator fails, real Lua reports the line where its right side ends.
+        left = Expression { line: parser.line_before, kind: join(joint, move left, move right) }
     }
     parser.end_chain(chain_before)
     parser.leave()

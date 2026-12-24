@@ -6,7 +6,7 @@ namespace luna
 
 @derive(Copy, Eq)
 pub enum BaseFunction {
-    Assert, CollectGarbage, ErrorFunction, GetFenv, GetMetatable, Ipairs, LoadString, Next, NextIndex
+    Assert, CollectGarbage, ErrorFunction, GcInfo, GetFenv, GetMetatable, LoadString, NewProxy, Next, NextIndex
     RawEqual, RawGet, RawLen, RawSet, Select, SetFenv, SetMetatable, ToNumber, Type, Unpack
 }
 
@@ -19,12 +19,9 @@ pub fn State.install_base(mut state: State) {
         ("rawset", .Builtin(.Base(.RawSet))), ("select", .Builtin(.Base(.Select))), ("setfenv", .Builtin(.Base(.SetFenv)))
         ("setmetatable", .Builtin(.Base(.SetMetatable))), ("tonumber", .Builtin(.Base(.ToNumber)))
         ("type", .Builtin(.Base(.Type))), ("unpack", .Builtin(.Base(.Unpack)))
-        ("loadstring", .Builtin(.Base(.LoadString)))
+        ("loadstring", .Builtin(.Base(.LoadString))), ("newproxy", .Builtin(.Base(.NewProxy)))
+        ("gcinfo", .Builtin(.Base(.GcInfo)))
     ])
-    // `ipairs(t)` answers a function that a `for` loop calls. Make that one once and keep it.
-    let next_index = state.heap.new_native("ipairs_next", .Builtin(.Base(.NextIndex)), [])
-    let ipairs = state.heap.new_native("ipairs", .Builtin(.Base(.Ipairs)), [next_index])
-    state.heap.set_field(state.globals, "ipairs", ipairs)
     state.set_global_field("_G", .Table(state.globals))
     let version = state.heap.text_value("Lua 5.1")
     state.set_global_field("_VERSION", version)
@@ -37,24 +34,19 @@ pub fn BaseFunction.run(function: BaseFunction, mut state: State) fails { Error 
         .Assert => state.assert_true()?
         .CollectGarbage => state.collect_garbage()?
         .ErrorFunction => state.raise_error()?
+        // What `collectgarbage("count")` was called before Lua 5.1.
+        .GcInfo => state.give_number(std.f64.floor(state.heap.bytes.to_f64() / 1024.0))
         .GetFenv => state.get_environment()?
         .GetMetatable => {
             let metatable = state.heap.metatable_of(state.any(1)?)
             state.give(if metatable == NO_TABLE { .Nil } else { state.visible_metatable(metatable) })
-        }
-        .Ipairs => {
-            // Three values for the loop: the function that finds the next item, the table, and where to start.
-            let table = state.table(1)?
-            let next = state.heap.natives.items[state.call.native.index].kept[0]
-            state.give(next)
-            state.give(.Table(table))
-            state.give(.Number(0.0))
         }
         .LoadString => {
             let source = state.text(1)?
             let name = if state.argument(2).is_nil() { source } else { state.text(2)? }
             state.give_loaded(source, name, state.globals)
         }
+        .NewProxy => state.new_proxy()?
         .Next => {
             let table = state.table(1)?
             let entry = state.heap.tables.items[table.index].next(state.argument(2))
@@ -110,7 +102,10 @@ priv fn State.assert_true(mut state: State) fails { Error } {
     }
     match state.argument(2) {
         .Nil => fail state.error("assertion failed!")
-        .Text(id) => fail Error { value: .Text(state.with_position(state.heap.text_bytes(id).to_vec())) }
+        .Text(_) | .Number(_) => {
+            let message = state.text(2)?
+            fail Error { value: .Text(state.with_position(state.heap.text_bytes(message).to_vec())) }
+        }
         // Any other value goes to `pcall` as it is.
         value => fail Error { value }
     }
@@ -120,10 +115,10 @@ priv fn State.assert_true(mut state: State) fails { Error } {
 priv fn State.raise_error(mut state: State) fails { Error } {
     let level = state.integer_or(2, 1)?
     let value = state.argument(1)
-    if value is .Text(id) && level > 0 {
+    if value is .Text(_) | .Number(_) && level > 0 {
         let bytes = std.bytes.Bytes.new()
         bytes.push_str(state.position(level.to_u64()))
-        bytes.push_bytes(state.heap.text_bytes(id))
+        state.heap.push_shown(value, mut bytes)
         fail Error { value: state.heap.text_value(bytes) }
     }
     fail Error { value }
@@ -300,13 +295,35 @@ pub fn State.give_loaded(mut state: State, source: TextId, name: TextId, globals
     }
 }
 
+// ---- Proxies ----
+
+/// `newproxy(true)`: an empty object with a metatable of its own. `newproxy(other)` shares the one of `other`, and
+/// `newproxy()` has none. In Lua 5.1 this is how a script gets a `__len` that `#` respects.
+priv fn State.new_proxy(mut state: State) fails { Error } {
+    let kind: u32 = match state.argument(1) {
+        .Nil | .Bool(false) => NO_KIND
+        .Bool(true) => {
+            let metatable = state.heap.new_table(0)
+            state.heap.kind_metatables.push(metatable)
+            let new = (state.heap.kind_metatables.len() - 1).to_u32()
+            state.heap.proxy_kinds.push(new)
+            new
+        }
+        // Not for the objects of the host: a script could make up one that doesn't exist.
+        .Object(other) if state.heap.proxy_kinds.contains(other.kind) => other.kind
+        _ => fail state.argument_error(1, "boolean or proxy expected")
+    }
+    state.heap.proxies = state.heap.proxies.wrapping_add(1)
+    state.give(.Object(Object { kind, id: state.heap.proxies }))
+}
+
 // ---- Garbage ----
 
 priv fn State.collect_garbage(mut state: State) fails { Error } {
     let option = if state.argument(1).is_nil() { state.heap.text("collect") } else { state.text(1)? }
     let word = std.text.from_utf8_lossy(state.heap.text_bytes(option))
     match word {
-        "collect" => { state.collect(); state.give_number(0.0) }
+        "collect" => { state.forget_unused_registers(); state.collect(); state.give_number(0.0) }
         "count" => state.give_number(state.heap.bytes.to_f64() / 1024.0)
         "step" => { state.collect(); state.give(.Bool(true)) }
         "stop" => { state.collector_stopped = true; state.give_number(0.0) }
@@ -315,6 +332,14 @@ priv fn State.collect_garbage(mut state: State) fails { Error } {
         "setpause" | "setstepmul" => state.give_number(200.0)
         _ => fail state.argument_error(1, "invalid option '$word'")
     }
+}
+
+/// The registers above a call belong to nobody: the function could have used them itself. But they may still hold
+/// tables that the script has done with. A script that asks for a collection may look at what is left afterwards.
+priv fn State.forget_unused_registers(mut state: State) {
+    if state.register_of_call() is .None { return }
+    let end = state.call.first.to_u64() + state.argument_count()
+    for i in end..state.thread.used() { state.thread.stack[i] = .Nil }
 }
 
 /// How `tostring` shows a value, without metamethods.

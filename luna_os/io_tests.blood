@@ -155,6 +155,18 @@ test "what is written stays in order, and arrives before input is asked for" {
     }
 }
 
+test "files that the script forgot are closed, so that it can go on opening more" {
+    provide { std.sys.Host } { check_scripts([
+        "local kept = io.open(dir .. '/kept.txt', 'w')
+        for i = 1, 3000 do io.open(dir .. '/f.txt', 'w'):write('number ', i) end
+        collectgarbage() collectgarbage() io.open(dir .. '/other.txt', 'w'):close()
+        assert(io.open(dir .. '/f.txt'):read('*a') == 'number 3000')
+        assert(kept:write('still open') and kept:close())"
+        "local f = io.tmpfile() f:write('x', 1) f:seek('set') assert(f:read('*a') == 'x1') f:close()
+        assert(require('io') == io and require('os') == os and package.loaded.io == io)"
+    ])? }
+}
+
 test "file objects survive garbage collection" {
     provide { std.sys.Host } {
         let folder = std.r#test.TempDir.with_prefix("luna")?

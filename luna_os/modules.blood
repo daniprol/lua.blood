@@ -10,12 +10,10 @@ const DEFAULT_PATH: str = "./?.lua;./?/init.lua"
 fn install_modules<World>(mut vm: luna.Vm<World>) {
     vm.allow("loadfile")
     vm.allow("dofile")
-    // The core has `package` and a `require` for modules that the program adds itself. If it's there, it
-    // gets one more way to find a module.
-    let package: Option<luna.Value> = vm.global("package") catch { luna.Error { .. } => .None }
-    let .Some(.Table(id)) = package else { return }
-    let loaders: luna.Value = field_of(vm, id, "loaders")
-    let .Table(list) = loaders else { return }
+    // The core has `package` and a `require` for modules that the program adds itself. It gets one more way to
+    // find a module.
+    let id = vm.state.library_table("package")
+    let .Table(list) = vm.state.package_field("loaders") else { return }
     vm.allow("package.search_files")
     let search = field_of(vm, id, "search_files")
     vm.state.heap.set_field(id, "search_files", .Nil)
@@ -122,17 +120,14 @@ fn call_one<World>(mut vm: luna.Vm<World>, function: luna.Value, name: luna.Valu
 }
 
 fn package_table<World>(mut vm: luna.Vm<World>, name: str) -> luna.TableId fails { luna.Error } {
-    let package: luna.Value = vm.global("package")?
-    let field: luna.Value = if package is .Table(id) { field_of(vm, id, name) } else { .Nil }
-    let .Table(id) = field else { fail vm.fault("'package.$name' must be a table") }
+    let .Table(id) = vm.state.package_field(name) else { fail vm.fault("'package.$name' must be a table") }
     id
 }
 
 /// The loader for files: gives the function of the module, or a text that says where it looked.
 fn search_files<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
     let name: str = vm.arg(1)?
-    let package: luna.Value = vm.global("package")?
-    let path: luna.Value = if package is .Table(id) { field_of(vm, id, "path") } else { .Nil }
+    let path = vm.state.package_field("path")
     let .Text(_) = path else { fail vm.fault("'package.path' must be a string") }
     let places = ""
     for pattern in vm.explain(luna.Error { value: path }).split(";") {

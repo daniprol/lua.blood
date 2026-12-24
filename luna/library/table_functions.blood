@@ -143,9 +143,8 @@ priv fn State.table_concat(mut state: State) fails { Error } {
         // A range that is too long ends here, at the first key that isn't there.
         match state.heap.get(table, .Number(i.to_f64())) {
             .Text(id) => {
-                let text = state.heap.text_bytes(id)
-                state.check_room(bytes.len() + text.len())?
-                bytes.push_bytes(text)
+                state.check_room(bytes.len() + state.heap.text_bytes(id).len())?
+                bytes.push_bytes(state.heap.text_bytes(id))
             }
             .Number(n) => push_number(mut bytes, n)
             other => fail state.error("invalid value (${other.type_name()}) at index $i in table for 'concat'")
@@ -153,6 +152,7 @@ priv fn State.table_concat(mut state: State) fails { Error } {
         // Before adding 1, because `to` may be the largest number there is.
         if i == to { break }
         i += 1
+        state.check_room(bytes.len() + state.heap.text_bytes(separator).len())?
         bytes.push_bytes(state.heap.text_bytes(separator))
     }
     state.give_text(bytes)

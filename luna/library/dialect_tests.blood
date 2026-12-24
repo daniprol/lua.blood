@@ -1,0 +1,62 @@
+/// Which Lua this is: 5.1, with what LuaJIT and later versions added without breaking old scripts.
+namespace luna
+
+/// Each case is a script and what it returns. A script that doesn't compile gives the message.
+priv fn check_results(cases: Vec<(str, str)>) needs { std.test.Asserts } {
+    for case in cases {
+        let run = "local f, message = loadstring([==[${case.0}]==], '=t') if f then print(f()) else print(message) end"
+        check_scripts([(run, case.1.clone())])
+    }
+}
+
+test "the language has what LuaJIT added, and more" {
+    check_results([
+        ("do goto a end ::a:: return 1", "1")
+        ("for i = 1, 3 do if i < 3 then goto continue end do return i end ::continue:: end", "3")
+        ("local goto = 1 return goto", "1")
+        ("return '\\x41', '\\u{48}', 'a\\z  b'", "A\tH\tab")
+        ("return 7 // 2, -7 // 2", "3\t-4")
+        ("local a = 1;; return a", "1")
+        ("while true do break; local x = 1 end return 1", "1")
+        // Operators on bits exist only as functions, as in LuaJIT.
+        ("return 1 << 4", "t:1: unexpected symbol near '<'")
+        ("return bit.band(6, 3)", "2")
+    ])
+}
+
+test "numbers are those of Lua 5.1" {
+    check_results([
+        ("return 10 / 2", "5")
+        ("return 1e15 .. ' ' .. 2^63", "1e+15 9.2233720368548e+18")
+        ("return string.format('%.0f', 2^53 + 1)", "9007199254740992")
+        ("return 0.1 + 0.2, 1 / 0, -1 / 0, 1e100", "0.3\tinf\t-inf\t1e+100")
+    ])
+}
+
+test "the functions of Lua 5.1 are there, and take the arguments of later versions" {
+    check_results([
+        ("return type(setfenv), type(getfenv), unpack({ 1, 2 })", "function\tfunction\t1\t2")
+        ("return table.unpack({ 1 }), #table.move({ 1, 2 }, 1, 2, 2), table.pack(1, nil).n, rawlen({ 5 })", "1\t3\t2\t1")
+        ("return load('return x', 'c', 't', { x = 5 })()", "5")
+        ("return xpcall(function(a) return a end, print, 9)", "true\t9")
+        ("return ('a'):rep(3, ','), math.log(8, 2)", "a,a,a\t3")
+        ("return utf8.char(233)", "é")
+        ("return ('THE (quick) fox'):find('%f[%a]%a+%f[%A]')", "1\t3")
+        ("return _VERSION, jit", "Lua 5.1\tnil")
+    ])
+}
+
+test "tables may have __len and __pairs" {
+    check_results([
+        ("return #setmetatable({}, { __len = function() return 9 end })", "9")
+        ("for k in pairs(setmetatable({}, { __pairs = function() return next, { q = 1 } end })) do return k end", "q")
+    ])
+}
+
+test "a coroutine can yield from anywhere" {
+    check_results([
+        ("return coroutine.wrap(function() return pcall(coroutine.yield, 7) end)()", "7")
+        ("local m = setmetatable({}, { __index = function() return coroutine.yield(3) end }) return coroutine.wrap(function() return m.x end)()", "3")
+        ("return coroutine.wrap(function() for x in function() return coroutine.yield(4) end do end end)()", "4")
+    ])
+}

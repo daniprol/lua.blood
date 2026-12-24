@@ -6,15 +6,15 @@ pub enum Event {
     Index, NewIndex, Call
     Add, Subtract, Multiply, Divide, FloorDivide, Modulo, Power, Negate
     Concat, Length, Equal, Less, LessEqual
-    ToString, Metatable, Mode, Pairs, Name
+    ToString, Metatable, Mode, Pairs, Name, Ipairs
 }
 
 /// The heap makes these its first texts, so each has its position here as its id.
-pub const EVENT_NAMES: [str; 21] = [
+pub const EVENT_NAMES: [str; 22] = [
     "__index", "__newindex", "__call"
     "__add", "__sub", "__mul", "__div", "__idiv", "__mod", "__pow", "__unm"
     "__concat", "__len", "__eq", "__lt", "__le"
-    "__tostring", "__metatable", "__mode", "__pairs", "__name"
+    "__tostring", "__metatable", "__mode", "__pairs", "__name", "__ipairs"
 ]
 
 /// The text of its name, without a search. The compiler turns this `match` into a single addition.
@@ -23,7 +23,7 @@ pub fn Event.name(event: Event) -> TextId {
         .Index => 0, .NewIndex => 1, .Call => 2
         .Add => 3, .Subtract => 4, .Multiply => 5, .Divide => 6, .FloorDivide => 7, .Modulo => 8, .Power => 9, .Negate => 10
         .Concat => 11, .Length => 12, .Equal => 13, .Less => 14, .LessEqual => 15
-        .ToString => 16, .Metatable => 17, .Mode => 18, .Pairs => 19, .Name => 20
+        .ToString => 16, .Metatable => 17, .Mode => 18, .Pairs => 19, .Name => 20, .Ipairs => 21
     }
     TextId { index }
 }

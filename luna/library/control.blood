@@ -12,7 +12,7 @@ pub enum Control {
     /// The function that `coroutine.wrap` answers.
     Wrapped
     /// These call a metamethod, if there is one.
-    ToString, Pairs
+    ToString, Pairs, Ipairs
     /// These only sometimes need a function of the script; see `install_shortcut`.
     Format, Gsub
 }
@@ -21,11 +21,14 @@ pub fn State.install_control(mut state: State) {
     state.install("", [
         ("pcall", .Control(.Pcall)), ("xpcall", .Control(.Xpcall)), ("tostring", .Control(.ToString))
     ])
-    // `pairs(t)` answers `next`, which is there already.
+    // `pairs(t)` answers `next`, which is there already. `ipairs(t)` answers one that goes from 1 to 2 to 3.
     let name = state.heap.text_value("next")
     let next = state.heap.get(state.globals, name)
-    let pairs = state.heap.new_native("pairs", .Control(.Pairs), [next])
-    state.heap.set_field(state.globals, "pairs", pairs)
+    let next_index = state.heap.new_native("ipairs_next", .Builtin(.Base(.NextIndex)), [])
+    for (name, control, iterator) in [("pairs", Control.Pairs, next), ("ipairs", Control.Ipairs, next_index)] {
+        let function = state.heap.new_native(name, .Control(control), [iterator])
+        state.heap.set_field(state.globals, name, function)
+    }
     state.install("coroutine", [("resume", .Control(.Resume)), ("yield", .Control(.Yield))])
 }
 
@@ -53,17 +56,8 @@ pub fn Control.run(control: Control, mut state: State) -> Step fails { Error } {
             state.give(text)
             state.finish(then)?
         }
-        .Pairs => {
-            let value = state.argument(1)
-            let handler = state.heap.metamethod(value, .Pairs)
-            if !handler.is_nil() { return state.call_with(handler, [value], then)? }
-            let table = state.table(1)?
-            let next = state.heap.natives.items[state.call.native.index].kept[0]
-            state.give(next)
-            state.give(.Table(table))
-            state.give(.Nil)
-            state.finish(then)?
-        }
+        .Pairs => state.start_iterating(.Pairs, .Nil, then)?
+        .Ipairs => state.start_iterating(.Ipairs, .Number(0.0), then)?
         .Format => if state.format()? is .None { state.finish(then)? } else { state.call_kept(then)? }
         .Gsub => {
             if !state.can_gsub_alone() { return state.call_kept(then)? }
@@ -71,6 +65,20 @@ pub fn Control.run(control: Control, mut state: State) -> Step fails { Error } {
             state.finish(then)?
         }
     }
+}
+
+/// `pairs(t)` and `ipairs(t)` give three values for the loop: the function that finds the next entry, the table, and
+/// where to start. The metatable of `t` may have a function that gives others.
+priv fn State.start_iterating(mut state: State, event: Event, start: Value, then: Then) -> Step fails { Error } {
+    let value = state.argument(1)
+    let handler = state.heap.metamethod(value, event)
+    if !handler.is_nil() { return state.call_with(handler, [value], then)? }
+    let table = state.table(1)?
+    let next = state.heap.natives.items[state.call.native.index].kept[0]
+    state.give(next)
+    state.give(.Table(table))
+    state.give(start)
+    state.finish(then)?
 }
 
 /// Puts a faster function in front of one from `callback.blood`. The new one keeps the old one, and calls it

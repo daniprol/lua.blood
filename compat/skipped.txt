@@ -1,0 +1,20 @@
+# Checks of Lua's own test suite (tag v5-1-3) that luna can't or doesn't want to pass.
+# run.sh empties these lines before it runs the file. A bug in luna is no reason to skip: fix it instead.
+#
+#     file | lines | reason
+
+calls   | 243-246,271-285 | string.dump: luna has no binary chunks
+calls   | 249-250 | `load` calls its function until the end, also if the script is wrong from the start
+db      | 13-20,160-174,187-188,193,203,222,255-276,279-280,317-328,358-366,426,443-445,453-454,483 | debug.sethook: luna has no hooks
+db      | 181-182,211,214-215 | counts the hidden local variable `arg`, which functions with `...` don't have in luna
+db      | 228,230,235-237,243 | debug.getlocal: luna only shows variables that have a name
+db      | 335-344,372-373,414 | luna and LuaJIT don't show the calls that a tail call has replaced
+errors  | 39-41 | `;` alone is a statement in luna, as in Lua 5.2
+errors  | 44 | the `(` of a call may be on the next line in luna, as in Lua 5.2
+errors  | 127 | __gc: luna has no finalizers
+errors  | 212 | messages are Unicode text, and a byte 255 on its own shows up as the sign for "unreadable"
+errors  | 254 | a function may use more than 60 variables from outside in luna
+gc      | 111-113 | luna's collector always does all its work in one step
+gc      | 213-230,233-248,251-255 | __gc: luna has no finalizers
+vararg  | 5-10,20,24-26,36,38-40,45-46 | the table `arg` in functions with `...`: LuaJIT doesn't have it either; use {...}
+verybig | 96 | "function has too many constants": luna can't compile a table with 120,000 entries yet
