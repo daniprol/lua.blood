@@ -162,6 +162,9 @@ pub struct Prototype {
     pub name: str
     /// What error messages call the script: `game.lua`, or `[string "x = 1"]`. See `chunk_label`.
     pub chunk: str
+    /// The whole name of the script, as `load` got it: `@game.lua`, or the source itself. It's for
+    /// `debug.getinfo`, and `State.load` fills it in.
+    pub source: TextId = TextId { index: 0 }
     pub code: Vec<Instruction>
     /// The line in the source of each instruction.
     pub lines: Vec<u32>

@@ -1,0 +1,326 @@
+/// The `debug` library: looking at functions and variables from the outside.
+///
+///     debug.traceback("oops")        the text oops, and which functions are running
+///     debug.getinfo(1, "l")          { currentline = 12 }
+///     debug.getlocal(1, 1)           the name and the value of the first local variable
+///
+/// Several functions take a level: 1 is the function that calls the library, 2 the one that called that, and
+/// so on; see `traceback.blood`. In front of it there may be a coroutine to look at instead. Then the other
+/// arguments move one place to the right.
+///
+/// Hooks don't exist here, as they would make every instruction slower. `debug.sethook` says so.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum DebugFunction {
+    Traceback, GetInfo
+    GetLocal, SetLocal, GetUpvalue, SetUpvalue, UpvalueId, UpvalueJoin
+    GetMetatable, SetMetatable, GetFenv, SetFenv, GetRegistry
+    GetHook, SetHook
+}
+
+pub fn State.install_debug(mut state: State) {
+    let functions: Vec<(str, DebugFunction)> = [
+        ("traceback", .Traceback), ("getinfo", .GetInfo), ("getlocal", .GetLocal), ("setlocal", .SetLocal)
+        ("getupvalue", .GetUpvalue), ("setupvalue", .SetUpvalue), ("upvalueid", .UpvalueId)
+        ("upvaluejoin", .UpvalueJoin), ("getmetatable", .GetMetatable), ("setmetatable", .SetMetatable)
+        ("getfenv", .GetFenv), ("setfenv", .SetFenv), ("getregistry", .GetRegistry)
+        ("gethook", .GetHook), ("sethook", .SetHook)
+    ]
+    for (name, function) in move functions { state.install("debug", [(name, .Builtin(.Debug(function)))]) }
+}
+
+pub fn DebugFunction.run(function: DebugFunction, mut state: State) fails { Error } {
+    match function {
+        .Traceback => state.give_traceback()?
+        .GetInfo => state.give_info()?
+        .GetLocal => {
+            let .Some(local) = state.local_argument()? else { return state.give(.Nil) }
+            state.give_text(local.name)
+            state.give(state.read_local(local))
+        }
+        .SetLocal => {
+            let found = state.local_argument()?
+            let value = state.any(state.coroutine_argument().1 + 3)?
+            let .Some(local) = found else { return state.give(.Nil) }
+            state.write_local(local, value)
+            state.give_text(local.name)
+        }
+        .GetUpvalue => {
+            let .Some(cell) = state.upvalue_argument(1)? else { return }
+            state.give_text(state.upvalue_name(1)?)
+            state.give(state.heap.cells.items[cell.index])
+        }
+        .SetUpvalue => {
+            let value = state.any(3)?
+            let .Some(cell) = state.upvalue_argument(1)? else { return }
+            state.heap.cells.items[cell.index] = value
+            state.give_text(state.upvalue_name(1)?)
+        }
+        .UpvalueId => {
+            // Two functions share a variable if they have the same cell. So the cell's number will do.
+            let .Some(cell) = state.upvalue_argument(1)? else { fail state.argument_error(2, "invalid upvalue index") }
+            state.give(.Object(Object { kind: NO_KIND, id: cell.index }))
+        }
+        .UpvalueJoin => {
+            let to = state.upvalue_argument(1)?
+            let from = state.upvalue_argument(3)?
+            if to.is_none() { fail state.argument_error(2, "invalid upvalue index") }
+            let .Some(cell) = from else { fail state.argument_error(4, "invalid upvalue index") }
+            if state.argument(1) is .Function(id) {
+                let i = state.integer(2)?.to_u64() - 1
+                state.heap.functions.items[id.index].cells[i] = cell
+            }
+        }
+        .GetMetatable => {
+            // Unlike the global `getmetatable`, it doesn't care about `__metatable`.
+            let metatable = state.heap.metatable_of(state.any(1)?)
+            state.give(if metatable == NO_TABLE { .Nil } else { .Table(metatable) })
+        }
+        .SetMetatable => {
+            let metatable: TableId = match state.argument(2) {
+                .Table(id) => id
+                .Nil if state.argument_count() >= 2 => NO_TABLE
+                _ => fail state.argument_error(2, "nil or table expected")
+            }
+            state.heap.set_metatable(state.argument(1), metatable)
+            state.give(.Bool(true))
+        }
+        .GetFenv => state.give(match state.any(1)? {
+            .Function(id) => .Table(state.heap.functions.items[id.index].globals)
+            .Native(_) | .Coroutine(_) => .Table(state.globals)
+            _ => .Nil
+        })
+        .SetFenv => {
+            let table = state.table(2)?
+            let .Function(id) = state.argument(1) else {
+                fail state.error("'setfenv' cannot change environment of given object")
+            }
+            state.heap.functions.items[id.index].globals = table
+            state.give(.Function(id))
+        }
+        .GetRegistry => state.give(.Table(state.registry))
+        .GetHook => state.give(.Nil)
+        // Without a function it means "no hook any more", and that's easy.
+        .SetHook => if !state.argument(state.coroutine_argument().1 + 1).is_nil() { fail state.error("debug hooks are not supported") }
+    }
+}
+
+// ---- Arguments ----
+
+/// The coroutine to look at, and how many arguments that took: 1 if the script named one, 0 if not.
+priv fn State.coroutine_argument(state: State) -> (CoroutineId, u64) {
+    if state.argument(1) is .Coroutine(id) { (id, 1) } else { (state.current, 0) }
+}
+
+/// The levels of a coroutine, as far as `wanted`; see `find_levels`.
+priv fn State.levels_of(state: State, coroutine: CoroutineId, wanted: u64) -> Vec<Level> {
+    let levels: Vec<Level> = []
+    if coroutine == state.current {
+        find_levels(state.thread, .Native(state.call.native), state.heap, state.prototypes, wanted, mut levels)
+    } else {
+        let thread = state.heap.coroutines.items[coroutine.index].thread
+        find_levels(thread, .Nil, state.heap, state.prototypes, wanted, mut levels)
+    }
+    levels
+}
+
+// ---- traceback ----
+
+/// `traceback(coroutine, message, level)`, all of which may be missing.
+priv fn State.give_traceback(mut state: State) fails { Error } {
+    let (coroutine, skipped) = state.coroutine_argument()
+    let out = std.bytes.Bytes.new()
+    if state.argument_count() > skipped {
+        // `xpcall` passes any value that was thrown. What isn't a message goes back as it came.
+        let message = state.argument(skipped + 1)
+        if !(message is .Text(_) | .Number(_)) { return state.give(message) }
+        state.heap.push_shown(message, mut out)
+        out.push_byte('\n')
+    }
+    // Level 0 of this coroutine is `traceback` itself, and nobody wants to read that.
+    let usual = if coroutine == state.current { 1 } else { 0 }
+    let from = std.num.max(state.integer_or(skipped + 2, usual)?, 0).to_u64()
+    let levels = state.levels_of(coroutine, from.saturating_add(LEVELS_IN_TRACEBACK))
+    state.push_traceback(levels, from, mut out)
+    state.give_text(out)
+}
+
+// ---- getinfo ----
+
+/// `getinfo(coroutine, function or level, what)`. `what` has a letter for each group of fields.
+priv fn State.give_info(mut state: State) fails { Error } {
+    let (coroutine, skipped) = state.coroutine_argument()
+    let options: Vec<u8> = b"flnSu".to_vec()
+    if !state.argument(skipped + 2).is_nil() {
+        let text = state.text(skipped + 2)?
+        options = state.heap.text_bytes(text).to_vec()
+    }
+    for option in options {
+        if !(option is 'S' | 'l' | 'n' | 'u' | 'f' | 'L') { fail state.argument_error(skipped + 2, "invalid option") }
+    }
+
+    let levels: Vec<Level> = []
+    let i: u64 = 0
+    let subject = state.argument(skipped + 1)
+    if subject is .Function(_) | .Native(_) {
+        levels.push(Level { function: subject })
+    } else {
+        let .Some(n) = state.heap.to_number(subject) else { fail state.argument_error(skipped + 1, "function or level expected") }
+        if !(n >= 0.0) { return state.give(.Nil) }
+        i = n.to_i64().to_u64()
+        // One more than asked for, because the name of a level comes from its caller.
+        levels = state.levels_of(coroutine, i + 2)
+        if i >= levels.len() { return state.give(.Nil) }
+    }
+
+    let info = state.heap.new_table(0)
+    for option in options {
+        match option {
+            'S' => state.add_source_info(info, levels[i].function)
+            'l' => {
+                let line: f64 = match levels[i].function {
+                    .Function(id) if levels[i].next > 0 => state.prototype_of(id).lines[levels[i].next - 1].to_f64()
+                    _ => -1.0
+                }
+                state.heap.set_field(info, "currentline", .Number(line))
+            }
+            'n' => {
+                let (kind, name): (str, Value) = match state.name_of_level(levels, i) {
+                    .Some(name) => (name.kind.clone(), state.heap.text_value(name.text))
+                    .None => ("", .Nil)
+                }
+                let kind_text = state.heap.text_value(kind)
+                state.heap.set_field(info, "namewhat", kind_text)
+                if !name.is_nil() { state.heap.set_field(info, "name", name) }
+            }
+            'u' => state.add_variable_info(info, levels[i].function)
+            'f' => if !levels[i].function.is_nil() { state.heap.set_field(info, "func", levels[i].function) }
+            _ => state.add_active_lines(info, levels[i].function)
+        }
+    }
+    state.give(.Table(info))
+}
+
+/// Where a function was written.
+priv fn State.add_source_info(mut state: State, info: TableId, function: Value) {
+    let (source, short, what, first, last): (Value, Value, str, f64, f64) = match function {
+        .Function(id) => {
+            let source = state.prototype_of(id).source
+            let short = state.prototype_of(id).chunk.clone()
+            let first = state.prototype_of(id).line.to_f64()
+            let last = state.prototype_of(id).end_line.to_f64()
+            (.Text(source), state.heap.text_value(short), if first == 0.0 { "main" } else { "Lua" }, first, last)
+        }
+        // Scripts expect the letter C for what isn't written in Lua.
+        _ => (state.heap.text_value("=[C]"), state.heap.text_value("[C]"), "C", -1.0, -1.0)
+    }
+    let what_text = state.heap.text_value(what)
+    state.heap.set_field(info, "source", source)
+    state.heap.set_field(info, "short_src", short)
+    state.heap.set_field(info, "what", what_text)
+    state.heap.set_field(info, "linedefined", .Number(first))
+    state.heap.set_field(info, "lastlinedefined", .Number(last))
+}
+
+/// How many variables a function captured, and what it takes. The last two are from LuaJIT.
+priv fn State.add_variable_info(mut state: State, info: TableId, function: Value) {
+    let (captured, parameters, takes_varargs) = match function {
+        .Function(id) => {
+            let prototype = state.prototype_of(id)
+            (prototype.captures.len(), prototype.parameters.to_u64(), prototype.takes_varargs)
+        }
+        _ => (0u64, 0u64, true)
+    }
+    state.heap.set_field(info, "nups", .Number(captured.to_f64()))
+    state.heap.set_field(info, "nparams", .Number(parameters.to_f64()))
+    state.heap.set_field(info, "isvararg", .Bool(takes_varargs))
+}
+
+/// `activelines`: a table with `true` for each line that has instructions.
+priv fn State.add_active_lines(mut state: State, info: TableId, function: Value) {
+    let .Function(id) = function else { return }
+    let lines = state.heap.new_table(0)
+    let prototype = state.heap.functions.items[id.index].prototype.index
+    for i in 0..state.prototypes.items[prototype].code.len() {
+        // Parameters that closures share are put in cells in the line of the word `function`. That isn't code
+        // that anybody wrote there.
+        if state.prototypes.items[prototype].code[i] is .NewCell { .. } { continue }
+        state.heap.set(lines, .Number(state.prototypes.items[prototype].lines[i].to_f64()), .Bool(true))
+    }
+    state.heap.set_field(info, "activelines", .Table(lines))
+}
+
+// ---- Local variables ----
+
+/// A local variable of a function that is running.
+priv struct Local {
+    name: str
+    coroutine: CoroutineId
+    /// Where its value is on the stack of that coroutine.
+    at: u64
+}
+
+/// The variable for `getlocal(coroutine, level, number)`. `.None` if the function has fewer.
+priv fn State.local_argument(mut state: State) -> Option<Local> fails { Error } {
+    let (coroutine, skipped) = state.coroutine_argument()
+    let level = state.integer(skipped + 1)?
+    let number = state.integer(skipped + 2)?
+    let levels: Vec<Level> = if level < 0 { [] } else { state.levels_of(coroutine, level.to_u64() + 1) }
+    if level < 0 || level.to_u64() >= levels.len() { fail state.argument_error(skipped + 1, "level out of range") }
+    let .Function(id) = levels[level.to_u64()].function else { return .None }
+
+    let running = std.num.max(levels[level.to_u64()].next, 1) - 1
+    if number < 1 { return .None }
+    let left = number
+    for range in state.prototype_of(id).locals {
+        if running < range.from || running >= range.to { continue }
+        left -= 1
+        if left != 0 { continue }
+        let frame = levels[level.to_u64()].frame
+        let base = if coroutine == state.current { state.thread.frames[frame].base } else {
+            state.heap.coroutines.items[coroutine.index].thread.frames[frame].base
+        }
+        return .Some(Local { name: range.name.clone(), coroutine, at: base.to_u64() + range.register.to_u64() })
+    }
+    .None
+}
+
+priv fn State.stack_value(state: State, local: Local) -> Value {
+    if local.coroutine == state.current { state.thread.stack[local.at] } else {
+        state.heap.coroutines.items[local.coroutine.index].thread.stack[local.at]
+    }
+}
+
+priv fn State.read_local(state: State, local: Local) -> Value {
+    let value = state.stack_value(local)
+    // A variable that closures share is in a cell.
+    if value is .Cell(id) { state.heap.cells.items[id.index] } else { value }
+}
+
+priv fn State.write_local(mut state: State, local: Local, value: Value) {
+    if state.stack_value(local) is .Cell(id) { state.heap.cells.items[id.index] = value }
+    else if local.coroutine == state.current { state.thread.stack[local.at] = value }
+    else { state.heap.coroutines.items[local.coroutine.index].thread.stack[local.at] = value }
+}
+
+// ---- Captured variables, which Lua calls upvalues ----
+
+/// The variable that arguments `i` and `i + 1` name: a function, and a number. `.None` if there isn't one, as for
+/// all functions that are written in Blood.
+priv fn State.upvalue_argument(mut state: State, i: u64) -> Option<CellId> fails { Error } {
+    let number = state.integer(i + 1)?
+    let .Function(id) = state.function(i)? else { return .None }
+    let count = state.heap.functions.items[id.index].cells.len()
+    if number < 1 || number.to_u64() > count { return .None }
+    .Some(state.heap.functions.items[id.index].cells[number.to_u64() - 1])
+}
+
+priv fn State.upvalue_name(mut state: State, i: u64) -> str fails { Error } {
+    let number = state.integer(i + 1)?.to_u64()
+    let .Function(id) = state.argument(i) else { return "" }
+    state.prototype_of(id).captures[number - 1].name.clone()
+}
+
+/// Not the kind of any object of a host. For values that scripts only compare or pass back.
+pub const NO_KIND: u32 = 0xffffffff

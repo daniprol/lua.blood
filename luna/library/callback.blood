@@ -19,6 +19,7 @@ pub fn Vm.install_callbacks<World>(mut vm: Vm<World>) {
     // Most calls of these two need no function of the script, and a shortcut serves them faster.
     vm.state.install_shortcut("string", "format", .Format)
     vm.state.install_shortcut("string", "gsub", .Gsub)
+    vm.install_modules()
 }
 
 /// `print(...)`: the arguments as text, with tabs between them.

@@ -24,6 +24,10 @@ pub struct Coroutine {
     pub then_resumer: Then = Then.Discard
     /// What to do with the values that the next `resume` passes: they are the results of `yield`.
     pub then_yield: Then = Then.Discard
+    /// How many coroutines wait for this one: who resumed it, who resumed that one, and so on.
+    pub depth: u64 = 0
+    /// How many bytes of its thread `Heap.bytes` knows about.
+    pub counted: u64 = 0
 }
 
 @derive(Copy, Eq)
@@ -33,6 +37,16 @@ pub enum CoroutineStatus {
     /// It resumed another one, which hasn't come back yet.
     Normal
     Dead
+}
+
+/// What `coroutine.status` answers.
+pub fn CoroutineStatus.name(status: CoroutineStatus) -> str {
+    match status {
+        .Suspended => "suspended"
+        .Running => "running"
+        .Normal => "normal"
+        .Dead => "dead"
+    }
 }
 
 pub fn Heap.new_coroutine(mut heap: Heap, start: Value, is_wrapped: bool) -> CoroutineId {
@@ -45,10 +59,29 @@ pub fn Heap.new_coroutine(mut heap: Heap, start: Value, is_wrapped: bool) -> Cor
 priv fn State.switch_to(mut state: State, next: CoroutineId, status: CoroutineStatus) {
     let before = state.current.index
     state.heap.coroutines.items[before].status = status
+    // While it ran, its stack may have grown. This is the time to count that, or a script could fill the memory
+    // with sleeping coroutines and never reach the limit.
+    let size = state.thread.bytes()
+    if size > state.heap.coroutines.items[before].counted {
+        state.heap.bytes += size - state.heap.coroutines.items[before].counted
+        state.heap.coroutines.items[before].counted = size
+    }
     std.mem.swap(mut state.heap.coroutines.items[before].thread, mut state.thread)
     std.mem.swap(mut state.heap.coroutines.items[next.index].thread, mut state.thread)
     state.heap.coroutines.items[next.index].status = .Running
     state.current = next
+}
+
+/// How many coroutines may wait for each other. Real Lua has the same limit. It stops a script that resumes
+/// new coroutines forever before it runs out of memory, which `pcall` couldn't catch.
+const MAX_WAITING_COROUTINES: u64 = 200
+
+/// Why a coroutine can't go on now, or `.None` if it can.
+pub fn State.why_not_resumed(state: State, id: CoroutineId) -> Option<str> {
+    let status = state.heap.coroutines.items[id.index].status
+    if status != .Suspended { return .Some("cannot resume ${status.name()} coroutine") }
+    if state.heap.coroutines.items[state.current.index].depth >= MAX_WAITING_COROUTINES { return .Some("C stack overflow") }
+    .None
 }
 
 /// Goes on with a coroutine that is suspended. What it gets is in `results`. Later its own results are for
@@ -56,6 +89,7 @@ priv fn State.switch_to(mut state: State, next: CoroutineId, status: CoroutineSt
 pub fn State.resume(mut state: State, id: CoroutineId, then: Then) -> Step fails { Error } {
     state.heap.coroutines.items[id.index].resumer = state.current
     state.heap.coroutines.items[id.index].then_resumer = then
+    state.heap.coroutines.items[id.index].depth = state.heap.coroutines.items[state.current.index].depth + 1
     let start = state.heap.coroutines.items[id.index].start
     state.switch_to(id, .Normal)
     if start.is_nil() {
@@ -76,17 +110,21 @@ pub fn State.leave_coroutine(mut state: State, status: CoroutineStatus) -> Then 
     let id = state.current.index
     let is_wrapped = state.heap.coroutines.items[id].is_wrapped
     state.switch_to(state.heap.coroutines.items[id].resumer, status)
-    if status == .Dead { state.heap.coroutines.items[id].thread = Thread {} }
+    // After an error the frames are still there. They stay, so that `debug.traceback(co)` can show them.
+    if status == .Dead && state.heap.coroutines.items[id].thread.frames.is_empty() { state.heap.coroutines.items[id].thread = Thread {} }
     if !is_wrapped { state.put_first(.Bool(true)) }
     state.heap.coroutines.items[id].then_resumer
 }
+
+/// Whether the running coroutine may pause here. If a function written in Blood is waiting for a function that
+/// it called, it can't: Blood's own stack can't be put aside.
+pub fn State.can_yield(state: State) -> bool { state.current.index != 0 && state.thread.boundaries == 0 }
 
 /// Pauses the running coroutine. The values for the resumer are in `results`, and `then` is for those that
 /// come back.
 pub fn State.yield_results(mut state: State, then: Then) -> Step fails { Error } {
     if state.current.index == 0 { fail state.error("attempt to yield from outside a coroutine") }
-    // A function written in Blood is in the middle of its work, and Blood's own stack can't be put aside.
-    if state.thread.boundaries > 0 { fail state.error("attempt to yield across metamethod/C-call boundary") }
+    if !state.can_yield() { fail state.error("attempt to yield across metamethod/C-call boundary") }
     state.heap.coroutines.items[state.current.index].then_yield = then
     let next = state.leave_coroutine(.Suspended)
     state.finish(next)?

@@ -13,6 +13,11 @@ pub enum Builtin {
     String(StringFunction)
     Table(TableFunction)
     Utf8(Utf8Function)
+    Math(MathFunction)
+    Bit(BitFunction)
+    Coroutine(CoroutineFunction)
+    Debug(DebugFunction)
+    Module(ModuleFunction)
 }
 
 pub fn Builtin.run(builtin: Builtin, mut state: State) fails { Error } {
@@ -21,6 +26,11 @@ pub fn Builtin.run(builtin: Builtin, mut state: State) fails { Error } {
         .String(function) => function.run(mut state)?
         .Table(function) => function.run(mut state)?
         .Utf8(function) => function.run(mut state)?
+        .Math(function) => function.run(mut state)?
+        .Bit(function) => function.run(mut state)?
+        .Coroutine(function) => function.run(mut state)?
+        .Debug(function) => function.run(mut state)?
+        .Module(function) => function.run(mut state)?
     }
 }
 
@@ -33,13 +43,14 @@ pub fn State.install(mut state: State, library: str, functions: [(str, NativeKin
     }
 }
 
-/// The table of a library, such as `math`. It is made if it isn't there yet.
+/// The table of a library, such as `math`. It is made if it isn't there yet, and then `require` finds it too.
 pub fn State.library_table(mut state: State, name: str) -> TableId {
     if name.is_empty() { return state.globals }
     let key = state.heap.text_value(name)
     if state.heap.get(state.globals, key) is .Table(id) { return id }
     let table = state.heap.new_table(0)
     state.heap.set(state.globals, key, .Table(table))
+    state.heap.set(state.loaded_modules(), key, .Table(table))
     table
 }
 
@@ -50,4 +61,9 @@ pub fn State.install_all(mut state: State) {
     state.install_table()
     state.install_utf8()
     state.install_control()
+    state.install_math()
+    state.install_bit()
+    state.install_coroutine()
+    state.install_debug()
+    state.install_modules()
 }

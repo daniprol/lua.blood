@@ -50,8 +50,8 @@ pub struct State {
 
     /// What `print` and `io.write` wrote and the host hasn't taken yet.
     pub output: std.bytes.Bytes
-    /// The functions that the last error went through, innermost first.
-    pub trace: Vec<TraceEntry> = []
+    /// The functions that the last error went through, innermost first; see `traceback.blood`.
+    pub trace: Vec<Level> = []
     /// For `math.random`.
     pub random: u64 = 0
 }
@@ -77,10 +77,6 @@ pub struct NativeCall {
     pub count: u32
     pub then: Then
 }
-
-/// A place that an error went through: a function, and the instruction after the one that failed.
-@derive(Copy)
-pub struct TraceEntry { pub function: FunctionId, pub next: u32 }
 
 pub fn State.new(seed: u64, max_frames: u64, max_bytes: u64) -> State {
     let heap = Heap.new(seed)

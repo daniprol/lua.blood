@@ -1,0 +1,99 @@
+/// Tests for `require`, `module`, `package` and `load`. The expected output is that of real Lua 5.1, and of LuaJIT
+/// for the arguments of `load` that 5.1 doesn't have.
+namespace luna
+
+test "require runs a module once" {
+    check_scripts([
+        ("""
+        package.preload.weapons = function(name) print("making", name) return { sword = 5 } end
+        print(require("weapons").sword, require("weapons") == package.loaded.weapons)
+        """, "making\tweapons\n5\ttrue")
+        // Without a result, `true` says that it ran. A module may also put itself there.
+        ("package.preload.a = function() end print(require('a'), package.loaded.a)", "true\ttrue")
+        ("package.preload.a = function() package.loaded.a = 7 end print(require('a'))", "7")
+        ("print(require('math') == math, require('coroutine') == coroutine, require('_G') == _G, require('package') == package)", "true\ttrue\ttrue\ttrue")
+    ])
+}
+
+test "require says what went wrong" {
+    check_scripts([
+        ("require('nope')", "script:1: module 'nope' not found:\n\tno field package.preload['nope']")
+        ("package.loaders[2] = function(name) return '\\n\\tno file ' .. name end require('nope')", "script:1: module 'nope' not found:\n\tno field package.preload['nope']\n\tno file nope")
+        ("package.preload.a = function() require('b') end package.preload.b = function() require('a') end require('a')", "script:1: loop or previous error loading module 'a'")
+        ("package.preload.a = function() error('oops') end print(pcall(require, 'a')) print(pcall(require, 'a'))", "false\tscript:1: oops\nfalse\tloop or previous error loading module 'a'")
+        ("package.loaders = nil require('a')", "script:1: 'package.loaders' must be a table")
+        ("package.preload = nil require('a')", "'package.preload' must be a table")
+        ("require()", "script:1: bad argument #1 to 'require' (string expected, got no value)")
+    ])
+}
+
+test "scripts can add their own way to find modules" {
+    check_scripts([("""
+        package.loaders[#package.loaders + 1] = function(name)
+            collectgarbage()
+            return function(again) collectgarbage() return { name = name, again = again } end
+        end
+        print(require("x").name, require("x").again)
+        """, "x\tx")])
+}
+
+test "a loader may throw everything away" {
+    // Nothing of what `require` works with is reachable any more, and it must cope.
+    check_scripts([
+        ("package.loaders[1] = function() package.loaders = nil package.loaded = nil collectgarbage() end require('a')", "script:1: 'package.loaders' must be a table")
+        ("package.loaders[1] = function() local r = debug.getregistry() for k in pairs(r) do r[k] = nil end package = nil collectgarbage() end require('a')", "script:1: 'package.loaders' must be a table")
+        ("package.loaders[1] = function() return function() debug.getregistry()._LOADED = nil collectgarbage() return 5 end end print(require('a'))", "5")
+    ])
+}
+
+test "the host can add modules" {
+    let vm = Vm.new(())
+    vm.add_module("game.tools", "local name = ... return { name = name, fail = function() error('oops') end }")?
+    vm.run("local tools = require('game.tools') print(tools.name) print(pcall(tools.fail))", "=script")?
+    std.r#test.assert_eq("output", std.text.from_utf8_lossy(vm.state.output), "game.tools\nfalse\tgame.tools:1: oops\n")
+    // Mistakes show up at once, and not only when a script asks for the module.
+    assert (try vm.add_module("broken", "x =")).is_err()
+}
+
+test "module makes a table for the global variables of a file" {
+    check_scripts([
+        ("""
+        local function weapons()
+            module("game.weapons", package.seeall)
+            function sword() return type(5), _NAME, _PACKAGE, _M == game.weapons end
+        end
+        weapons()
+        print(game.weapons.sword())
+        print(package.loaded["game.weapons"] == game.weapons, sword)
+        """, "number\tgame.weapons\tgame.\ttrue\ntrue\tnil")
+        ("local print = print module('m') print(next, _NAME, _PACKAGE == '')", "nil\tm\ttrue")
+        ("module('m', function(m) m.x = 1 end, function(m) m.x = m.x + 1 end) x = x + 1 y = x", "")
+        ("str = 'x' module('str.y')", "script:1: name conflict for module 'str.y'")
+        ("pcall(module, 'm') print(pcall(module, 'm'))", "false\t'module' not called from a Lua function")
+    ])
+}
+
+test "load takes a text, or a function that gives the pieces" {
+    check_scripts([
+        ("print(load('return 1 + 1')(), load('return ...', 'name')(5))", "2\t5")
+        ("""
+        local pieces, i = { "return ", "'a", "b'" }, 0
+        print(load(function() i = i + 1 collectgarbage() return pieces[i] end)())
+        """, "ab")
+        ("print(load('return x', 'n', 't', { x = 'from the environment' })())", "from the environment")
+        ("print(load('x ='))", "nil\t[string \"x =\"]:1: unexpected symbol near '<eof>'")
+        ("print(load(function() return nil end) ~= nil, load('x =', '=n'))", "true\tnil\tn:1: unexpected symbol near '<eof>'")
+        ("local i = 0 print(load(function() i = i + 1 return ({ 'x', '=' })[i] end))", "nil\t(load):1: unexpected symbol near '<eof>'")
+        ("print(load(function() return {} end))", "nil\treader function must return a string")
+        ("print(load(function() error('oops', 0) end))", "nil\toops")
+        ("print(load('return 1', 'n', 'b'))", "nil\tattempt to load chunk with wrong mode")
+        ("load()", "script:1: bad argument #1 to 'load' (function expected, got no value)")
+    ])
+}
+
+test "load stops when a script grows beyond the memory limit" {
+    let vm = Vm.new(())
+    vm.state.max_bytes = 1_000_000
+    let done = try vm.run("load(function() return ' this script never ends ' end)", "=script")
+    assert done is .Err(e) && e.is_limit
+}
