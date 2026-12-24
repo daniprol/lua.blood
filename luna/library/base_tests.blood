@@ -14,9 +14,18 @@ test "messages that are numbers get a position too" {
 test "only a function that has a name gets it into the message" {
     check_scripts([
         ("local f, g; (f or g)()", "script:1: attempt to call a nil value")
+        ("local a, T = true, {} return (not a and (1 and T)) + 1", "script:1: attempt to perform arithmetic on a boolean value")
+        ("if a then x = b + 0 else x = c + 0 end", "script:1: attempt to perform arithmetic on global 'c' (a nil value)")
         ("local f; f()", "script:1: attempt to call local 'f' (a nil value)")
         ("local t = {} t.x.y = 1", "script:1: attempt to index field 'x' (a nil value)")
         ("local t = {} t:x()", "script:1: attempt to call method 'x' (a nil value)")
+    ])
+}
+
+test "numbers in another base" {
+    check_scripts([
+        ("print(tonumber('ff', 16), tonumber(' -Zz ', 36), tonumber('+0x10', 16), tonumber('0x', 16), tonumber('12', 2))", "255\t-1295\t16\tnil\tnil")
+        ("print(tonumber('', 16), tonumber('-', 16), tonumber('1.5', 16))", "nil\tnil\tnil")
     ])
 }
 

@@ -154,7 +154,7 @@ fn close_lost_files<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.S
         let is_default = id == vm.streams.input || id == vm.streams.output
         if is_reached || is_default || !vm.streams.list[id].is_open || vm.streams.list[id].opened_at == now { continue }
         // Nobody is there who could be told about a failure.
-        let _ = try close_stream(mut vm.streams.list[id])
+        if (try close_stream(mut vm.streams.list[id])) is .Err(_) { continue }
     }
 }
 

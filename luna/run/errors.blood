@@ -129,21 +129,27 @@ priv fn constant_name(prototype: Prototype, constant: u16, heap: Heap) -> str {
 /// The last instruction before `end` that writes `register`. It goes through the code from the start and
 /// follows jumps forward, because code that is jumped over didn't write anything.
 ///
-/// In `(f or g)()` nobody knows here whether the value came from `f` or from `g`. So if there's a jump that may or
-/// may not go over a write, the answer is `.None`.
+/// In `(f or g)()` nobody knows here whether the value came from `f` or from `g`. So if there's a way to `end` that
+/// goes around a write, the answer is `.None`.
 priv fn last_write(prototype: Prototype, end: u32, register: u16) -> Option<u32> {
     let found: Option<u32> = .None
+    // Up to here, another way leads around the instructions that we see.
+    let unsure_until: u32 = 0
     let at: u32 = 0
     while at < end {
         let instruction = prototype.code[at]
-        if instruction.writes(register) { found = .Some(at) }
-        let target = instruction.jump_target()
-        if target is .Some(t) && t.to_u32() > at && t.to_u32() <= end {
-            if !(instruction is .Jump { .. }) {
-                for skipped in at + 1..t.to_u32() { if prototype.code[skipped].writes(register) { found = .None } }
+        if instruction.writes(register) { found = if at < unsure_until { .None } else { .Some(at) } }
+        let target = (instruction.jump_target() ?? 0).to_u32()
+        if target <= at || target > end { at += 1; continue }
+        if !(instruction is .Jump { .. }) {
+            for skipped in at + 1..target {
+                if prototype.code[skipped].writes(register) { found = .None }
+                if prototype.code[skipped] is .Jump { target: next } && next.to_u32() <= end {
+                    unsure_until = std.num.max(unsure_until, next.to_u32())
+                }
             }
-            at = t.to_u32()
-        } else { at += 1 }
+        }
+        at = target
     }
     found
 }

@@ -186,6 +186,7 @@ test "wrong arguments give the messages of Lua 5.1" {
         ("string.gsub('a', 'a', { a = true })", "invalid replacement value (a boolean)")
         ("string.format('%y', 1)", "invalid option '%y' to 'format'")
         ("string.format('%d', 'x')", "bad argument #2 to 'format' (number expected, got string)")
+        ("string.format('%d %s', 1)", "bad argument #3 to 'format' (no value)")
         ("string.dump(print)", "unable to dump given function")
         ("string.dump()", "bad argument #1 to 'dump' (function expected, got no value)")
     ])

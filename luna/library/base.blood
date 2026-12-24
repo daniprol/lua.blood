@@ -200,11 +200,14 @@ priv fn State.convert_to_number(mut state: State) fails { Error } {
     state.give(if number is .Some(n) { .Number(n) } else { .Nil })
 }
 
-/// Reads whole numbers such as `ff` in base 16, with letters for the digits from 10 on.
+/// Reads whole numbers such as `ff` in base 16, with letters for the digits from 10 on. In base 16 there may be a
+/// `0x` in front.
 priv fn parse_digits(text: [u8], base: f64) -> Option<f64> {
     let trimmed = trim_spaces(text)
-    let is_negative = trimmed.len() > 0 && trimmed[0] == '-'
-    let digits = if is_negative { trimmed[1..trimmed.len()] } else { trimmed }
+    let is_negative = trimmed.starts_with("-")
+    let has_sign = is_negative || trimmed.starts_with("+")
+    let digits = if has_sign { trimmed[1..trimmed.len()] } else { trimmed }
+    if base == 16.0 && (digits.starts_with("0x") || digits.starts_with("0X")) { digits = digits[2..digits.len()] }
     if digits.len() == 0 { return .None }
     let total: f64 = 0.0
     for letter in digits {

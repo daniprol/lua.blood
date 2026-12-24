@@ -92,12 +92,14 @@ fn time<World>(mut vm: luna.Vm<World>) needs { std.sys.Clock } fails { luna.Erro
     let (hour, minute, second) = (date_field(mut vm, table, "hour", .Some(12))?, date_field(mut vm, table, "min", .Some(0))?, date_field(mut vm, table, "sec", .Some(0))?)
     let seconds = seconds_of(year, month, day) + hour * 3600 + minute * 60 + second
     if std.num.max(seconds, -seconds) > FARTHEST.to_i64() { vm.give(luna.Value.Nil)?; return }
-    // The table has local time. What to subtract depends on the time that we're looking for, so guess once.
-    let answer = seconds - offset_at(seconds - offset_at(seconds))
-    // When summer time ends, an hour comes twice. With `isdst = false` the table means the second one.
-    let winter = winter_offset(seconds)
-    let summer_time: Option<bool> = luna.read_field(luna.Value.Table(table), vm.state.heap, "isdst") catch { luna.Wrong { .. } => .None }
-    if summer_time is .Some(false) && offset_at(seconds - winter) == winter { answer = seconds - winter }
+    // The table has local time. `isdst` says which one, and `os.date("!*t")` puts false there. Without it, what to
+    // subtract depends on the time that we're looking for, so guess once.
+    let is_summer: Option<bool> = luna.read_field(luna.Value.Table(table), vm.state.heap, "isdst") catch { luna.Wrong { .. } => .None }
+    let answer = match is_summer {
+        .Some(true) => seconds - summer_offset(seconds)
+        .Some(false) => seconds - winter_offset(seconds)
+        .None => seconds - offset_at(seconds - offset_at(seconds))
+    }
     vm.give(answer)?
 }
 
@@ -148,4 +150,12 @@ fn offset_at(seconds: i64) -> i64 needs { std.sys.Clock } {
 fn winter_offset(seconds: i64) -> i64 needs { std.sys.Clock } {
     let year = Moment.at(seconds, .Utc).year
     std.num.min(offset_at(seconds_of(year, 1, 1)), offset_at(seconds_of(year, 7, 1)))
+}
+
+/// The offset in summer time. Where there is none, an hour more than usual, as in C.
+fn summer_offset(seconds: i64) -> i64 needs { std.sys.Clock } {
+    let year = Moment.at(seconds, .Utc).year
+    let larger = std.num.max(offset_at(seconds_of(year, 1, 1)), offset_at(seconds_of(year, 7, 1)))
+    let winter = winter_offset(seconds)
+    if larger > winter { larger } else { winter + 3600 }
 }

@@ -66,6 +66,15 @@ test "maxn, getn, foreach and foreachi" {
     ])
 }
 
+test "a list may have holes, as long as its last item isn't nil" {
+    check_expressions([
+        ("#{nil, 2}, #{1, nil, 3}, #{1, nil}, #{n = 1, nil, nil, 3}", "2\t3\t1\t3")
+        ("(function(...) local t = {...} return #t, unpack(t) end)(nil, 5, nil, 7)", "4\tnil\t5\tnil\t7")
+        ("next({ [2] = 'a', nil, nil, 3 })", "3\t3")
+        ("next({ [1] = 'a', nil })", "nil")
+    ])
+}
+
 test "pack, unpack and move come from later versions" {
     check_expressions([
         ("table.pack(1, nil, nil).n, table.pack().n, #table.pack(4, 5)", "3\t0\t2")
