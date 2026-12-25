@@ -39,6 +39,7 @@ pub fn install<World>(mut vm: luna.Vm<World>) {
 
 /// Does the call of one of our functions. For the block of `run_with`, `call_with` and so on.
 pub fn answer<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+    close_lost_files(mut vm)
     try {
         let name = vm.called()
         match name {
@@ -47,6 +48,7 @@ pub fn answer<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> needs { s
 
             "io.open" => open_file(mut vm)?
             "io.close" => close_file(mut vm, vm.streams.output)?
+            "io.tmpfile" => open_temporary_file(mut vm)?
             "io.input" => open_default(mut vm, true)?
             "io.output" => open_default(mut vm, false)?
             "io.lines" => lines_of_file(mut vm)?
@@ -64,7 +66,7 @@ pub fn answer<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> needs { s
             "os.getenv" => vm.give(std.sys.Env.var(vm.arg(1)?))?
             "os.remove" => remove(mut vm)?
             "os.rename" => rename(mut vm)?
-            "os.tmpname" => temporary_name(mut vm)?
+            "os.tmpname" => vm.give(make_temporary_file(mut vm)?)?
 
             "loadfile" => load_file(mut vm)?
             "dofile" => do_file(mut vm)?

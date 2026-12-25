@@ -31,10 +31,11 @@ fn run_repl(mut vm: luna.Vm<()>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sy
 /// Runs what was typed, and shows its results. Answers false if it isn't complete yet.
 fn run_input(mut vm: luna.Vm<()>, text: str) -> bool needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { luna.Error } {
     // `1 + 2` isn't a statement, but `return 1 + 2` is. Older books write `= 1 + 2`.
-    let expression = if text.starts_with("=") { text[1..].clone() } else { text.clone() }
+    let is_marked = text.starts_with("=")
+    let expression = if is_marked { text[1..].clone() } else { text.clone() }
     let main = match (try vm.load("return $expression", "=stdin")) {
         .Ok(function) => function
-        .Err(_) => match (try vm.load(text, "=stdin")) {
+        .Err(_) => match (try vm.load(if is_marked { "return $expression" } else { text.clone() }, "=stdin")) {
             .Ok(function) => function
             .Err(error) => if vm.explain(error).ends_with("near '<eof>'") { return false } else { fail error }
         }

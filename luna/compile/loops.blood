@@ -74,6 +74,8 @@ pub fn Compiler.generic_for(mut compiler: Compiler, variables: Vec<LocalId>, val
     let outer = compiler.current.breaks.len()
     let scope = compiler.open_scope()
     let base = compiler.current.free.to_u16()
+    // If the iterator fails or can't be called, the message has the line where it is.
+    let line_of_call = values[0].line
     compiler.exactly(values, 3)?
     // `ForCall` puts a copy of f, state and control after the originals to make the call. So there
     // have to be three registers, even if there is only one variable.
@@ -86,7 +88,7 @@ pub fn Compiler.generic_for(mut compiler: Compiler, variables: Vec<LocalId>, val
     compiler.statements(body)?
     compiler.close_scope(scope)
     compiler.land(entry)
-    compiler.emit(.ForCall { base, count: variables.len().to_u16() }, line)
+    compiler.emit(.ForCall { base, count: variables.len().to_u16() }, line_of_call)
     compiler.emit(.ForCheck { base, target: Wide.from(start) }, line)
     compiler.land_breaks(outer)
 }

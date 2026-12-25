@@ -14,10 +14,14 @@ const HELP: str = "usage: luna [options] [script [arguments]]
   luna -                     run the standard input
 
   -e TEXT                    run TEXT (also several times, and before a script)
+  -l NAME                    load the module NAME first, as `require` does
   -i                         type Lua line by line after running the rest
   --listing script.lua       show the instructions that a script is compiled to
   -v, --version              show the version
   -h, --help                 show this
+  --                         what follows is a script, also if it starts with a dash
+
+LUA_PATH says where `require` looks, as in \"lib/?.lua;;\". Two semicolons stand for the usual places.
 "
 
 const VERSION: str = "luna 0.1.0 (Lua 5.1, written in Blood)\n"
@@ -27,37 +31,48 @@ const MEMORY: u64 = 4_294_967_296
 
 /// What the words after `luna` ask for.
 struct Command {
-    /// The texts after `-e`.
+    /// The texts after `-e`, and a `require` for each `-l`.
     texts: Vec<str> = []
     is_interactive: bool = false
     /// The file, or `-` for the standard input.
     script: Option<str> = Option.None
     arguments: Vec<std.bytes.Bytes> = []
+    /// The words before the script, for the table `arg`.
+    options: Vec<str> = []
 }
 
 pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let words = std.os.args_bytes()
     let command = Command {}
     let i: u64 = 0
+    let is_script_next = false
     while i < words.len() {
         let word = std.text.from_utf8_lossy(words[i])
         i += 1
+        if is_script_next || word == "-" || !word.starts_with("-") {
+            command.script = .Some(word)
+            while i < words.len() { command.arguments.push(words[i].clone()); i += 1 }
+            break
+        }
+        command.options.push(word.clone())
         match word {
             "-h" | "--help" => { std.sys.Stdio.write_out(HELP)?; return 0 }
             "-v" | "--version" => { std.sys.Stdio.write_out(VERSION)?; return 0 }
             "-i" => command.is_interactive = true
-            "-e" | "--listing" => {
-                if i == words.len() { return complain("'$word' needs an argument") }
-                let text = std.text.from_utf8_lossy(words[i])
-                i += 1
+            "--" => is_script_next = true
+            _ if word.starts_with("-e") || word.starts_with("-l") || word == "--listing" => {
+                // Real Lua also allows `-e"print(1)"`, without a space.
+                let text = if word == "--listing" { "" } else { word[2..].clone() }
+                if text.is_empty() {
+                    if i == words.len() { return complain("'$word' needs an argument") }
+                    text = std.text.from_utf8_lossy(words[i])
+                    command.options.push(text.clone())
+                    i += 1
+                }
                 if word == "--listing" { return show_listing(text) }
-                command.texts.push(text)
+                command.texts.push(if word.starts_with("-l") { "require [==[$text]==]" } else { text })
             }
-            _ => {
-                if word.starts_with("-") && word != "-" { return complain("unknown option '$word'") }
-                command.script = .Some(word)
-                while i < words.len() { command.arguments.push(words[i].clone()); i += 1 }
-            }
+            _ => return complain("unknown option '$word'")
         }
     }
     run_command(move command)
@@ -80,6 +95,7 @@ fn run_command(move command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
     vm.stream_output(if is_watched { 0 } else { 65_536 })
     try {
         set_arg(mut vm, command)?
+        set_path(mut vm)?
         for text in command.texts { run_text(mut vm, text, "=(command line)", [])? }
 
         let is_done = !command.texts.is_empty() && !command.is_interactive
@@ -114,16 +130,29 @@ fn run_text(mut vm: luna.Vm<()>, source: [u8], name: str, arguments: [std.bytes.
     vm.state.results.truncate(from)
 }
 
-/// The table `arg`: the script is number 0, its arguments come after it, and `luna` before it.
+/// The table `arg`: the script is number 0, its arguments come after it, and `luna` with its options before it.
 fn set_arg(mut vm: luna.Vm<()>, command: Command) fails { luna.Error } {
+    let .Some(path) = command.script else { return }
     vm.set_global("arg", command.arguments)?
     let arg: luna.Value = vm.global("arg")?
     let .Table(table) = arg else { return }
-    if command.script is .Some(path) {
-        let (script, program) = (vm.state.heap.text_value(path), vm.state.heap.text_value("luna"))
-        vm.state.heap.set(table, .Number(0.0), script)
-        vm.state.heap.set(table, .Number(-1.0), program)
+    let words: Vec<str> = ["luna"]
+    for option in command.options { words.push(option.clone()) }
+    words.push(path.clone())
+    let place = 1.0 - words.len().to_f64()
+    for word in words {
+        let text = vm.state.heap.text_value(word)
+        vm.state.heap.set(table, .Number(place), text)
+        place += 1.0
     }
+}
+
+/// Puts the places from the environment variable `LUA_PATH` in `package.path`.
+fn set_path(mut vm: luna.Vm<()>) needs { std.sys.Env } fails { luna.Error } {
+    let .Some(wanted) = std.sys.Env.var("LUA_PATH") else { return }
+    let .Text(usual) = vm.state.package_field("path") else { return }
+    let usual_places = std.text.from_utf8_lossy(vm.state.heap.text_bytes(usual))
+    vm.set_global("package.path", wanted.replace(";;", ";$usual_places;"))?
 }
 
 /// Shows an error that nobody caught, and answers the exit code.

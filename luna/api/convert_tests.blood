@@ -30,6 +30,19 @@ test "a table becomes a struct, and a struct a table" {
     ", "check.lua")?
 }
 
+test "an argument may be a text instead of a number, and the other way round" {
+    let vm = Vm.new(())
+    vm.register("repeated") { mut vm => try {
+        let (text, count): (str, u64) = (vm.arg(1)?, vm.arg(2)?)
+        vm.give(text.repeat(count))?
+    } }
+    vm.run("
+        assert(repeated(12, ' 0x2 ') == '1212')
+        local _, message = pcall(repeated, 'x', 'y')
+        assert(message == \"bad argument #2 to 'repeated' (number expected, got string)\", message)
+    ", "check.lua")?
+}
+
 test "a wrong field is named, however deep it is" {
     let cases: Vec<(str, str)> = [
         ("settings.title = nil", "field 'title': string expected, got nil")

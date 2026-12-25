@@ -88,16 +88,21 @@ pub fn DebugFunction.run(function: DebugFunction, mut state: State) fails { Erro
         }
         .GetFenv => state.give(match state.any(1)? {
             .Function(id) => .Table(state.heap.functions.items[id.index].globals)
+            .Coroutine(id) if id != state.current && state.heap.coroutines.items[id.index].globals != NO_TABLE => {
+                .Table(state.heap.coroutines.items[id.index].globals)
+            }
             .Native(_) | .Coroutine(_) => .Table(state.globals)
             _ => .Nil
         })
         .SetFenv => {
             let table = state.table(2)?
-            let .Function(id) = state.argument(1) else {
-                fail state.error("'setfenv' cannot change environment of given object")
+            match state.argument(1) {
+                .Function(id) => state.heap.functions.items[id.index].globals = table
+                .Coroutine(id) if id == state.current => state.globals = table
+                .Coroutine(id) => state.heap.coroutines.items[id.index].globals = table
+                _ => fail state.error("'setfenv' cannot change environment of given object")
             }
-            state.heap.functions.items[id.index].globals = table
-            state.give(.Function(id))
+            state.give(state.argument(1))
         }
         .GetRegistry => state.give(.Table(state.registry))
         .GetHook => state.give(.Nil)

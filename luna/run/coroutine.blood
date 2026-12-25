@@ -17,6 +17,8 @@ pub struct Coroutine {
     pub status: CoroutineStatus = CoroutineStatus.Suspended
     /// The function that it starts with, until the first `resume`.
     pub start: Value
+    /// `State.globals` while it doesn't run. `NO_TABLE` before the start: it takes over those of its resumer.
+    pub globals: TableId = NO_TABLE
     /// Made by `coroutine.wrap`: results come without a `true` in front, and errors go on to the caller.
     pub is_wrapped: bool
     /// Who gets what it yields, and what to do with it.
@@ -69,6 +71,10 @@ priv fn State.switch_to(mut state: State, next: CoroutineId, status: CoroutineSt
     std.mem.swap(mut state.heap.coroutines.items[before].thread, mut state.thread)
     std.mem.swap(mut state.heap.coroutines.items[next.index].thread, mut state.thread)
     state.heap.coroutines.items[next.index].status = .Running
+    // `setfenv(0, table)` only counts for the coroutine that called it.
+    state.heap.coroutines.items[before].globals = state.globals
+    let globals = state.heap.coroutines.items[next.index].globals
+    if globals != NO_TABLE { state.globals = globals }
     state.current = next
 }
 

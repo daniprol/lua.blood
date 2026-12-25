@@ -43,6 +43,8 @@ test "the functions of os" {
         assert(t.year == 2020 and t.month == 2 and t.day == 29 and t.hour == 11 and t.min == 59 and t.sec == 59)
         assert(t.wday == 7 and t.yday == 60 and t.isdst == false)
         assert(os.time({ year = 2020, month = 1, day = 2, hour = 0 }) - os.time({ year = 2020, month = 1, day = 1, hour = 0 }) == 86400)
+        local function noon(isdst) return os.time({ year = 2020, month = 1, day = 1, isdst = isdst }) end
+        assert(noon(true) < noon(false) and (noon() == noon(true) or noon() == noon(false)))
         local ok, message = pcall(os.time, { year = 2020 })
         assert(message == \"field 'month' missing in date table\" or message == \"field 'day' missing in date table\", message)
         assert(os.difftime(5, 3) == 2)"
@@ -81,9 +83,6 @@ test "dofile and loadfile" {
     ])? }
 }
 
-/// As the core makes it, but without its loader for modules that the program adds.
-const PACKAGE: str = "package = { loaded = {}, loaders = { function(name) if name == 'inside' then return function() return 'from inside' end end return '\\n\\tnot inside' end } }"
-
 test "a file without an end doesn't fill the memory" {
     provide { std.sys.Host } {
         let vm = luna.Vm.with_options((), luna.Options { limits: luna.Limits { memory: 1_000_000 } })
@@ -108,7 +107,7 @@ test "require finds files" {
         ] { std.sys.Fs.write_atomic("${folder.path()}/$name", text)? }
 
         let vm = luna.Vm.new(())
-        vm.run(PACKAGE, "=package")?
+        vm.run("package.preload.inside = function() return 'from inside' end", "=preload")?
         install(mut vm)
         vm.set_global("dir", folder.path().clone())?
         vm.run_with("
@@ -123,7 +122,7 @@ test "require finds files" {
         ", "main.lua") { mut vm => answer(mut vm) }?
         let dir = folder.path().clone()
         for (name, expected) in [
-            ("missing", "module 'nothing' not found:\n\tnot inside\n\tno file '$dir/nothing.lua'")
+            ("missing", "module 'nothing' not found:\n\tno field package.preload['nothing']\n\tno file '$dir/nothing.lua'")
             ("broken", "/broken.lua:1: unexpected symbol near '<eof>'")
         ] {
             let got: str = vm.global(name)?

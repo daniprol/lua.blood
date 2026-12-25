@@ -1,0 +1,99 @@
+/// Tests for the functions without a library. The expected output is that of real Lua 5.1, apart from `__ipairs`,
+/// which LuaJIT has.
+namespace luna
+
+test "messages that are numbers get a position too" {
+    check_scripts([
+        ("print(pcall(function() error(12) end))", "false\tscript:1: 12")
+        ("print(pcall(function() error(12, 0) end))", "false\t12")
+        ("print(pcall(function() error() end))", "false\tnil")
+        ("print(select('#', pcall(assert, false, {})), pcall(assert, nil, 12))", "2\tfalse\t12")
+    ])
+}
+
+test "only a function that has a name gets it into the message" {
+    check_scripts([
+        ("local f, g; (f or g)()", "script:1: attempt to call a nil value")
+        ("local a, T = true, {} return (not a and (1 and T)) + 1", "script:1: attempt to perform arithmetic on a boolean value")
+        ("if a then x = b + 0 else x = c + 0 end", "script:1: attempt to perform arithmetic on global 'c' (a nil value)")
+        ("local f; f()", "script:1: attempt to call local 'f' (a nil value)")
+        ("local t = {} t.x.y = 1", "script:1: attempt to index field 'x' (a nil value)")
+        ("local t = {} t:x()", "script:1: attempt to call method 'x' (a nil value)")
+    ])
+}
+
+test "numbers in another base" {
+    check_scripts([
+        ("print(tonumber('ff', 16), tonumber(' -Zz ', 36), tonumber('+0x10', 16), tonumber('0x', 16), tonumber('12', 2))", "255\t-1295\t16\tnil\tnil")
+        ("print(tonumber('', 16), tonumber('-', 16), tonumber('1.5', 16))", "nil\tnil\tnil")
+    ])
+}
+
+test "proxies are objects that a script can make" {
+    check_scripts([
+        ("""
+        local proxy = newproxy(true)
+        getmetatable(proxy).__len = function() return 7 end
+        getmetatable(proxy).__index = function(_, key) return key .. "!" end
+        local twin = newproxy(proxy)
+        print(type(proxy), #proxy, twin.name, twin == proxy, getmetatable(twin) == getmetatable(proxy))
+        print(getmetatable(newproxy()), getmetatable(newproxy(false)), newproxy() == newproxy())
+        """, "userdata\t7\tname!\tfalse\ttrue\nnil\tnil\tfalse")
+        ("newproxy(5)", "script:1: bad argument #1 to 'newproxy' (boolean or proxy expected)")
+        ("newproxy(newproxy())", "script:1: bad argument #1 to 'newproxy' (boolean or proxy expected)")
+        ("print(gcinfo() > 0, gcinfo() % 1)", "true\t0")
+    ])
+}
+
+test "a script can't make up an object of the host" {
+    let vm = Vm.new(())
+    let kind = vm.new_kind("thing")
+    vm.set_global("thing", Value.Object(Object { kind, id: 0 }))?
+    let result = try vm.run("newproxy(thing)", "game.lua")
+    std.r#test.assert_eq("message", message_of(mut vm, move result), "game.lua:1: bad argument #1 to 'newproxy' (boolean or proxy expected)")
+}
+
+test "every coroutine has its own global variables" {
+    check_scripts([
+        ("""
+        x = "main"
+        local other = coroutine.create(function()
+            setfenv(0, { x = "other", yield = coroutine.yield, load = loadstring })
+            local read = getfenv(0).load("return x")
+            getfenv(0).yield(read())
+            return getfenv(0).load("return x")()
+        end)
+        print(coroutine.resume(other))
+        print(loadstring("return x")(), debug.getfenv(other).x)
+        debug.setfenv(other, { x = "changed", load = loadstring })
+        print(coroutine.resume(other))
+        """, "true\tother\nmain\tother\ntrue\tchanged")
+    ])
+}
+
+test "a table can bring its own pairs and ipairs" {
+    check_scripts([
+        ("""
+        local t = setmetatable({}, {
+            __ipairs = function(t) return function(_, i) if i < 2 then return i + 1, "item" end end, t, 0 end,
+            __pairs = function() return next, { key = "value" } end,
+        })
+        for i, item in ipairs(t) do print(i, item) end
+        for key, value in pairs(t) do print(key, value) end
+        """, "1\titem\n2\titem\nkey\tvalue")
+        ("ipairs()", "script:1: bad argument #1 to 'ipairs' (table expected, got no value)")
+    ])
+}
+
+test "after a collection nothing is left that the script can't reach" {
+    check_scripts([
+        ("""
+        local weak = setmetatable({}, { __mode = "k" })
+        do local list = {} for i = 1, 20 do list[i] = {} weak[list[i]] = i end end
+        local function use(...) return select("#", ...) end
+        use({}, {}, {})
+        collectgarbage()
+        print(next(weak))
+        """, "nil")
+    ])
+}

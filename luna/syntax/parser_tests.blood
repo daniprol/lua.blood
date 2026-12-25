@@ -390,7 +390,7 @@ test "lines are where a mistake would be reported" {
     assert tree.main.body.end_line == 12
 
     let .Assign { values, .. } = statements[0].kind else { fail SyntaxError { message: "no assignment" } }
-    assert values[0].line == 3 // the operator
+    assert values[0].line == 4 // the end of the right side
     let .Binary { left, right, .. } = values[0].kind else { fail SyntaxError { message: "no operator" } }
     assert left.line == 2 && right.line == 4
 

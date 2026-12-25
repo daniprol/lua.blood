@@ -17,7 +17,7 @@ namespace luna
 
 /// The functions that only need the `State`.
 @derive(Copy, Eq)
-pub enum ModuleFunction { FindPreloaded, SeeAll }
+pub enum ModuleFunction { FindPreloaded, LoadLib, SeeAll }
 
 // Where the registry keeps the tables that `require` needs, even if a script changes `package`.
 const LOADED: str = "_LOADED"
@@ -47,7 +47,7 @@ pub fn State.install_modules(mut state: State) {
         let value = state.heap.text_value(text)
         state.heap.set_field(package, name, value)
     }
-    state.install("package", [("seeall", .Builtin(.Module(.SeeAll)))])
+    state.install("package", [("seeall", .Builtin(.Module(.SeeAll))), ("loadlib", .Builtin(.Module(.LoadLib)))])
 }
 
 pub fn Vm.install_modules<World>(mut vm: Vm<World>) {
@@ -96,6 +96,13 @@ pub fn ModuleFunction.run(function: ModuleFunction, mut state: State) fails { Er
             if !found.is_nil() { return state.give(found) }
             let shown = state.shown_text(name)
             state.give_text("\n\tno field package.preload['$shown']")
+        }
+        // The answer of a real Lua that was built without libraries in C.
+        .LoadLib => {
+            let _ = (state.text(1)?, state.text(2)?)
+            state.give(.Nil)
+            state.give_text("dynamic libraries not enabled; check your Lua installation")
+            state.give_text("absent")
         }
         // The module finds in the global variables what it doesn't have itself.
         .SeeAll => {
@@ -260,9 +267,9 @@ priv fn Vm.read_script<World>(mut vm: Vm<World>) -> std.bytes.Bytes fails { Erro
         match vm.call_for_one(vm.state.argument(1), [])? {
             .Nil => return source
             .Text(id) => {
-                let piece = vm.state.heap.text_bytes(id)
-                if piece.len() == 0 { return source }
-                vm.state.hold(piece.len())?
+                let length = vm.state.heap.text_bytes(id).len()
+                if length == 0 { return source }
+                vm.state.hold(length)?
                 source.push_bytes(vm.state.heap.text_bytes(id))
             }
             .Number(n) => push_number(mut source, n)

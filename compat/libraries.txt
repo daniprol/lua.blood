@@ -1,0 +1,20 @@
+# Libraries in plain Lua, and how to run their own tests with luna.
+#
+#     name | repository on GitHub | commit | commands
+#
+# The commands run in the folder of the library. $luna is the luna command line, and $spec runs tests that were
+# written for "busted", with spec.lua. The first two are what spec.lua itself needs.
+# Whole test files are missing from the list for Penlight if they need the library "lfs", which is written in C, or
+# if they start other programs.
+
+say         | lunarmodules/say       | 06484f676e170e822a4b3ff936f8ab15b7541178 | $spec spec/*_spec.lua
+luassert    | Olivine-Labs/luassert  | a1c4902b0528d90f04214e2f334a01c2fb747bce | $spec spec/*_spec.lua
+json        | rxi/json.lua           | dbf4b2dd2eb7c23be2773c89eb059dadd6436f94 | cd test && $luna test.lua
+classic     | rxi/classic            | e5610756c98ac2f8facd7ab90c94e1a097ecd2c6 | $luna -l classic $here/classic.lua
+lume        | rxi/lume               | 98847e7812cf28d3d64b289b03fad71dc704547d | cd test && $luna test.lua
+middleclass | kikito/middleclass     | 359f0e2742f51ca77801b513ec91eb9029de8de4 | $spec spec/*_spec.lua
+inspect     | kikito/inspect.lua     | a8ca3120dfec48801036eaeff9335ab7a096dd24 | $spec spec/*_spec.lua
+i18n        | kikito/i18n.lua        | 1f2bbd335ec9b3471cae63d5b08dc3b07eeb66a8 | $spec spec/*_spec.lua
+lustache    | Olivine-Labs/lustache  | bbe1915d7354d55db4ed4abd3419d8709b8acf77 | $spec spec/*_spec.lua
+penlight    | lunarmodules/Penlight  | edd8e20557d220dcd6b6fe18d2529150a010073b | $spec $(ls spec/*_spec.lua | grep -vE "/(app|dir|lapp|path|path_lfs|strict|test|utils|xml)_")
+teal        | teal-language/tl       | 28b9e8148adf3aaec029c753c96034adcfd86c6b | $luna $here/teal.lua lexer parser types errors gen/lua_generator

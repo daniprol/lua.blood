@@ -25,6 +25,13 @@ pub struct Heap {
     pub type_metatables: Vec<TableId>
     /// The metatable of each kind of object that the host has.
     pub kind_metatables: Vec<TableId> = []
+    /// The kinds among them that scripts made with `newproxy`, and how many objects it has made.
+    pub proxy_kinds: Vec<u32> = []
+    pub proxies: u32 = 0
+    /// The kind of object that `luna_os` uses for open files, and which of those the last collection reached.
+    /// Blood can't know when a script forgets a file, so this is how `luna_os` finds the ones to close.
+    pub file_kind: Option<u32> = .None
+    pub files_reached: Vec<bool> = []
 
     /// About how many bytes are in use, and at how many the next collection starts.
     pub bytes: u64 = 0

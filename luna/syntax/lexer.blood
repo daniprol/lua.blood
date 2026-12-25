@@ -365,14 +365,15 @@ priv fn Lexer.skip_long_brackets(mut lexer: Lexer, level: u64, what: str) -> [u8
     fail lexer.error("unfinished long $what", "<eof>")
 }
 
-/// Turns `\r\n` and `\r` into `\n`, so that a script means the same on every system.
+/// Turns `\r\n`, `\n\r` and `\r` into `\n`, so that a script means the same on every system.
 priv fn with_plain_line_ends(text: [u8]) -> Vec<u8> {
+    if std.bytes.find_byte_opt(text, '\r') is .None { return text.to_vec() }
     let out = std.bytes.Bytes.new()
     let rest = text
-    while std.bytes.find_byte_opt(rest, '\r') is .Some(at) {
+    while std.bytes.find_any2(rest, '\n', '\r') is .Some(at) {
         out.push_bytes(rest[..at])
         out.push_byte('\n')
-        let is_pair = at + 1 < rest.len() && rest[at + 1] == '\n'
+        let is_pair = at + 1 < rest.len() && (rest[at + 1] == '\n' || rest[at + 1] == '\r') && rest[at + 1] != rest[at]
         rest = rest[at + (if is_pair { 2 } else { 1 })..]
     }
     out.push_bytes(rest)

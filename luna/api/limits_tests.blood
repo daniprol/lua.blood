@@ -85,6 +85,7 @@ test "pcall can't catch the end of the memory" {
         "local t = {} while true do t[#t + 1] = {} end"
         "local t = {} pcall(function() while true do t[#t + 1] = {} end end) while true do t[#t + 1] = {} end"
         "local s = 'x' while true do s = s .. s end"
+        "local t = {} for i = 1, 100 do t[i] = '' end table.concat(t, ('x'):rep(100000))"
     ]
     for script in scripts {
         let result = try vm.run(script, "a.lua")
@@ -101,7 +102,7 @@ test "pcall can't catch the end of the memory" {
 test "library functions ask for room first" {
     let vm = with_limits(Limits { memory: 2_000_000 })
     let scripts: Vec<str> = [
-        "('x'):rep(1e10)"
+        "('x'):rep(1e9)"
         "('x'):rep(100, ('y'):rep(1000000))"
         "local t = {} for i = 1, 1000 do t[i] = '' end table.concat(t, ('x'):rep(500000))"
         "local s = ('x'):rep(500000) print(s, s, s, s, s, s, s, s, s, s)"

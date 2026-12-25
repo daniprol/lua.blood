@@ -36,9 +36,10 @@ pub fn State.format(mut state: State) -> Option<u64> fails { Error } {
         }
         position = spec.end
         argument += 1
+        if argument > state.argument_count() { fail state.argument_error(argument, "no value") }
         match spec.conversion {
             .Text => {
-                let value = state.any(argument)?
+                let value = state.argument(argument)
                 if !(value is .Text(_)) && !state.heap.metamethod(value, .ToString).is_nil() {
                     // After the call it all starts again.
                     state.count_work(out.len() + position)

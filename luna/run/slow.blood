@@ -158,7 +158,21 @@ priv fn State.set_list(mut state: State, table: u16, count: u16, batch: u16) {
     let total = if count == OPEN { state.thread.open_end - first } else { count.to_u64() }
     let .Table(id) = state.register(table) else { return }
     let key = batch.to_u64() * ITEMS_PER_BATCH + 1
-    for i in 0..total { state.heap.set(id, .Number((key + i).to_f64()), state.thread.stack[first + i]) }
+    let length = total
+    while length > 0 && state.thread.stack[first + length - 1].is_nil() { length -= 1 }
+    // `#{ nil, 2 }` is 2, and scripts count on it for `{ ... }`. So `false` stands in each hole until the last item
+    // is there.
+    let has_holes = false
+    for i in 0..total {
+        let item = state.thread.stack[first + i]
+        let is_hole = item.is_nil() && i < length
+        if is_hole { has_holes = true }
+        state.heap.set(id, .Number((key + i).to_f64()), if is_hole { .Bool(false) } else { item })
+    }
+    if !has_holes { return }
+    for i in 0..length {
+        if state.thread.stack[first + i].is_nil() { state.heap.set(id, .Number((key + i).to_f64()), .Nil) }
+    }
 }
 
 // ---- Operators ----

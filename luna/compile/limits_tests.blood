@@ -31,7 +31,7 @@ priv fn count(code: Vec<Instruction>, name: str) -> u64 {
 test "a call has the line of its opening parenthesis" {
     let main = main_function("local x = f(\n1,\n2)\nx = x +\nnil")?
     //                  f  1  2  call, load nil, add, return
-    assert main.lines == [1, 2, 3, 1, 4, 4, 5]
+    assert main.lines == [1, 2, 3, 1, 5, 5, 5]
 }
 
 test "a variable has a name from its declaration to the end of its block" {
@@ -154,7 +154,8 @@ test "a comparison that jumps far moves to the end of the function" {
     assert main.code[2] == .Jump { target: Wide.from(end - 3) }
     assert main.code[end - 3] == .JumpUnlessLess { left: 0, right: 1, skip: 1 }
     assert main.code[end - 2] == .Jump { target: Wide.from(3) }
-    assert main.code[end - 1] == .Jump { target: Wide.from(70_003) }
+    // The first one after the body, right before the function's `Return` and the three from above.
+    assert main.code[end - 1] == .Jump { target: Wide.from(end - 4) }
 }
 
 test "too many registers" {

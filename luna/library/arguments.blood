@@ -126,14 +126,20 @@ pub fn State.function_name(state: State) -> str {
 
 /// Whether the script called the function that runs with a colon.
 priv fn State.is_method_call(state: State) -> bool {
-    if state.thread.frames.is_empty() { return false }
+    let .Some(function) = state.register_of_call() else { return false }
     let frame = state.thread.frame()
-    if frame.kind != .Script || frame.next == 0 { return false }
-    let prototype = state.prototype_of(frame.function)
-    let function: u16 = match prototype.code[frame.next - 1] {
+    name_of(state.prototype_of(frame.function), frame.next - 1, function, state.heap) is .Some(name) && name.starts_with("method")
+}
+
+/// The register where the script has the function that runs. `.None` if the script didn't call it itself, but `pcall`
+/// or a metatable did.
+pub fn State.register_of_call(state: State) -> Option<u16> {
+    if state.thread.frames.is_empty() { return .None }
+    let frame = state.thread.frame()
+    if frame.kind != .Script || frame.next == 0 { return .None }
+    let function: u16 = match state.prototype_of(frame.function).code[frame.next - 1] {
         .Call { function, .. } | .TailCall { function, .. } => function
-        _ => return false
+        _ => return .None
     }
-    if state.call.first.to_u64() != frame.base.to_u64() + function.to_u64() + 1 { return false }
-    name_of(prototype, frame.next - 1, function, state.heap) is .Some(name) && name.starts_with("method")
+    if state.call.first.to_u64() == frame.base.to_u64() + function.to_u64() + 1 { .Some(function) } else { .None }
 }

@@ -9,8 +9,8 @@
 ///     ..
 ///     let _ = std.os.into_raw(move file)        // give it up without closing it
 ///
-/// A file that a script never closes stays open until the program ends. What was written to it is saved at
-/// the end of each run.
+/// A file that a script forgets to close is closed after the next garbage collection; see `close_lost_files`.
+/// What was written to any file is saved at the end of each run.
 namespace luna_os
 
 /// How much is read at once, and how much is kept before it's written.

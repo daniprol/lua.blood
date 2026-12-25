@@ -45,7 +45,7 @@ pub fn State.stack_overflow(mut state: State) -> Error { state.error("stack over
 pub fn State.out_of_memory(state: State) -> Error { Error { value: .Text(OUT_OF_MEMORY), is_limit: true } }
 
 /// The heap makes this text at the start, after the names of the events. When memory is out, it's too late.
-pub const OUT_OF_MEMORY: TextId = TextId { index: 21 }
+pub const OUT_OF_MEMORY: TextId = TextId { index: 22 }
 pub const OUT_OF_MEMORY_MESSAGE: str = "not enough memory"
 
 @cold

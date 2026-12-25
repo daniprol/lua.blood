@@ -103,6 +103,7 @@ test "long texts keep everything but the first line end" {
         (b"[[\nabc\n]]", b"abc\n")
         (b"[[\r\nabc\r\ndef\r]]", b"abc\ndef\n")
         (b"[[\n\nabc]]", b"\nabc")
+        (b"[[\n\rabc\n\r\n\rdef]]", b"abc\n\ndef")
         (b"[[a\\n]]", b"a\\n")
         (b"[[a]b]]", b"a]b")
         (b"[[a [[ b]]", b"a [[ b")

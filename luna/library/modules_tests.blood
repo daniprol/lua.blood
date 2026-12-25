@@ -37,6 +37,13 @@ test "scripts can add their own way to find modules" {
         """, "x\tx")])
 }
 
+test "require works with the first package table, whatever happens to the variable" {
+    check_scripts([
+        ("local real = package package = { path = 'mine' } real.preload.a = function() return 5 end print(require('a'))", "5")
+        ("print(package.loadlib('./x.so', 'open'))", "nil\tdynamic libraries not enabled; check your Lua installation\tabsent")
+    ])
+}
+
 test "a loader may throw everything away" {
     // Nothing of what `require` works with is reachable any more, and it must cope.
     check_scripts([

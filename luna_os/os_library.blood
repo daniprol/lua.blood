@@ -4,6 +4,8 @@
 namespace luna_os
 
 fn install_os<World>(mut vm: luna.Vm<World>) {
+    // Making the table like this also lets `require("os")` find it.
+    let _ = vm.state.library_table("os")
     for name in ["clock", "date", "getenv", "remove", "rename", "time", "tmpname"] { vm.allow("os.$name") }
     vm.register("os.difftime") { mut vm => try {
         let (later, earlier): (f64, Option<f64>) = (vm.arg(1)?, vm.arg(2)?)
@@ -60,16 +62,15 @@ fn rename<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs } fails { luna.Error
     match (try std.sys.Fs.rename(from, to)) { .Ok(_) => vm.give(true)?, .Err(error) => give_failure(mut vm, from, error)? }
 }
 
-/// `os.tmpname()`: the name of a new, empty file.
-fn temporary_name<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+/// Makes a new, empty file, and answers its name.
+fn make_temporary_file<World>(mut vm: luna.Vm<World>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { luna.Error } {
     let folder = std.sys.Env.var("TMPDIR") ?? "/tmp"
     for attempt in 0..100 {
         // The time makes a good guess. `.CreateNew` refuses if some other program was faster.
         let path = "$folder/lua_${std.sys.Clock.wall().ns}_$attempt"
         if (try std.sys.Fs.open(path, .CreateNew)) is .Ok(file) {
             std.sys.Fs.close_quiet(move file)
-            vm.give(path)?
-            return
+            return path
         }
     }
     fail vm.fault("unable to generate a unique filename")
@@ -87,16 +88,18 @@ fn time<World>(mut vm: luna.Vm<World>) needs { std.sys.Clock } fails { luna.Erro
         return
     }
     let table = vm.state.table(1)?
-    let (year, month, day) = (date_field(mut vm, table, "year", .None)?, date_field(mut vm, table, "month", .None)?, date_field(mut vm, table, "day", .None)?)
+    let (day, month, year) = (date_field(mut vm, table, "day", .None)?, date_field(mut vm, table, "month", .None)?, date_field(mut vm, table, "year", .None)?)
     let (hour, minute, second) = (date_field(mut vm, table, "hour", .Some(12))?, date_field(mut vm, table, "min", .Some(0))?, date_field(mut vm, table, "sec", .Some(0))?)
     let seconds = seconds_of(year, month, day) + hour * 3600 + minute * 60 + second
     if std.num.max(seconds, -seconds) > FARTHEST.to_i64() { vm.give(luna.Value.Nil)?; return }
-    // The table has local time. What to subtract depends on the time that we're looking for, so guess once.
-    let answer = seconds - offset_at(seconds - offset_at(seconds))
-    // When summer time ends, an hour comes twice. With `isdst = false` the table means the second one.
-    let winter = winter_offset(seconds)
-    let summer_time: Option<bool> = luna.read_field(luna.Value.Table(table), vm.state.heap, "isdst") catch { luna.Wrong { .. } => .None }
-    if summer_time is .Some(false) && offset_at(seconds - winter) == winter { answer = seconds - winter }
+    // The table has local time. `isdst` says which one, and `os.date("!*t")` puts false there. Without it, what to
+    // subtract depends on the time that we're looking for, so guess once.
+    let is_summer: Option<bool> = luna.read_field(luna.Value.Table(table), vm.state.heap, "isdst") catch { luna.Wrong { .. } => .None }
+    let answer = match is_summer {
+        .Some(true) => seconds - summer_offset(seconds)
+        .Some(false) => seconds - winter_offset(seconds)
+        .None => seconds - offset_at(seconds - offset_at(seconds))
+    }
     vm.give(answer)?
 }
 
@@ -147,4 +150,12 @@ fn offset_at(seconds: i64) -> i64 needs { std.sys.Clock } {
 fn winter_offset(seconds: i64) -> i64 needs { std.sys.Clock } {
     let year = Moment.at(seconds, .Utc).year
     std.num.min(offset_at(seconds_of(year, 1, 1)), offset_at(seconds_of(year, 7, 1)))
+}
+
+/// The offset in summer time. Where there is none, an hour more than usual, as in C.
+fn summer_offset(seconds: i64) -> i64 needs { std.sys.Clock } {
+    let year = Moment.at(seconds, .Utc).year
+    let larger = std.num.max(offset_at(seconds_of(year, 1, 1)), offset_at(seconds_of(year, 7, 1)))
+    let winter = winter_offset(seconds)
+    if larger > winter { larger } else { winter + 3600 }
 }
