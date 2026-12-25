@@ -9,11 +9,11 @@
 ///     frames:   main | xpcall | f | g | handler
 namespace luna
 
-/// Goes on after an error. If there's nobody to catch it, it fails with the same error. `then` is what the
+/// Goes on after an error. If there's nobody to catch it, it fails with the same error. `called_for` says what the
 /// function that failed was called for, if it's one of Blood, which has no frame. Otherwise it's `.Discard`.
-pub fn State.unwind(mut state: State, failure: Error, then: Then) -> Step fails { Error } {
+pub fn State.unwind(mut state: State, failure: Error, called_for: Then) -> Step fails { Error } {
     let error = failure
-    let handler_failed = then is .Handled
+    let handler_failed = called_for is .Handled
     // Results that were on their way are of no use now.
     state.results.truncate(state.results_start)
     state.trace_error()
