@@ -1,7 +1,7 @@
 /// `io`, `os` and loading files, for scripts of a program that wants them. It's a package of its own, so a
 /// program that doesn't depend on it can be sure that no script opens a file.
 Package {
-    name: "luna-os"
+    name: "luna_os"
     version: "0.1.0"
     caps: [.Fs, .Clock, .Stdio, .Env]
     deps: [Dep { name: "luna", caps: [] }]

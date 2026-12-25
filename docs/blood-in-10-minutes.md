@@ -10,7 +10,7 @@ Blood is compiled, like Rust or Go. Types are checked before the program runs, t
 [luna/run/text.blood](../luna/run/text.blood)
 
 ```blood
-pub fn is_less(a: [u8], b: [u8]) -> bool {
+priv fn is_less(a: [u8], b: [u8]) -> bool {
     let shorter = std.num.min(a.len(), b.len())
     for i in 0..shorter {
         if a[i] != b[i] { return a[i] < b[i] }

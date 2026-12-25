@@ -71,7 +71,7 @@ Package {
     entry: "app.main"
     deps: [
         Dep { name: "luna", caps: [] }
-        Dep { name: "luna-os", caps: [.Fs, .Clock, .Stdio, .Env] }
+        Dep { name: "luna_os", caps: [.Fs, .Clock, .Stdio, .Env] }
     ]
 }
 ```

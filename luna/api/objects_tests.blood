@@ -99,7 +99,7 @@ test "a method checks what it's called on" {
 
 test "a pin keeps a value until it's given back" {
     let vm = Vm.new(())
-    vm.state.collects_always = true
+    vm.state.collect_always()
     vm.state.heap.collect_at = 0
     let main = vm.load("return { name = 'kept' }", "a.lua")?
     let table: Value = vm.call_value(main, ())?
@@ -121,7 +121,7 @@ test "a pin keeps a value until it's given back" {
 
 test "everything works while garbage is collected at every opportunity" {
     let vm = new_cave()
-    vm.state.collects_always = true
+    vm.state.collect_always()
     vm.state.heap.collect_at = 0
     vm.register("list") { mut vm => try {
         // Many new objects at once, with a call of the script in between.

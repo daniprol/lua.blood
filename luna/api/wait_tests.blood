@@ -59,7 +59,7 @@ test "an error in a coroutine ends only that coroutine" {
 
 test "waiting coroutines survive garbage collection" {
     let vm = with_wait()
-    vm.state.collects_always = true
+    vm.state.collect_always()
     vm.state.heap.collect_at = 0
     vm.run("function count() local t = {} for i = 1, 5 do t[i] = { i .. '!' } wait(i) end return t[5][1] end", "ai.lua")?
     let all: Vec<Pin> = []

@@ -1,6 +1,6 @@
 /// `os`: time, the environment, and changing files by name.
 ///
-/// `os.execute` isn't here: this package doesn't ask for the right to start other programs.
+/// `os.execute` only says that it can't: this package doesn't ask for the right to start other programs.
 namespace luna_os
 
 priv fn install_os<World>(mut vm: luna.Vm<World>) {

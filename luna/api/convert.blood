@@ -12,8 +12,8 @@
 ///     std.bytes.Bytes                       string that needn't be valid text
 ///     luna.Value                            anything
 ///
-/// Nothing is converted silently. A script that passes "10" where you want a number gets an error, and so
-/// does one that passes 1.5 or -1 where you want a `u32`.
+/// Nothing gets lost silently. A script that passes 1.5 or -1 where you want a `u32` gets an error. Only a text
+/// such as "10" is fine as a number, as everywhere in Lua.
 ///
 /// To let scripts use another type of yours, write an `impl` of these two traits. A trait is a set of
 /// functions that many types can have, each its own: what other languages call an interface.

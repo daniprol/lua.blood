@@ -86,6 +86,13 @@ pub fn State.let_go(mut state: State, kept: u64) {
     state.held = kept
 }
 
+/// For tests: from now on, collects garbage whenever the loop could. A value that something forgot to keep alive
+/// is then gone at once, and not only in one run out of a thousand.
+pub fn State.collect_always(mut state: State) {
+    state.collects_always = true
+    state.heap.collect_at = 0
+}
+
 /// Collects garbage now.
 pub fn State.collect(mut state: State) {
     let marking = Marking {}

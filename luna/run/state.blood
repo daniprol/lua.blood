@@ -52,7 +52,7 @@ pub struct State {
     pub max_bytes: u64
     /// How often the garbage collector ran.
     pub collections: u64 = 0
-    /// For tests: collect garbage at every opportunity.
+    /// For tests, see `collect_always`.
     pub collects_always: bool = false
     /// Whether `collectgarbage("stop")` was called.
     pub collector_stopped: bool = false

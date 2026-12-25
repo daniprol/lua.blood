@@ -5,6 +5,6 @@ Package {
     caps: [.Env, .Fs, .Stdio, .Clock, .Random]
     deps: [
         Dep { name: "luna", caps: [] }
-        Dep { name: "luna-os", caps: [.Env, .Fs, .Stdio, .Clock] }
+        Dep { name: "luna_os", caps: [.Env, .Fs, .Stdio, .Clock] }
     ]
 }

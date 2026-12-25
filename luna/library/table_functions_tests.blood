@@ -158,7 +158,7 @@ test "an error in the function of sort leaves the list as it was, and no values 
 
 test "values survive garbage collections while a function of the script runs" {
     let vm = Vm.new(())
-    vm.state.collects_always = true
+    vm.state.collect_always()
     vm.state.collect()
     vm.run("""
         -- Each function removes what the library is working on, and makes garbage that would take its place.

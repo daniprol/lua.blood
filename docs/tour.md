@@ -293,7 +293,7 @@ one rule for everybody who writes Blood code here:
 
 > When Lua code runs, an id that is only in a local variable of Blood may become the id of something else.
 
-Ways to keep it: `state.scratch` inside the interpreter, `vm.pin` in your program. The fourth exercise below shows what happens without.
+Ways to keep it: `state.kept_alive` inside the interpreter, `vm.pin` in your program. The fourth exercise below shows what happens without.
 
 [work.blood](../luna/run/work.blood) is about another kind of counting: how much a script did, for `Limits.steps`.
 

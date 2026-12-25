@@ -10,8 +10,9 @@ priv fn script_output(script: str) -> str needs { std.test.Asserts } {
     let printed = run_and_read(mut normal, script)
 
     let careful = Vm.new(())
-    careful.state.collects_always = true
+    careful.state.collect_always()
     std.r#test.assert_eq("with a collection at every opportunity", run_and_read(mut careful, script), printed)
+    assert careful.state.collections > 0
     careful.state.collect()
     std.r#test.assert_eq("references to freed objects", careful.state.audit(), 0)
     printed
