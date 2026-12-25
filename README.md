@@ -53,28 +53,13 @@ Put the program from above in `main.blood`, and start it with `blood run`.
 `COMMIT` is the full id of the commit that you want, 40 characters, or the name of a tag. `blood pkg add` writes a line in
 `package.blood`, and notes the exact contents in `package.lock`.
 
-If your scripts may use files and the clock, you also need the package in the folder `luna_os`. Copy the folders `luna` and
-`luna_os` into your project, and name them in a `workspace.blood`:
+If your scripts may use files and the clock, add the package in the folder `luna_os` too. `--caps` says what it may touch:
 
-```blood
-Workspace {
-    members: ["app", "luna", "luna_os"]
-    toolchain: "0.0.22"
-}
+```sh
+blood pkg add github:daniprol/lua.blood@COMMIT --path luna_os --caps Clock,Env,Fs,Stdio
 ```
 
-In the `package.blood` of your program you say what each of them may touch. Then run `blood pkg lock` once.
-
-```blood
-Package {
-    name: "app"
-    entry: "app.main"
-    deps: [
-        Dep { name: "luna", caps: [] }
-        Dep { name: "luna_os", caps: [.Fs, .Clock, .Stdio, .Env] }
-    ]
-}
-```
+[docs/embedding.md](docs/embedding.md) shows how to switch it on.
 
 ## The command line
 
