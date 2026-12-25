@@ -1,0 +1,4 @@
+.blood/
+/target/
+/tests/lua-5.1-tests/
+/tests/libraries/
