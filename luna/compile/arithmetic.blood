@@ -1,0 +1,77 @@
+/// Arithmetic: which instruction does it, and sums that can be done while compiling.
+namespace luna
+
+/// to = a operator b. The answer is a constant if both sides are.
+pub fn Compiler.arithmetic(
+    mut compiler: Compiler, operator: BinaryOperator, a: Operand, b: Operand, to: u16, line: u32
+) -> Operand fails { SyntaxError } {
+    if a is .Constant(.Number(x)) && b is .Constant(.Number(y)) {
+        if fold(operator, x, y) is .Some(result) { return .Constant(.Number(result)) }
+    }
+    // Only for constants on the right. `2 + x` isn't `x + 2` if x is a table with `__add`, because the
+    // function it holds sees the order.
+    if b is .Constant(.Number(y)) && has_constant_form(operator) {
+        if compiler.small_constant(.Number(y)) is .Some(constant) {
+            let left = compiler.in_register(a, line)?
+            if with_constant(operator, to, left, constant) is .Some(instruction) { compiler.emit(instruction, line) }
+            return .Register(to)
+        }
+    }
+    let left = compiler.in_register(a, line)?
+    let right = compiler.in_register(b, line)?
+    if with_registers(operator, to, left, right) is .Some(instruction) { compiler.emit(instruction, line) }
+    .Register(to)
+}
+
+/// `2 * 3` as 6. Leaves out what Lua 5.1 also leaves to the running script: dividing by zero, and
+/// anything of which the result isn't a number.
+priv fn fold(operator: BinaryOperator, a: f64, b: f64) -> Option<f64> {
+    let divides = operator == .Divide || operator == .Modulo || operator == .FloorDivide
+    if divides && b == 0.0 { return .None }
+    let result = match operator {
+        .Add => a + b
+        .Subtract => a - b
+        .Multiply => a * b
+        .Divide => a / b
+        .FloorDivide => std.f64.floor(a / b)
+        // The result has the sign of `b`. Blood's own `%` takes that of `a`.
+        .Modulo => a - std.f64.floor(a / b) * b
+        .Power => std.f64.pow(a, b)
+        .Concat | .Equal | .NotEqual | .Less | .LessEqual | .Greater | .GreaterEqual => return .None
+    }
+    if result.is_nan() { .None } else { .Some(result) }
+}
+
+/// The instruction for two operands in registers. `concat` and `jump_on_comparison` do the operators
+/// that aren't here.
+priv fn with_registers(operator: BinaryOperator, to: u16, left: u16, right: u16) -> Option<Instruction> {
+    match operator {
+        .Add => .Some(.Add { to, left, right })
+        .Subtract => .Some(.Subtract { to, left, right })
+        .Multiply => .Some(.Multiply { to, left, right })
+        .Divide => .Some(.Divide { to, left, right })
+        .FloorDivide => .Some(.FloorDivide { to, left, right })
+        .Modulo => .Some(.Modulo { to, left, right })
+        .Power => .Some(.Power { to, left, right })
+        .Concat | .Equal | .NotEqual | .Less | .LessEqual | .Greater | .GreaterEqual => .None
+    }
+}
+
+/// Whether there is an instruction for this operator with a constant on the right.
+priv fn has_constant_form(operator: BinaryOperator) -> bool {
+    // Any registers will do for the question.
+    with_constant(operator, 0, 0, 0) is .Some(_)
+}
+
+/// The instruction with a constant on the right, for the operators that have one.
+priv fn with_constant(operator: BinaryOperator, to: u16, left: u16, constant: u16) -> Option<Instruction> {
+    match operator {
+        .Add => .Some(.AddConstant { to, left, constant })
+        .Subtract => .Some(.SubtractConstant { to, left, constant })
+        .Multiply => .Some(.MultiplyConstant { to, left, constant })
+        .Divide => .Some(.DivideConstant { to, left, constant })
+        .Modulo => .Some(.ModuloConstant { to, left, constant })
+        .FloorDivide | .Power => .None
+        .Concat | .Equal | .NotEqual | .Less | .LessEqual | .Greater | .GreaterEqual => .None
+    }
+}

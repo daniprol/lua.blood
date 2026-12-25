@@ -1,0 +1,164 @@
+/// Tests for `lexer.blood` and `token.blood`.
+namespace luna
+
+/// All tokens of a source, with spaces between them: `Name x`, `Number 1`, `Text abc`, or the sign.
+/// If it's wrong, the error message comes last.
+priv fn tokens_of(source: [u8]) -> str {
+    let lexer = Lexer.new(source, "t")
+    let out = ""
+    loop {
+        let token = lexer.next() catch { SyntaxError { message } => { out.push(message); return out } }
+        match token.kind {
+            .EndOfFile => { out.push("<eof>"); return out }
+            .Name => out.push("Name ${lexer.name_of(token)}")
+            .Number(value) => out.push("Number $value")
+            .Text => out.push("Text ${std.text.from_utf8_lossy(token.text)}")
+            .Unknown => out.push("Unknown")
+            _ => out.push(token.kind.spelling())
+        }
+        out.push(" ")
+    }
+}
+
+/// The bytes of the first token, which has to be a text.
+priv fn text_of(source: [u8]) -> Vec<u8> fails { SyntaxError } {
+    let lexer = Lexer.new(source, "t")
+    let token = lexer.next()?
+    assert token.kind == .Text
+    token.text.clone()
+}
+
+test "sources become tokens" {
+    let cases: Vec<(str, str)> = [
+        ("", "<eof>")
+        ("local x = 10", "local Name x = Number 10.0 <eof>")
+        ("_a1 A end_ ends goto", "Name _a1 Name A Name end_ Name ends goto <eof>")
+        ("+-*/%^#", "+ - * / % ^ # <eof>")
+        ("== ~= <= >= < > =", "== ~= <= >= < > = <eof>")
+        ("===", "== = <eof>")
+        ("(){}[];:,", "( ) { } [ ] ; : , <eof>")
+        (". .. ... ....", ". .. ... ... . <eof>")
+        (":: : :::", ":: : :: : <eof>")
+        ("a//b", "Name a // Name b <eof>")
+        ("a.b .5 1. a.5", "Name a . Name b Number 0.5 Number 1.0 Name a Number 0.5 <eof>")
+        ("1-1 1e-1 0x1e-1 0x1p-1", "Number 1.0 - Number 1.0 Number 0.1 Number 30.0 - Number 1.0 Number 0.5 <eof>")
+        ("~ ! @ é", "Unknown Unknown Unknown Unknown Unknown <eof>")
+        ("[ [a] [=[x]=]", "[ [ Name a ] Text x <eof>")
+    ]
+    for case in cases { std.r#test.assert_eq(case.0, tokens_of(case.0), case.1) }
+}
+
+test "comments and spaces disappear" {
+    let cases: Vec<(str, str)> = [
+        ("a -- b\nc", "Name a Name c <eof>")
+        ("a --", "Name a <eof>")
+        ("a --[[ b\n c ]] d", "Name a Name d <eof>")
+        ("a --[==[ ]] ]=] ]==] d", "Name a Name d <eof>")
+        ("--[[]]a", "Name a <eof>")
+        ("--[=b\na", "Name a <eof>") // not a long bracket, so only this line
+        ("--[b\na", "Name a <eof>")
+        ("- -a", "- - Name a <eof>")
+        (" \t\x0b\x0c\r\na", "Name a <eof>")
+        ("--[[ b", "t:1: unfinished long comment near '<eof>'")
+        ("--[=[ b\n]]", "t:2: unfinished long comment near '<eof>'")
+    ]
+    for case in cases { std.r#test.assert_eq(case.0, tokens_of(case.0), case.1) }
+}
+
+test "a first line with # is skipped, and so is the mark of a UTF-8 file" {
+    assert tokens_of("#!/usr/bin/lua\nx @") == "Name x Unknown <eof>"
+    assert tokens_of("#") == "<eof>"
+    assert tokens_of(b"\xef\xbb\xbfx") == "Name x <eof>"
+    assert tokens_of(b"\xef\xbb\xbf#!lua\nx") == "Name x <eof>"
+    assert tokens_of("x\n#y") == "Name x # Name y <eof>"
+}
+
+test "escapes are replaced" {
+    let cases: Vec<([u8], [u8])> = [
+        (b"'plain'", b"plain")
+        (b"''", b"")
+        (b"'\"' x", b"\"")
+        (b"'\\a\\b\\f\\n\\r\\t\\v'", b"\x07\x08\x0c\n\r\t\x0b")
+        (b"'\\\\ \\' \\\"'", b"\\ ' \"")
+        (b"'\\65\\066\\0671\\0'", b"ABC1\0")
+        (b"'\\255'", b"\xff")
+        (b"'\\x41\\x4a\\xfF'", b"AJ\xff")
+        (b"'\\u{41}\\u{20ac}\\u{10FFFF}\\u{0000048}'", b"A\xe2\x82\xac\xf4\x8f\xbf\xbfH")
+        (b"'a\\z \t\r\n\n  b\\z'", b"ab")
+        (b"'a\\\nb'", b"a\nb")
+        (b"'a\\\r\nb\\\rc'", b"a\nb\nc")
+        (b"'raw \0 zero'", b"raw \0 zero")
+        (b"'\xff\xfe'", b"\xff\xfe") // any bytes, not only valid Unicode
+    ]
+    for case in cases {
+        let text = text_of(case.0)?
+        std.r#test.assert_eq(std.text.from_utf8_lossy(case.0), text.view_of() == case.1, true)
+    }
+}
+
+test "long texts keep everything but the first line end" {
+    let cases: Vec<([u8], [u8])> = [
+        (b"[[abc]]", b"abc")
+        (b"[[]]", b"")
+        (b"[[\nabc\n]]", b"abc\n")
+        (b"[[\r\nabc\r\ndef\r]]", b"abc\ndef\n")
+        (b"[[\n\nabc]]", b"\nabc")
+        (b"[[\n\rabc\n\r\n\rdef]]", b"abc\n\ndef")
+        (b"[[a\\n]]", b"a\\n")
+        (b"[[a]b]]", b"a]b")
+        (b"[[a [[ b]]", b"a [[ b")
+        (b"[=[a]]b]=]", b"a]]b")
+        (b"[==[a]=]b]==]", b"a]=]b")
+        (b"[=[a]]=]", b"a]")
+        (b"[[\0]]", b"\0")
+    ]
+    for case in cases {
+        let text = text_of(case.0)?
+        std.r#test.assert_eq(std.text.from_utf8_lossy(case.0), text.view_of() == case.1, true)
+    }
+}
+
+test "wrong tokens give the messages of real Lua" {
+    let cases: Vec<(str, str)> = [
+        ("3x", "t:1: malformed number near '3x'")
+        ("1..2", "t:1: malformed number near '1..2'")
+        ("1e+", "t:1: malformed number near '1e+'")
+        ("0x", "t:1: malformed number near '0x'")
+        ("\n0x1p", "t:2: malformed number near '0x1p'")
+        ("'abc", "t:1: unfinished string near '<eof>'")
+        ("'abc\nd'", "t:1: unfinished string near ''abc'")
+        ("\"a\\tb\nd\"", "t:1: unfinished string near '\"a\tb'")
+        ("'abc\\", "t:1: unfinished string near '<eof>'")
+        ("'abc\\\n", "t:2: unfinished string near '<eof>'")
+        ("[[abc\n", "t:2: unfinished long string near '<eof>'")
+        ("[==[abc]]", "t:1: unfinished long string near '<eof>'")
+        ("[=a", "t:1: invalid long string delimiter near '[='")
+        ("[==", "t:1: invalid long string delimiter near '[=='")
+        // LuaJIT's message. Real 5.1 takes an unknown escape for the character itself.
+        ("'a\\q'", "t:1: invalid escape sequence near ''a'")
+        ("'\\256'", "t:1: invalid escape sequence near '''")
+        ("'\\x4'", "t:1: invalid escape sequence near '''")
+        ("'\\xg0'", "t:1: invalid escape sequence near '''")
+        ("'\\u41'", "t:1: invalid escape sequence near '''")
+        ("'\\u{}'", "t:1: invalid escape sequence near '''")
+        ("'\\u{41'", "t:1: invalid escape sequence near '''")
+        ("'\\u{110000}'", "t:1: invalid escape sequence near '''")
+        ("'\\u{ffffffffffffffff}'", "t:1: invalid escape sequence near '''")
+        ("'\\u{d800}'", "t:1: invalid escape sequence near '''")
+    ]
+    for case in cases { std.r#test.assert_eq(case.0, tokens_of(case.0), case.1) }
+}
+
+test "each line end counts once, whatever system the file comes from" {
+    for source in ["\n\n@", "\r\n\r\n@", "\r\r@", "--[[\r\n\r\n]]@", "[[\r\n\n]]@", "'\\\r\n\\z\r\n'@"] {
+        let lexer = Lexer.new(source, "t")
+        let token = lexer.next()?
+        while token.kind != .Unknown { token = lexer.next()? }
+        std.r#test.assert_eq(source, token.line, 3)
+    }
+}
+
+test "every special word and sign is spelled as it is read" {
+    let source = "and break do else elseif end false for function goto if in local nil not or repeat return then true until while + - * / // % ^ # == ~= < <= > >= = . .. ... , ; : :: ( ) { } [ ]"
+    assert tokens_of(source) == "$source <eof>"
+}

@@ -1,0 +1,207 @@
+/// The parser: turns the source text of a script into a syntax tree.
+///
+///     parse(b"print(1 + 2)", "game.lua")?
+///
+///     Call
+///       function:  Global "print"
+///       arguments: Binary Add
+///                    left:  Number 1
+///                    right: Number 2
+///
+/// It is written as one function for each thing that Lua has: `parse_while` reads a `while` loop,
+/// `parse_expression` an expression, and so on. They call each other just as these things contain
+/// each other, and each one leaves the parser at the first token after what it has read. This is
+/// called recursive descent. `parse_statement.blood` and `parse_expression.blood` have them.
+///
+/// This file has what they share: the token they look at, the checks for what has to come next, the
+/// error messages, and the limits that keep a hostile script from using up the stack.
+namespace luna
+
+/// Where the parser is, and what it knows so far.
+pub struct Parser {
+    pub lexer: Lexer
+    /// The token to look at now.
+    pub token: Token
+    /// The line of the token before it.
+    pub line_before: u32 = 1
+    /// The one after it, if somebody has asked for it already; see `peek`.
+    priv next: Option<Token> = .None
+    priv chunk: str
+    pub scopes: Scopes = Scopes {}
+    /// Where each `goto` goes. Empty until `find_labels` is called.
+    pub labels: Labels = Labels {}
+    priv has_labels: bool = false
+    /// The name for the next function, if it is written right here; see `parse_named_expression`.
+    pub function_name: str = ""
+    /// How deep things are inside each other here; see `enter`.
+    priv level: u64 = 0
+    /// How tall the chains are that were read so far; see `lengthen_chain`.
+    priv chain: u64 = 0
+}
+
+/// Parses a script. `chunk` is what error messages call it; see `chunk_label`.
+pub fn parse(source: [u8], chunk: str) -> Tree fails { SyntaxError } {
+    let lexer = Lexer.new(source, chunk)
+    let first = lexer.next()?
+    let parser = Parser { lexer: move lexer, token: move first, chunk: chunk.clone() }
+
+    parser.scopes.open_function(0)
+    parser.scopes.allow_varargs()
+    let body = parse_statements(mut parser)?
+    parser.check_is(.EndOfFile)?
+    parser.close_function()?
+
+    let end_line = parser.token.line
+    let main = FunctionBody { name: "", parameters: [], takes_varargs: true, body: move body, line: 0, end_line }
+    Tree { main: move main, locals: std.mem.take(mut parser.scopes.locals) }
+}
+
+// ---- Going through the tokens ----
+
+/// Goes to the next token.
+pub fn Parser.advance(mut parser: Parser) fails { SyntaxError } {
+    parser.line_before = parser.token.line
+    let next = std.mem.replace(mut parser.next, .None)
+    parser.token = match move next {
+        .Some(token) => token
+        .None => parser.lexer.next()?
+    }
+}
+
+/// The kind of the token after this one, without going there.
+pub fn Parser.peek(mut parser: Parser) -> TokenKind fails { SyntaxError } {
+    if parser.next is .None { parser.next = .Some(parser.lexer.next()?) }
+    match parser.next {
+        .Some(token) => token.kind
+        .None => .EndOfFile
+    }
+}
+
+pub fn Parser.is_at(parser: Parser, kind: TokenKind) -> bool { parser.token.kind == kind }
+
+/// If this token is a `kind`, goes past it and answers true.
+pub fn Parser.accept(mut parser: Parser, kind: TokenKind) -> bool fails { SyntaxError } {
+    if parser.token.kind != kind { return false }
+    parser.advance()?
+    true
+}
+
+/// Goes past this token, which has to be a `kind`.
+pub fn Parser.expect(mut parser: Parser, kind: TokenKind) fails { SyntaxError } {
+    parser.check_is(kind)?
+    parser.advance()?
+}
+
+priv fn Parser.check_is(parser: Parser, kind: TokenKind) fails { SyntaxError } {
+    if parser.token.kind != kind { fail parser.error("'${kind.spelling()}' expected") }
+}
+
+/// Goes past `kind`, which closes what `opener` began on `line`. If something else is here, the
+/// message says where that was. In a long script that is the hard part to find.
+pub fn Parser.expect_closing(mut parser: Parser, kind: TokenKind, opener: TokenKind, line: u32) fails { SyntaxError } {
+    if parser.token.kind != kind && parser.token.line != line {
+        fail parser.error("'${kind.spelling()}' expected (to close '${opener.spelling()}' at line $line)")
+    }
+    parser.expect(kind)?
+}
+
+/// Reads a name. `goto` is an ordinary name too, unless another name follows it.
+pub fn Parser.expect_name(mut parser: Parser) -> str fails { SyntaxError } {
+    if !parser.is_at_name() { fail parser.error("'<name>' expected") }
+    let name = parser.lexer.name_of(parser.token)
+    parser.advance()?
+    name
+}
+
+pub fn Parser.is_at_name(parser: Parser) -> bool {
+    parser.token.kind == .Name || parser.token.kind == .Goto
+}
+
+// ---- Functions and labels ----
+
+/// Ends the innermost function. Now it's certain which labels it lacks.
+pub fn Parser.close_function(mut parser: Parser) fails { SyntaxError } {
+    if parser.scopes.missing_label() is .Some(missing) {
+        fail parser.error_on_line(missing.line, "undefined label '${missing.name}'")
+    }
+    parser.scopes.close_function()
+}
+
+/// Makes `labels` ready to use. This reads the script a second time, so only the first `goto` or
+/// label does it.
+pub fn Parser.find_labels(mut parser: Parser) {
+    if parser.has_labels { return }
+    parser.labels = find_labels(parser.lexer.source)
+    parser.has_labels = true
+}
+
+// ---- Errors ----
+
+/// An error at the current token.
+pub fn Parser.error(parser: Parser, problem: str) -> SyntaxError {
+    syntax_error(parser.chunk, parser.token.line, problem, .Some(parser.lexer.quote(parser.token)))
+}
+
+/// An error about something else than the current token, so the message doesn't show that one.
+pub fn Parser.error_on_line(parser: Parser, line: u32, problem: str) -> SyntaxError {
+    syntax_error(parser.chunk, line, problem, .None)
+}
+
+// ---- Limits ----
+//
+// Each `(`, each block and each function in the script makes these functions call each other once
+// more. The compiler goes through the tree in the same way. If a script could make that go on
+// forever, the stack would overflow, which ends the whole program and can't be caught. So there are
+// two limits on how tall a tree can grow, for the two ways in which it can.
+
+/// How many blocks, functions and expressions can be inside each other. Real Lua has the same limit.
+pub const MAX_LEVELS: u64 = 200
+
+/// How many operators, calls and fields can follow each other, as in `a + b + c` or `a.b.c()`.
+///
+/// Reading them takes no stack, since a loop does it. But the tree that comes out is just as tall:
+///
+///     a + b + c    is    (a + b) + c        with the first `+` at the bottom
+///
+/// Real Lua makes no tree and has no such limit. Written by hand, even 100 in a row are rare. Code
+/// that walks the tree calls itself for each link, so it has to get along with a few kilobytes of
+/// stack for each.
+pub const MAX_CHAIN: u64 = 2000
+
+/// Local variables that can be visible in one function. Real Lua has the same limit.
+pub const MAX_LOCALS: u64 = 200
+
+/// Goes one level deeper. `leave` has to follow, but not after a failure, as that ends the parsing.
+pub fn Parser.enter(mut parser: Parser) fails { SyntaxError } {
+    parser.level += 1
+    if parser.level > MAX_LEVELS {
+        fail parser.error_on_line(parser.token.line, "chunk has too many syntax levels")
+    }
+}
+
+pub fn Parser.leave(mut parser: Parser) { parser.level -= 1 }
+
+/// Begins an expression that may become a chain. Give the answer to `end_chain` after it.
+///
+/// `chain` counts the links on the longest way down in the tree, and not all links. In
+/// `f(a.b.c, d.e)` that is 3: the call and two fields. So each expression starts from 0, and at its
+/// end the longer one of it and what came before counts.
+pub fn Parser.begin_chain(mut parser: Parser) -> u64 { std.mem.replace(mut parser.chain, 0) }
+
+pub fn Parser.end_chain(mut parser: Parser, before: u64) { parser.chain = std.num.max(parser.chain, before) }
+
+/// Says that another operator, call or field goes on top of what the expression has so far.
+pub fn Parser.lengthen_chain(mut parser: Parser) fails { SyntaxError } {
+    parser.chain += 1
+    if parser.chain > MAX_CHAIN {
+        fail parser.error("expression is too long (limit is $MAX_CHAIN operators, calls and fields in a row)")
+    }
+}
+
+/// Checks that there is room for a local variable, when `waiting` others are about to be declared.
+pub fn Parser.check_room_for_local(parser: Parser, waiting: u64) fails { SyntaxError } {
+    if parser.scopes.count_in_function() + waiting >= MAX_LOCALS {
+        let function = parser.scopes.describe_function()
+        fail parser.error("too many local variables (limit is $MAX_LOCALS) in $function")
+    }
+}

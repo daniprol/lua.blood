@@ -1,0 +1,65 @@
+/// The functions of the library that are written in Blood: a list of names, and who does the work.
+///
+///     math.floor(2.5)      calls .Native(id), whose kind is .Builtin(.Math(.Floor))
+///                          `Builtin.run` picks the file, `MathFunction.run` the function
+///
+/// Such a function reads its arguments with `state.number(1)?` and the like, and hands results over with
+/// `state.give(value)`; see `arguments.blood`.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum Builtin {
+    Base(BaseFunction)
+    String(StringFunction)
+    Table(TableFunction)
+    Utf8(Utf8Function)
+    Math(MathFunction)
+    Bit(BitFunction)
+    Coroutine(CoroutineFunction)
+    Debug(DebugFunction)
+    Module(ModuleFunction)
+}
+
+pub fn Builtin.run(builtin: Builtin, mut state: State) fails { Error } {
+    match builtin {
+        .Base(function) => function.run(mut state)?
+        .String(function) => function.run(mut state)?
+        .Table(function) => function.run(mut state)?
+        .Utf8(function) => function.run(mut state)?
+        .Math(function) => function.run(mut state)?
+        .Bit(function) => function.run(mut state)?
+        .Coroutine(function) => function.run(mut state)?
+        .Debug(function) => function.run(mut state)?
+        .Module(function) => function.run(mut state)?
+    }
+}
+
+/// Gives scripts a function of the library. `library` is empty for functions without a prefix.
+pub fn State.install(mut state: State, library: str, name: str, kind: NativeKind) {
+    let function = state.heap.new_native(name, kind, [])
+    state.heap.set_field(state.library_table(library), name, function)
+}
+
+/// The table of a library, such as `math`. It is made if it isn't there yet, and then `require` finds it too.
+pub fn State.library_table(mut state: State, name: str) -> TableId {
+    if name.is_empty() { return state.globals }
+    if state.heap.get_field(state.globals, name) is .Table(id) { return id }
+    let table = state.heap.new_table()
+    state.heap.set_field(state.globals, name, .Table(table))
+    state.heap.set_field(state.loaded_modules(), name, .Table(table))
+    table
+}
+
+/// Installs all libraries that need nothing from the outside.
+pub fn State.install_all(mut state: State) {
+    state.install_base()
+    state.install_string()
+    state.install_table()
+    state.install_utf8()
+    state.install_control()
+    state.install_math()
+    state.install_bit()
+    state.install_coroutine()
+    state.install_debug()
+    state.install_modules()
+}

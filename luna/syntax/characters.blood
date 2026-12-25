@@ -1,0 +1,38 @@
+/// Kinds of characters, for everything that reads text: the lexer, `tonumber`, `string.format`, `io.read`.
+///
+/// Only ASCII counts, whatever language the computer is set to. The classes of patterns, such as `%a`, are
+/// in `pattern_items.blood`.
+namespace luna
+
+pub fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// What can be in a name: a letter, a digit or `_`.
+pub fn is_name_byte(byte: u8) -> bool {
+    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_' || is_digit(byte)
+}
+
+/// A space, a tab, or one of the characters that end a line or a page: 9 to 13.
+pub fn is_space(byte: u8) -> bool { byte == ' ' || (byte >= 9 && byte <= 13) }
+
+/// The value of a digit, if letters go on after 9: 10 for `a` and `A`, up to 35 for `z`.
+pub fn digit_value(byte: u8) -> Option<u8> {
+    if is_digit(byte) { return .Some(byte - '0') }
+    if byte >= 'a' && byte <= 'z' { return .Some(byte - 'a' + 10) }
+    if byte >= 'A' && byte <= 'Z' { return .Some(byte - 'A' + 10) }
+    .None
+}
+
+/// The value of a hexadecimal digit: 10 for `a` and `A`, 15 for `f`.
+pub fn hexadecimal_value(byte: u8) -> Option<u8> {
+    let value = digit_value(byte)?
+    if value < 16 { .Some(value) } else { .None }
+}
+
+/// The text without the spaces at both ends.
+pub fn without_spaces(text: [u8]) -> [u8] {
+    let start: u64 = 0
+    let end = text.len()
+    while start < end && is_space(text[start]) { start += 1 }
+    while end > start && is_space(text[end - 1]) { end -= 1 }
+    text[start..end]
+}

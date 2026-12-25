@@ -1,0 +1,138 @@
+/// Tests for `table.blood`. They compare a table with the simplest table that anybody could write: a list of pairs
+/// that is searched from the start. Random changes go to both, and they have to agree all the time.
+namespace luna
+
+/// The simple table. Slow, but surely right.
+struct Pairs { list: Vec<Slot> = [] }
+
+fn Pairs.get(pairs: Pairs, key: Value) -> Value {
+    for pair in pairs.list { if pair.key == key { return pair.value } }
+    .Nil
+}
+
+fn Pairs.set(mut pairs: Pairs, key: Value, value: Value) {
+    let others: Vec<Slot> = [pair for pair in pairs.list if pair.key != key]
+    if !value.is_nil() { others.push(Slot { key, value }) }
+    pairs.list = move others
+}
+
+/// A few keys, so that the same ones come again and again. Mostly numbers, as only those move between the parts.
+fn random_key(mut t: std.Tape) -> Value {
+    match t.pick(8) {
+        0 => .Text(TextId { index: t.pick(5).to_u32() })
+        1 => .Table(TableId { index: t.pick(5).to_u32() })
+        2 => .Bool(t.pick(2) == 0)
+        3 => {
+            let odd_ones: Vec<f64> = [0.0, -0.0, -1.0, 0.5, 1e300, -1.0 / 0.0, 4294967296.0, 4294967295.0]
+            .Number(odd_ones[t.pick(odd_ones.len())])
+        }
+        _ => .Number((t.pick(40) + 1).to_f64())
+    }
+}
+
+/// Goes through the table with `next`, and removes some fields on the way, which scripts may do.
+fn walk(mut table: Table, mut pairs: Pairs, mut t: std.Tape) -> bool {
+    let expected = pairs.list.len()
+    let visited: u64 = 0
+    let steps: i64 = 0
+    let key: Value = .Nil
+    loop {
+        let .Some(slot) = table.next(key, mut steps) else { return false }
+        if slot.key.is_nil() { return visited == expected }
+        if pairs.get(slot.key) != slot.value { return false }
+        visited += 1
+        if t.pick(3) == 0 {
+            table.set(slot.key, .Nil)
+            pairs.set(slot.key, .Nil)
+        }
+        key = slot.key
+    }
+}
+
+test "a table does the same as a list of pairs" {
+    verify.property(seed: 1, trials: 300) { mut t =>
+        let table = Table {}
+        let pairs = Pairs {}
+        let agree = true
+        for turn in 0..200u64 {
+            let key = random_key(mut t)
+            match t.pick(12) {
+                0 | 1 | 2 => { table.set(key, .Nil); pairs.set(key, .Nil) }
+                3 => {
+                    let next: Value = .Number((table.length() + 1).to_f64())
+                    table.append(.Bool(true))
+                    pairs.set(next, .Bool(true))
+                }
+                4 => agree = agree && walk(mut table, mut pairs, mut t)
+                _ => {
+                    let value: Value = .Number(turn.to_f64())
+                    table.set(key, value)
+                    pairs.set(key, value)
+                }
+            }
+            agree = agree && table.get(key) == pairs.get(key)
+            // `#t` may be any n with t[n] ~= nil and t[n + 1] == nil.
+            let length = table.length()
+            agree = agree && (length == 0 || !pairs.get(.Number(length.to_f64())).is_nil())
+            agree = agree && pairs.get(.Number((length + 1).to_f64())).is_nil()
+        }
+        for pair in pairs.list { agree = agree && table.get(pair.key) == pair.value }
+        agree
+    }
+}
+
+test "keys move to the list in whatever order they come" {
+    let table = Table {}
+    let i: u64 = 1000
+    while i > 0 {
+        table.set(.Number(i.to_f64()), .Number(i.to_f64()))
+        i -= 1
+    }
+    assert table.length() == 1000 && table.list.len() == 1000
+    // A few keys far apart don't make a list with holes in between.
+    let sparse = Table {}
+    for power in 0..30u64 { sparse.set(.Number((1 << power).to_f64()), .Bool(true)) }
+    assert sparse.list.len() <= 4
+}
+
+test "a queue doesn't leave an ever longer list behind" {
+    let queue = Table {}
+    for i in 1..=100_000u64 {
+        queue.set(.Number(i.to_f64()), .Bool(true))
+        if i > 10 { queue.set(.Number((i - 10).to_f64()), .Nil) }
+    }
+    assert queue.bytes() < 10_000
+}
+
+test "numbers that are equal are the same key" {
+    let vm = Vm.new(())
+    vm.run("""
+        local t = {[1] = "a", [-0] = "zero"}
+        assert(t[1.0] == "a" and t[2 / 2] == "a" and t["1"] == nil)
+        assert(t[0] == "zero" and t[-0] == "zero" and next({[-0] = 1}) == 0)
+        t[2^53] = "big"
+        assert(t[2^53 + 1] == "big")                        -- a float can't tell these apart
+        assert(t[0/0] == nil and rawget(t, 0/0) == nil)     -- NaN isn't equal to anything, so it can't be found
+        for _, key in pairs({ "0/0", "nil" }) do
+            local ok, problem = pcall(loadstring("local t = {} t[" .. key .. "] = 1"))
+            assert(not ok and problem:find("index is " .. (key == "nil" and "nil" or "NaN")))
+        end
+        """, "keys.lua")?
+}
+
+test "keys that were chosen to clash don't make a table slow" {
+    let table = Table.with_room(0, 0, 0x5bd1e9955bd1e995)
+    let keys: Vec<Value> = []
+    let n: f64 = 0.5
+    // All of these want one of the first two slots of a table with 4096.
+    while keys.len() < 1500 {
+        if hash(.Number(n), SPREAD) & 4095 < 2 { keys.push(.Number(n)) }
+        n += 1.0
+    }
+    for i in 0..keys.len() { table.set(keys[i], .Number(i.to_f64())) }
+    for i in 0..keys.len() { assert table.get(keys[i]) == .Number(i.to_f64()) }
+    assert table.spread != SPREAD
+    let first_places = Set.new()
+    for key in keys { let _ = first_places.insert(hash(key, table.spread) & (table.slots.len() - 1)) }
+    assert first_places.len() > 1000
+}

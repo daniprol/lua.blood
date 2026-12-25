@@ -1,0 +1,108 @@
+/// The whole state of an interpreter, apart from what belongs to the host.
+///
+/// It is one struct with a few big fields, and most functions of the interpreter are methods on it. The
+/// fields are apart for a reason: Blood lets us change `state.heap` while we still look at a piece of
+/// `state.thread.stack`, because those are different places.
+///
+/// Where to read on:
+///
+///     loop.blood          runs instructions
+///     slow.blood          what the loop leaves to others: metamethods, conversions, errors
+///     call.blood          starting a call, and handing over its results
+///     coroutine.blood     switching to another thread
+///     unwind.blood        what happens after an error
+///     work.blood          making the work of library functions count
+namespace luna
+
+pub struct State {
+    pub heap: Heap
+    pub prototypes: Pool<Prototype> = Pool {}
+    /// What runs now. The other threads wait in `heap.coroutines`.
+    pub thread: Thread
+    /// Whose thread that is. The main script is a coroutine too, the first one.
+    pub current: CoroutineId
+    /// The table with the global variables.
+    pub globals: TableId
+    /// What scripts can reach through `debug.getregistry()`.
+    pub registry: TableId
+    /// What `Vm.pin` keeps alive. Not in the registry, or a script could throw it away.
+    pub pins: TableId
+
+    /// The function written in Blood that runs now, or ran last.
+    pub call: NativeCall
+    /// How many functions of `control.blood` are calling each other right now.
+    pub control_depth: u64 = 0
+    /// Results on their way from a function to its caller, from `results_start` on. What is before
+    /// belongs to calls that aren't done yet.
+    pub results: Vec<Value> = []
+    pub results_start: u64 = 0
+    /// Values that a function written in Blood still needs when it has called the script. They are here so that
+    /// the garbage collector sees them; its rule is at the top of `collect.blood`.
+    pub kept_alive: Vec<Value> = []
+    /// How many bytes such functions keep in Blood while they call the script, such as the new text of `gsub`.
+    /// The heap doesn't know about those, but they count for the memory limit.
+    pub held: u64 = 0
+
+    /// Calls and loop turns until the loop has to ask whether it may go on; see `Limits.steps`.
+    pub steps: i64 = 0
+    /// The part of `Limits.steps` that the loop hasn't got yet.
+    pub steps_left: u64 = 0
+    /// How many calls may be going on, and how many bytes may be in use.
+    pub max_frames: u64
+    pub max_bytes: u64
+    /// How often the garbage collector ran.
+    pub collections: u64 = 0
+    /// For tests, see `collect_always`.
+    pub collects_always: bool = false
+    /// Whether `collectgarbage("stop")` was called.
+    pub collector_stopped: bool = false
+
+    /// What `print` and `io.write` wrote and the host hasn't taken yet.
+    pub output: std.bytes.Bytes
+    /// The functions that the last error went through, innermost first; see `traceback.blood`.
+    pub trace: Vec<Level> = []
+    /// For `math.random`.
+    pub random: u64 = 0
+}
+
+/// Why the loop stopped.
+@derive(Copy, Eq)
+pub enum Step {
+    /// It hasn't: go on with the topmost frame.
+    Continue
+    /// The call that Blood asked for is done. Its results are in `State.results`.
+    Finished
+    /// The script calls a function of the host, which `State.call` describes. Only the `Vm` can do that.
+    CallHost
+    /// `State.steps` is used up.
+    OutOfSteps
+}
+
+/// A call of a function that is written in Blood. Its arguments are `stack[first..first + count]`.
+@derive(Copy)
+pub struct NativeCall {
+    pub native: NativeId
+    pub first: u32
+    pub count: u32
+    pub then: Then
+}
+
+pub fn State.new(seed: u64, max_frames: u64, max_bytes: u64) -> State {
+    let heap = Heap.new(seed)
+    let main = heap.new_coroutine(.Nil, false)
+    heap.coroutines.items[main.index].status = .Running
+    let globals = heap.new_table()
+    let registry = heap.new_table()
+    let pins = heap.new_table()
+    let nobody = NativeCall { native: NativeId { index: 0 }, first: 0, count: 0, then: .Discard }
+    State {
+        heap, thread: Thread.new(), current: main, globals, registry, pins, call: nobody
+        max_frames, max_bytes, output: std.bytes.Bytes.new(), random: from_seed(seed, "math.random")
+    }
+}
+
+/// The code of a function that is running.
+@inline
+pub fn State.prototype_of(state: State, function: FunctionId) -> view Prototype {
+    state.prototypes.items[state.heap.functions.items[function.index].prototype.index]
+}

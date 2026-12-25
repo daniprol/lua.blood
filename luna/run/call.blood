@@ -1,0 +1,237 @@
+/// Calls: starting one, and handing its results to whoever waits for them.
+namespace luna
+
+/// The most values that a stack may hold, 16 MB. A script that needs more is most likely calling itself
+/// forever.
+pub const MAX_STACK: u64 = 1_000_000
+
+/// How many library functions such as `pcall` can call each other directly. Real Lua has the same limit.
+priv const MAX_CONTROL_DEPTH: u64 = 200
+
+/// Calls the value in `stack[at]` with the `count` values after it. A Lua function only gets a frame
+/// here; the loop then runs it. A function of the library runs right away.
+@inline
+pub fn State.call_value(mut state: State, at: u64, count: u64, then: Then) -> Step fails { Error } {
+    match state.thread.stack[at] {
+        .Function(id) => {
+            state.push_script(id, at, count, then)?
+            state.steps -= 1
+            if state.steps < 0 { .OutOfSteps } else { .Continue }
+        }
+        .Native(id) => state.call_native(id, at, count, then)?
+        _ => state.call_object(at, count, then)?
+    }
+}
+
+/// Gives a Lua function its registers and puts it on the list.
+@inline
+pub fn State.push_script(mut state: State, id: FunctionId, at: u64, count: u64, then: Then) fails { Error } {
+    if state.thread.frames.len() >= state.max_frames { fail state.stack_overflow() }
+    let prototype = state.prototype_of(id)
+    let parameters = prototype.parameters.to_u64()
+    let registers = prototype.registers.to_u64()
+    let takes_varargs = prototype.takes_varargs
+    let base = at + 1
+    // `...` needs a place for the arguments beyond the parameters. So the registers start after all
+    // arguments, and the parameters are copied there:
+    //
+    //     | f | a | b | extra | extra | a | b | registers ...
+    //       ^start                      ^base
+    if takes_varargs { base += count }
+    let top = base + registers
+    if top > MAX_STACK { fail state.stack_overflow() }
+    if top > state.thread.stack.len() { state.thread.reserve(top) }
+    if takes_varargs {
+        for i in 0..parameters {
+            state.thread.stack[base + i] = if i < count { state.thread.stack[at + 1 + i] } else { .Nil }
+        }
+    } else {
+        // Parameters without an argument are nil. Arguments without a parameter just get overwritten.
+        for i in count..parameters { state.thread.stack[base + i] = .Nil }
+    }
+    state.thread.frames.push(Frame {
+        kind: .Script, then, function: id, start: at.to_u32(), base: base.to_u32(), top: top.to_u32()
+    })
+}
+
+/// Runs a function that is written in Blood, unless it's one of the host's.
+pub fn State.call_native(mut state: State, id: NativeId, at: u64, count: u64, then: Then) -> Step fails { Error } {
+    state.call = NativeCall { native: id, first: (at + 1).to_u32(), count: count.to_u32(), then }
+    let top = if state.thread.frames.is_empty() { 0 } else { state.thread.frame().top.to_u64() }
+    state.thread.free = std.num.max(top, at + 1 + count)
+    state.results.truncate(state.results_start)
+    match state.heap.natives.items[id.index].kind {
+        .Builtin(builtin) => {
+            builtin.run(mut state)?
+            // A shortcut for what most callers want, one result. It saves about 10% of a call of `string.char`.
+            if then is .Store { first, count: wanted } && wanted == 1 {
+                let to = state.thread.frame().base.to_u64() + first.to_u64()
+                state.thread.stack[to] = state.result(0)
+                return .Continue
+            }
+            state.finish(then)?
+        }
+        .Control(control) => {
+            // `pcall(pcall, pcall, ..)`: these call each other on Blood's own stack, before the loop goes on.
+            if state.control_depth == MAX_CONTROL_DEPTH { fail state.error("C stack overflow") }
+            state.control_depth += 1
+            let step = try control.run(mut state)
+            state.control_depth -= 1
+            step?
+        }
+        .Registered(_) | .Allowed => .CallHost
+    }
+}
+
+/// `object(x)`, where the metatable of `object` has `__call`: calls that with the object in front.
+@cold
+priv fn State.call_object(mut state: State, at: u64, count: u64, then: Then) -> Step fails { Error } {
+    let object = state.thread.stack[at]
+    let handler = state.heap.metamethod(object, .Call)
+    if !(handler is .Function(_) | .Native(_)) { fail state.not_callable(object, at) }
+    state.thread.reserve(at + count + 2)
+    let i = count + 1
+    while i > 0 {
+        state.thread.stack[at + i] = state.thread.stack[at + i - 1]
+        i -= 1
+    }
+    state.thread.stack[at] = handler
+    state.call_value(at, count + 1, then)?
+}
+
+/// Calls `function` with a few arguments from a place that has none of them on the stack, such as an
+/// instruction that needs a metamethod.
+pub fn State.call_with(mut state: State, function: Value, arguments: [Value], then: Then) -> Step fails { Error } {
+    let at = state.thread.free
+    state.thread.reserve(at + 1 + arguments.len())
+    state.thread.stack[at] = function
+    for i in 0..arguments.len() { state.thread.stack[at + 1 + i] = arguments[i] }
+    state.call_value(at, arguments.len(), then)?
+}
+
+// ---- Results ----
+
+/// Hands the values in `results` to whoever waits for them, and says whether that was Blood.
+///
+/// A `Then` says what the call was for. Often that hands the results on to the next frame, which is then
+/// done too. So this goes round until somebody keeps them.
+pub fn State.finish(mut state: State, first_then: Then) -> Step fails { Error } {
+    let then = first_then
+    loop {
+        match then {
+            .Store { first, count } => {
+                state.store_results(first, count)
+                return .Continue
+            }
+            .Discard => return .Continue
+            .Branch { expected, skip } => {
+                let here = state.thread.frames.len() - 1
+                if state.result(0).is_true() == expected { state.thread.frames[here].next += skip.to_u32() }
+                return .Continue
+            }
+            .Concat { count } => return state.go_on_joining(count)?
+            .Handled => {
+                // Everything above the `xpcall` failed. Its handler has looked at that, so away with it.
+                let message = state.result(0)
+                state.drop_to_protected()
+                state.results.truncate(state.results_start)
+                state.results.push(.Bool(false))
+                state.results.push(message)
+                let here = state.thread.frames.len() - 1
+                then = state.thread.frames[here].then
+                state.thread.frames.truncate(here)
+            }
+            .Pass => {
+                let count = state.thread.frames.len()
+                if count == 0 {
+                    // The function of a coroutine has returned. Its results go to who resumed it.
+                    then = state.leave_coroutine(.Dead)
+                    continue
+                }
+                let frame = state.thread.frames[count - 1]
+                state.thread.frames.truncate(count - 1)
+                match frame.kind {
+                    .Script => {}
+                    .Protected => {
+                        state.put_first(.Bool(true))
+                        // `pcall(pcall, pcall, ..)` can come here very often in one step.
+                        state.count_work(state.result_count())
+                        state.check_work()?
+                    }
+                    .Boundary => {
+                        state.thread.boundaries -= 1
+                        return .Finished
+                    }
+                }
+                then = frame.then
+            }
+        }
+    }
+}
+
+/// Result number `i`, counted from 0, or nil.
+pub fn State.result(state: State, i: u64) -> Value {
+    let at = state.results_start + i
+    if at < state.results.len() { state.results[at] } else { .Nil }
+}
+
+/// How many results there are.
+pub fn State.result_count(state: State) -> u64 { state.results.len() - state.results_start }
+
+/// Puts a value in front of the results.
+pub fn State.put_first(mut state: State, value: Value) {
+    state.results.push(.Nil)
+    let i = state.results.len() - 1
+    while i > state.results_start {
+        state.results[i] = state.results[i - 1]
+        i -= 1
+    }
+    state.results[i] = value
+}
+
+/// Copies the results to registers of the topmost frame.
+priv fn State.store_results(mut state: State, first: u16, wanted: u16) {
+    let to = state.thread.frame().base.to_u64() + first.to_u64()
+    let count = if wanted == OPEN { state.result_count() } else { wanted.to_u64() }
+    if wanted == OPEN {
+        state.count_work(count)
+        state.thread.reserve(to + count)
+        state.thread.open_end = to + count
+    }
+    for i in 0..count { state.thread.stack[to + i] = state.result(i) }
+}
+
+/// The end of a Lua function: hands over `count` values from `stack[from]` on. The loop does the most
+/// common case itself.
+pub fn State.return_values(mut state: State, from: u64, count: u64) -> Step fails { Error } {
+    let here = state.thread.frames.len() - 1
+    let then = state.thread.frames[here].then
+    state.thread.frames.truncate(here)
+    if then is .Store { first, count: wanted } && wanted == OPEN {
+        let to = state.thread.frame().base.to_u64() + first.to_u64()
+        state.count_work(count)
+        state.thread.reserve(to + count)
+        for i in 0..count { state.thread.stack[to + i] = state.thread.stack[from + i] }
+        state.thread.open_end = to + count
+        return .Continue
+    }
+    state.results.truncate(state.results_start)
+    for i in 0..count { state.results.push(state.thread.stack[from + i]) }
+    state.finish(then)?
+}
+
+/// `return f(x)`: `f` takes the place of the running function. Its function and arguments are in
+/// `stack[at..=at + count]`.
+pub fn State.tail_call(mut state: State, at: u64, count: u64) -> Step fails { Error } {
+    if !(state.thread.stack[at] is .Function(_)) {
+        // This doesn't pile up, so the running function can stay until it's done. An error message can
+        // then say where it was.
+        return state.call_value(at, count, .Pass)?
+    }
+    let here = state.thread.frames.len() - 1
+    let frame = state.thread.frames[here]
+    let start = frame.start.to_u64()
+    for i in 0..=count { state.thread.stack[start + i] = state.thread.stack[at + i] }
+    state.thread.frames.truncate(here)
+    state.call_value(start, count, frame.then)?
+}

@@ -1,0 +1,244 @@
+/// The instructions of the virtual machine, and compiled functions.
+///
+/// A function works on its own row of numbered slots, its registers. Each instruction reads some
+/// registers and writes others. `local a = 1; local b = a + x` becomes
+///
+///     LoadConstant   to 0, constant 0          -- a = 1
+///     GetGlobal      to 2, name 1              -- a scratch register
+///     Add            to 1, left 0, right 2     -- b = a + x
+///
+/// `luna --listing file.lua` prints the instructions of a script.
+namespace luna
+
+/// One instruction, in 8 bytes: which one it is, and up to three operands.
+///
+/// Operands called `to`, `from`, `left`, `right`, `table` and so on are register numbers. `constant`,
+/// and `name` where it isn't a register, is the number of a constant of the function. `target` is
+/// the number of the instruction to jump to. A jump that also compares two values has no room for that,
+/// so it says how many instructions to `skip`.
+///
+/// Most operands are `u16`. Data files can have more constants and instructions than that can count, so
+/// where there is room these numbers are `Wide`. If a constant doesn't fit in the operand of some
+/// instruction, `LoadConstant` puts it in a register first.
+@derive(Copy, Eq, Show)
+pub enum Instruction {
+    // ---- Moving values ----
+
+    /// to = from
+    Move { to: u16, from: u16 }
+    /// to = constants[constant]
+    LoadConstant { to: u16, constant: Wide }
+    /// `count` registers from `first` on become nil.
+    LoadNil { first: u16, count: u16 }
+    LoadBool { to: u16, value: bool }
+
+    // ---- Variables ----
+
+    /// to = the global variable constants[name]
+    GetGlobal { to: u16, name: Wide }
+    SetGlobal { name: Wide, from: u16 }
+    /// Puts the value of a register in a new cell, and the cell in the register. From then on
+    /// closures can share the variable.
+    NewCell { register: u16 }
+    /// Reads and writes the variable in the cell that is in register `cell`.
+    GetCell { to: u16, cell: u16 }
+    SetCell { cell: u16, from: u16 }
+    /// Reads and writes captured variable number `index` of the running closure.
+    GetCaptured { to: u16, index: u16 }
+    SetCaptured { index: u16, from: u16 }
+
+    // ---- Tables ----
+
+    /// to = {}, with room for `items` without a key and `fields` with one.
+    NewTable { to: u16, items: u16, fields: u16 }
+    /// Puts the `count` registers after `table` in it, at the keys `batch * ITEMS_PER_BATCH + 1` and up.
+    /// `count` may be `OPEN`.
+    SetList { table: u16, count: u16, batch: u16 }
+    /// to = table[key]
+    GetIndex { to: u16, table: u16, key: u16 }
+    /// table[key] = from
+    SetIndex { table: u16, key: u16, from: u16 }
+    /// table[key] = constants[constant], as in `table[key] = true`.
+    SetIndexConstant { table: u16, key: u16, constant: u16 }
+    /// Reads and writes with a whole number from 1 to 65535 as the key, as in `table[1]`.
+    GetItem { to: u16, table: u16, number: u16 }
+    SetItem { table: u16, number: u16, from: u16 }
+    /// And with the text constants[name] as the key, as in `table.name`.
+    GetField { to: u16, table: u16, name: u16 }
+    SetField { table: u16, name: u16, from: u16 }
+    /// Prepares the call `object:name()`: to = object.name, and register to + 1 = object.
+    GetMethod { to: u16, object: u16, name: u16 }
+
+    // ---- Operators ----
+
+    Add { to: u16, left: u16, right: u16 }
+    Subtract { to: u16, left: u16, right: u16 }
+    Multiply { to: u16, left: u16, right: u16 }
+    Divide { to: u16, left: u16, right: u16 }
+    Modulo { to: u16, left: u16, right: u16 }
+    Power { to: u16, left: u16, right: u16 }
+    FloorDivide { to: u16, left: u16, right: u16 }
+    // The same with a number constant on the right, as in `i + 1`. They save loading the constant.
+    AddConstant { to: u16, left: u16, constant: u16 }
+    SubtractConstant { to: u16, left: u16, constant: u16 }
+    MultiplyConstant { to: u16, left: u16, constant: u16 }
+    DivideConstant { to: u16, left: u16, constant: u16 }
+    ModuloConstant { to: u16, left: u16, constant: u16 }
+    Negate { to: u16, from: u16 }
+    Not { to: u16, from: u16 }
+    Length { to: u16, from: u16 }
+    /// Joins the `count` registers from `first` on. `a .. b .. c` is one instruction, not two.
+    Concat { to: u16, first: u16, count: u16 }
+
+    // ---- Jumps ----
+
+    Jump { target: Wide }
+    /// The jump back at the end of a loop. It is apart from `Jump` because it counts as a step for
+    /// `Limits.steps`.
+    JumpBack { target: Wide }
+    JumpIfFalse { condition: u16, target: Wide }
+    JumpIfTrue { condition: u16, target: Wide }
+    // `if a < b then` jumps over its body unless a < b. "Unless less" isn't "greater or equal":
+    // when one side is NaN, both are false.
+    JumpUnlessLess { left: u16, right: u16, skip: u16 }
+    JumpUnlessLessEqual { left: u16, right: u16, skip: u16 }
+    JumpUnlessEqual { left: u16, right: u16, skip: u16 }
+    JumpIfLess { left: u16, right: u16, skip: u16 }
+    JumpIfLessEqual { left: u16, right: u16, skip: u16 }
+    JumpIfEqual { left: u16, right: u16, skip: u16 }
+    // With a number constant on the right.
+    JumpUnlessLessConstant { left: u16, constant: u16, skip: u16 }
+    JumpUnlessLessEqualConstant { left: u16, constant: u16, skip: u16 }
+    JumpUnlessGreaterConstant { left: u16, constant: u16, skip: u16 }
+    JumpUnlessGreaterEqualConstant { left: u16, constant: u16, skip: u16 }
+    // With any constant on the right: a number, a text, `true`, `false` or `nil`.
+    JumpUnlessEqualConstant { left: u16, constant: u16, skip: u16 }
+    JumpIfEqualConstant { left: u16, constant: u16, skip: u16 }
+
+    // ---- Loops ----
+
+    /// Starts `for i = start, limit, step`. The registers from `base` on hold a hidden counter, the
+    /// limit, the step, and the variable `i` that the body sees. If the body has to run, `i` is set
+    /// and the next instruction runs. If not, it jumps to `target`.
+    ForStart { base: u16, target: Wide }
+    /// Counts one step further. While the loop goes on it sets `i` and jumps back to `target`.
+    ForNext { base: u16, target: Wide }
+    /// One turn of `for a, b in f, state, control`. The registers from `base` on hold f, state and
+    /// control, and after them the `count` variables. Calls f(state, control) and puts the results
+    /// in the variables. Always followed by `ForCheck`.
+    ForCall { base: u16, count: u16 }
+    /// If the first variable isn't nil, control = first variable, and it jumps back to `target`.
+    ForCheck { base: u16, target: Wide }
+
+    // ---- Functions ----
+
+    /// to = a new closure of `functions[function]` of the running function.
+    MakeClosure { to: u16, function: Wide }
+    /// Calls register `function` with the `arguments` registers after it. The first `results` results
+    /// replace the function and what comes after it. Both counts may be `OPEN`.
+    ///
+    /// The callee's registers start right after the function, on top of the arguments. So everything
+    /// the caller has in registers above `function` is lost.
+    Call { function: u16, arguments: u16, results: u16 }
+    /// `return f(x)`: the callee takes the place of the running function, so such calls can go on
+    /// forever without filling the stack.
+    TailCall { function: u16, arguments: u16 }
+    /// Returns `count` registers from `first` on. `count` may be `OPEN`.
+    Return { first: u16, count: u16 }
+    /// Puts the first `count` arguments of `...` in the registers from `to` on. `count` may be `OPEN`.
+    Varargs { to: u16, count: u16 }
+}
+
+/// A number up to four billion as an operand. A `u32` has to lie at an address that divides by 4, and that
+/// would make every instruction 12 bytes, so that fewer of them fit in the processor's cache. Two halves
+/// can lie anywhere. The low half comes first, as in a `u32`, so the processor still reads both at once.
+@derive(Copy, Eq)
+pub struct Wide { priv low: u16, priv high: u16 }
+
+pub fn Wide.from(number: u64) -> Wide { Wide { low: number.to_u16(), high: (number >> 16).to_u16() } }
+
+@inline(always)
+pub fn Wide.to_u64(wide: Wide) -> u64 { (wide.high.to_u64() << 16) | wide.low.to_u64() }
+
+/// In texts a `Wide` looks like any number.
+impl std.Show for Wide {
+    fn show(wide: Self, mut out: str) { std.Show.show(wide.to_u64(), mut out) }
+}
+
+/// A count that is only known when the script runs, as in `f(g())`, where all results of `g` go to
+/// `f`. The instruction that makes the values notes in `Thread.open_end` where they end, and the
+/// next instruction with an `OPEN` count uses them up to there.
+pub const OPEN: u16 = 0xffff
+
+/// `{ 1, 2, 3, ... }` is filled this many items at a time, so a long list needs few registers.
+pub const ITEMS_PER_BATCH: u64 = 50
+
+/// The most registers one function may use.
+pub const MAX_REGISTERS: u64 = 1000
+
+/// A compiled function body. It never changes. Each time that a script runs `function ... end`, it
+/// makes a new `Closure` that refers to the same prototype.
+pub struct Prototype {
+    /// As in `FunctionBody`. The main function of a script has an empty name.
+    pub name: str
+    /// What error messages call the script: `game.lua`, or `[string "x = 1"]`. See `chunk_label`.
+    pub chunk: str
+    /// The whole name of the script, as `load` got it: `@game.lua`, or the source itself. It's for
+    /// `debug.getinfo`, and `State.load` fills it in.
+    pub source: TextId = TextId { index: 0 }
+    pub code: Vec<Instruction>
+    /// The line in the source of each instruction.
+    pub lines: Vec<u32>
+    pub constants: Vec<Value>
+    /// The functions inside this one, for `MakeClosure`.
+    pub functions: Vec<PrototypeId>
+    /// Where `MakeClosure` finds each captured variable.
+    pub captures: Vec<Capture>
+    pub parameters: u16
+    pub takes_varargs: bool
+    /// How many registers it uses. Its parameters are the first ones.
+    pub registers: u16
+    /// The first and the last line of its source. 0 for the main function.
+    pub line: u32
+    pub end_line: u32
+    /// Which variable is in which register, for error messages and the `debug` library.
+    pub locals: Vec<LocalRange>
+}
+
+/// About how many bytes it takes, with some room for names and the smaller lists.
+pub fn Prototype.bytes(prototype: Prototype) -> u64 {
+    PROTOTYPE_BYTES + prototype.code.len() * INSTRUCTION_BYTES + prototype.constants.len() * VALUE_BYTES
+        + prototype.locals.len() * LOCAL_BYTES
+}
+
+priv const PROTOTYPE_BYTES: u64 = 400
+/// 8 for the instruction, and 4 for its line.
+priv const INSTRUCTION_BYTES: u64 = 12
+priv const LOCAL_BYTES: u64 = 40
+
+/// While instructions `from..to` run, `register` holds the variable `name`.
+pub struct LocalRange {
+    pub name: str
+    pub register: u16
+    pub from: u32
+    pub to: u32
+}
+
+/// A variable that a closure takes from the function around it.
+pub struct Capture { pub name: str, pub source: CaptureSource }
+
+@derive(Copy, Eq)
+pub enum CaptureSource {
+    /// The cell in this register of the enclosing function.
+    Register(u16)
+    /// One of the variables that the enclosing function captured itself.
+    Captured(u16)
+}
+
+/// Stands in the place of a function that was freed.
+pub fn Prototype.empty() -> Prototype {
+    Prototype {
+        name: "", chunk: "", code: [], lines: [], constants: [], functions: [], captures: []
+        parameters: 0, takes_varargs: false, registers: 0, line: 0, end_line: 0, locals: []
+    }
+}

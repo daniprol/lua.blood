@@ -1,0 +1,9 @@
+/// Lua 5.1 for Blood programs. `caps: []` means that nothing in this package can touch files, the
+/// network, the clock or the screen, so a program that embeds it knows that no script can either.
+Package {
+    name: "luna"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Fs, .Env]
+    test_deps: [Dep { name: "verify", source: .Blood }]
+}

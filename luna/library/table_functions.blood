@@ -1,0 +1,206 @@
+/// The library `table`, for tables that are used as lists.
+///
+///     local names = { "ann", "cid" }
+///     table.insert(names, 2, "bob")      -- ann bob cid
+///     table.remove(names, 1)             -- bob cid
+///     table.concat(names, ", ")          --> bob, cid
+///
+/// As in Lua 5.1, these functions don't ask metatables: they see what is really in the table.
+///
+/// The functions that call a function of the script are at the end, and `sort` has its own file.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum TableFunction { Concat, Getn, Insert, Maxn, Move, Pack, Remove }
+
+pub fn State.install_table(mut state: State) {
+    let functions: Vec<(str, TableFunction)> = [
+        ("concat", .Concat), ("getn", .Getn), ("insert", .Insert), ("maxn", .Maxn), ("move", .Move)
+        ("pack", .Pack), ("remove", .Remove)
+    ]
+    for (name, function) in move functions { state.install("table", name, .Builtin(.Table(function))) }
+    // Lua 5.2 moved `unpack` to here. It's the same function.
+    state.heap.set_field(state.library_table("table"), "unpack", state.heap.get_field(state.globals, "unpack"))
+}
+
+pub fn TableFunction.run(function: TableFunction, mut state: State) fails { Error } {
+    match function {
+        .Concat => state.table_concat()?
+        .Getn => {
+            let table = state.table(1)?
+            state.give_number(state.length_of(table).to_f64())
+        }
+        .Insert => state.table_insert()?
+        .Maxn => {
+            let table = state.table(1)?
+            state.count_work(state.heap.tables.items[table.index].slots.len())
+            state.give_number(largest_key(state.heap.tables.items[table.index]))
+        }
+        .Move => state.table_move()?
+        .Pack => {
+            // `{ ... }`, and the count in the field `n`, because there may be nils at the end.
+            let count = state.argument_count()
+            let table = state.heap.new_table(count)
+            for i in 1..=count { state.heap.set(table, .Number(i.to_f64()), state.argument(i)) }
+            state.heap.set_field(table, "n", .Number(count.to_f64()))
+            state.give(.Table(table))
+        }
+        .Remove => state.table_remove()?
+    }
+}
+
+/// `#table`
+@inline
+pub fn State.length_of(state: State, table: TableId) -> u64 { state.heap.tables.items[table.index].length() }
+
+// ---- Changing a list ----
+
+/// `insert` accepts positions below 1, and then moves the keys from there on too. This is how far below it goes,
+/// so that a script can't keep us busy for hours.
+priv const LOWEST_POSITION: i64 = -100_000
+
+/// `table.insert(list, value)` or `table.insert(list, position, value)`
+priv fn State.table_insert(mut state: State) fails { Error } {
+    let table = state.table(1)?
+    if state.argument_count() == 2 {
+        let value = state.argument(2)
+        if !value.is_nil() { state.heap.append(table, value) }
+        return
+    }
+    if state.argument_count() != 3 { fail state.error("wrong number of arguments to 'insert'") }
+    let position = state.integer(2)?
+    let value = state.argument(3)
+    let length = state.length_of(table).to_i64()
+    if position >= 1 && position <= length {
+        state.count_work((length - position).to_u64())
+        state.heap.insert_item(table, position.to_u64() - 1, value)
+        return
+    }
+    if position < LOWEST_POSITION { fail state.argument_error(2, "position out of bounds") }
+    if position < 1 {
+        state.count_work((length - position).to_u64())
+        // The list goes up by one, and then the keys below it.
+        let zero = state.heap.get(table, .Number(0.0))
+        if length > 0 { state.heap.insert_item(table, 0, zero) } else { state.heap.set(table, .Number(1.0), zero) }
+        let key = 0
+        while key > position {
+            state.heap.set(table, .Number(key.to_f64()), state.heap.get(table, .Number((key - 1).to_f64())))
+            key -= 1
+        }
+    }
+    // Beyond the end there's nothing to move. Lua 5.1 just sets the field, however far away it is.
+    state.heap.set(table, .Number(position.to_f64()), value)
+}
+
+/// `table.remove(list, position)`. Without a position it's the last item.
+priv fn State.table_remove(mut state: State) fails { Error } {
+    let table = state.table(1)?
+    let length = state.length_of(table)
+    let position = state.integer_or(2, length.to_i64())?
+    // As in Lua 5.1, there is no result then, not even nil.
+    if position < 1 || position > length.to_i64() { return }
+    state.count_work(length - position.to_u64())
+    state.give(state.heap.tables.items[table.index].remove_item(position.to_u64() - 1))
+}
+
+/// A longer range is a mistake, or an attempt to keep us busy.
+priv const MAX_MOVED: f64 = 100_000_000.0
+
+/// `table.move(from, first, last, to, other)`: copies `from[first..last]` to `other[to..]`. Without `other` it
+/// stays in the same table.
+priv fn State.table_move(mut state: State) fails { Error } {
+    let source = state.table(1)?
+    let (first, last, to) = (state.whole_number(2)?, state.whole_number(3)?, state.whole_number(4)?)
+    let target = if state.argument(5).is_nil() { source } else { state.table(5)? }
+    let count = last - first + 1.0
+    if count > 0.0 {
+        if count > MAX_MOVED { fail state.argument_error(3, "too many elements to move") }
+        state.count_work(count.to_u64())
+        state.check_work()?
+        // If the two ranges overlap, start at the end where nothing gets lost.
+        let goes_up = to <= first || to > last || source != target
+        for i in 0..count.to_u64() {
+            let offset = if goes_up { i.to_f64() } else { count - 1.0 - i.to_f64() }
+            state.heap.set(target, .Number(to + offset), state.heap.get(source, .Number(first + offset)))
+        }
+    }
+    state.give(.Table(target))
+}
+
+/// A number without its fraction. As a float it can't overflow, but it must not be infinite or NaN.
+priv fn State.whole_number(mut state: State, i: u64) -> f64 fails { Error } {
+    let number = std.f64.trunc(state.number(i)?)
+    if !number.is_finite() { fail state.argument_error(i, "number has no integer representation") }
+    number
+}
+
+// ---- Reading a list ----
+
+/// `table.concat(list, separator, from, to)`: all items as one text.
+priv fn State.table_concat(mut state: State) fails { Error } {
+    let table = state.table(1)?
+    let separator = if state.argument(2).is_nil() { state.heap.text("") } else { state.text(2)? }
+    let from = state.integer_or(3, 1)?
+    let to = state.integer_or(4, state.length_of(table).to_i64())?
+    let bytes = std.bytes.Bytes.new()
+    let i = from
+    while i <= to {
+        // A range that is too long ends here, at the first key that isn't there.
+        match state.heap.get(table, .Number(i.to_f64())) {
+            .Text(id) => {
+                state.check_room(bytes.len() + state.heap.text_bytes(id).len())?
+                bytes.push_bytes(state.heap.text_bytes(id))
+            }
+            .Number(n) => push_number(mut bytes, n)
+            other => fail state.error("invalid value (${other.type_name()}) at index $i in table for 'concat'")
+        }
+        // Before adding 1, because `to` may be the largest number there is.
+        if i == to { break }
+        i += 1
+        state.check_room(bytes.len() + state.heap.text_bytes(separator).len())?
+        bytes.push_bytes(state.heap.text_bytes(separator))
+    }
+    state.count_work(std.num.max(i - from, 0).to_u64())
+    state.give_text(bytes)
+}
+
+/// The largest number that is a key, or 0.
+priv fn largest_key(table: Table) -> f64 {
+    let largest = table.list.len().to_f64()
+    for slot in table.slots {
+        if slot.key is .Number(n) && n > largest && !slot.value.is_nil() { largest = n }
+    }
+    largest
+}
+
+// ---- Calling a function for each item ----
+
+/// `table.foreach(t, f)` calls `f(key, value)` for each entry, until it answers something.
+pub fn table_foreach<World>(mut vm: Vm<World>) fails { Error } {
+    let table = vm.state.table(1)?
+    let function = vm.state.function(2)?
+    // `function` may remove the entry that we are at. The garbage collector must not take its key, because we
+    // go on from there. So the key is in `kept_alive` while `function` runs.
+    let place = vm.state.kept_alive.len()
+    defer vm.state.kept_alive.truncate(place)
+    vm.state.kept_alive.push(.Nil)
+    loop {
+        let entry = vm.state.heap.tables.items[table.index].next(vm.state.kept_alive[place], mut vm.state.steps)
+        let .Some(slot) = entry else { fail vm.state.error("invalid key to 'next'") }
+        if slot.key.is_nil() { return }
+        vm.state.kept_alive[place] = slot.key
+        let answer = vm.call_for_one(function, [slot.key, slot.value])?
+        if !answer.is_nil() { return vm.state.give(answer) }
+    }
+}
+
+/// `table.foreachi(t, f)`: the same for the keys 1 to `#t`.
+pub fn table_foreachi<World>(mut vm: Vm<World>) fails { Error } {
+    let table = vm.state.table(1)?
+    let function = vm.state.function(2)?
+    for i in 1..=vm.state.length_of(table) {
+        let key: Value = .Number(i.to_f64())
+        let answer = vm.call_for_one(function, [key, vm.state.heap.get(table, key)])?
+        if !answer.is_nil() { return vm.state.give(answer) }
+    }
+}

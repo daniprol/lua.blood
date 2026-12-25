@@ -1,0 +1,40 @@
+/// How a number is stored, for the few places that look inside one.
+///
+/// Every Lua number is an `f64`, 64 bits:
+///
+///     sign      1 bit
+///     exponent  11 bits    with 1023 added, so that it's never negative
+///     fraction  52 bits    the binary digits after "1."
+///
+///     12  =  1.5 * 2^3     sign 0, exponent 3 + 1023, fraction .1000...
+///
+/// An exponent of 0 stands for `0.fraction * 2^-1022` instead. So the tiniest numbers fade out to 0 step by
+/// step, and lose digits on the way. They are called subnormal.
+namespace luna
+
+pub const FRACTION_BITS: u64 = 52
+/// What is added to the exponent.
+pub const EXPONENT_OFFSET: i64 = 1023
+
+/// The exponents that a number can have. 2^1024 is infinite already.
+pub const LEAST_EXPONENT: i64 = -1022
+pub const MOST_EXPONENT: i64 = 1023
+
+/// 2^53. An `f64` has room for every whole number up to here. Beyond it there are gaps.
+pub const LAST_EXACT_WHOLE: f64 = 9007199254740992.0
+
+/// `x` as `whole * 2^exponent`, with all its binary digits in `whole`. `x` is finite and not negative.
+pub fn whole_and_exponent(x: f64) -> (u64, i64) {
+    let bits = x.to_bits()
+    let first_digit = 1u64 << FRACTION_BITS
+    let fraction = bits & (first_digit - 1)
+    let exponent = (bits >> FRACTION_BITS).to_i64()
+    // Read the fraction as a whole number: that moves its point 52 places.
+    let shift = EXPONENT_OFFSET + FRACTION_BITS.to_i64()
+    if exponent == 0 { (fraction, 1 - shift) } else { (fraction | first_digit, exponent - shift) }
+}
+
+/// 2^exponent, for exponents from `LEAST_EXPONENT` to `MOST_EXPONENT`. A fraction of zero stands for 1.0.
+pub fn power_of_two(exponent: i64) -> f64 {
+    std.f64.from_bits((exponent + EXPONENT_OFFSET).to_u64() << FRACTION_BITS)
+}

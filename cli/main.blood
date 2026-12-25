@@ -1,0 +1,210 @@
+/// The `luna` command: runs Lua files, and lets you try Lua line by line.
+///
+///     luna hello.lua Ann        runs a file; the script finds "Ann" in `...` and in arg[1]
+///     luna -e "print(1 + 2)"    runs a piece of text
+///     luna                      reads line by line; see repl.blood
+///
+/// This is also an example of a program with luna in it. All it knows about `Vm` is the public API.
+namespace luna_cli
+
+const HELP: str = "usage: luna [options] [script [arguments]]
+
+  luna script.lua a b        run a file; the script gets a and b as `...` and in the table `arg`
+  luna                       type Lua line by line, or run what is piped in
+  luna -                     run the standard input
+
+  -e TEXT                    run TEXT (also several times, and before a script)
+  -l NAME                    load the module NAME first, as `require` does
+  -i                         type Lua line by line after running the rest
+  --listing script.lua       show the instructions that a script is compiled to
+  -v, --version              show the version
+  -h, --help                 show this
+  --                         what follows is a script, also if it starts with a dash
+
+LUA_PATH says where `require` looks, as in \"lib/?.lua;;\". Two semicolons stand for the usual places.
+"
+
+const VERSION: str = "luna 0.1.0 (Lua 5.1, written in Blood)\n"
+
+/// More than a script should ever need, and less than what freezes a computer.
+const MEMORY: u64 = 4_294_967_296
+
+/// What the words after `luna` ask for.
+struct Command {
+    /// The texts after `-e`, and a `require` for each `-l`.
+    texts: Vec<str> = []
+    is_interactive: bool = false
+    /// The file, or `-` for the standard input.
+    script: Option<str> = Option.None
+    arguments: Vec<std.bytes.Bytes> = []
+    /// The words before the script, for the table `arg`.
+    options: Vec<str> = []
+}
+
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError }
+{
+    let words = std.os.args_bytes()
+    let command = Command {}
+    let i: u64 = 0
+    let is_script_next = false
+    while i < words.len() {
+        let word = std.text.from_utf8_lossy(words[i])
+        i += 1
+        if is_script_next || word == "-" || !word.starts_with("-") {
+            command.script = .Some(word)
+            while i < words.len() { command.arguments.push(words[i].clone()); i += 1 }
+            break
+        }
+        command.options.push(word.clone())
+        match word {
+            "-h" | "--help" => { std.sys.Stdio.write_out(HELP)?; return 0 }
+            "-v" | "--version" => { std.sys.Stdio.write_out(VERSION)?; return 0 }
+            "-i" => command.is_interactive = true
+            "--" => is_script_next = true
+            _ if word.starts_with("-e") || word.starts_with("-l") || word == "--listing" => {
+                // Real Lua also allows `-e"print(1)"`, without a space.
+                let text = if word == "--listing" { "" } else { word[2..].clone() }
+                if text.is_empty() {
+                    if i == words.len() { return complain("'$word' needs an argument") }
+                    text = std.text.from_utf8_lossy(words[i])
+                    command.options.push(text.clone())
+                    i += 1
+                }
+                if word == "--listing" { return show_listing(text) }
+                command.texts.push(if word.starts_with("-l") { "require [==[$text]==]" } else { text })
+            }
+            _ => return complain("unknown option '$word'")
+        }
+    }
+    run_command(move command)
+}
+
+/// For mistakes in how `luna` was called.
+fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("luna: $problem\n$HELP")
+    1
+}
+
+// ---- Running ----
+
+/// Runs everything that the command asks for, and answers the exit code.
+fn run_command(move command: Command) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random }
+{
+    let vm = luna.Vm.with_options((), luna.Options { seed: random_seed(), limits: luna.Limits { memory: MEMORY } })
+    luna_os.install(mut vm)
+    // Somebody who watches wants to see each line at once. A file or a pipe wants large pieces.
+    let is_watched = std.sys.Stdio.is_tty(1)
+    vm.stream_output(if is_watched { 0 } else { 65_536 })
+    try {
+        set_arg(mut vm, command)?
+        set_path(mut vm)?
+        for text in command.texts { run_text(mut vm, text, "=(command line)", [])? }
+
+        let is_done = !command.texts.is_empty() && !command.is_interactive
+        match command.script {
+            .Some(path) => {
+                let source = if path == "-" { read_input()? } else { read_file(path)? }
+                let chunk = if path == "-" { "=stdin" } else { "@$path" }
+                run_text(mut vm, luna_os.without_first_line(source), chunk, command.arguments)?
+            }
+            .None => {
+                if !is_done && !command.is_interactive {
+                    if std.sys.Stdio.is_tty(0) { command.is_interactive = true }
+                    else { run_text(mut vm, luna_os.without_first_line(read_input()?), "=stdin", [])? }
+                }
+            }
+        }
+        if command.is_interactive { std.sys.Stdio.write_out(VERSION)?; run_repl(mut vm)? } else { 0 }
+    } catch {
+        luna.Error { value, is_limit } => report(mut vm, luna.Error { value, is_limit })
+        std.sys.IoError { kind, path: file } => report_no_file(file, kind.message())
+    }
+}
+
+/// Compiles and runs a text.
+fn run_text(mut vm: luna.Vm<()>, source: [u8], name: str, arguments: [std.bytes.Bytes])
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { luna.Error }
+{
+    let main = vm.load(source, name)?
+    let given: Vec<luna.Value> = []
+    for argument in arguments { given.push(vm.state.heap.text_value(argument)) }
+    let from = vm.call_values_with(main, given) { mut vm => luna_os.answer(mut vm) }?
+    vm.state.results.truncate(from)
+}
+
+/// The table `arg`: the script is number 0, its arguments come after it, and `luna` with its options before it.
+fn set_arg(mut vm: luna.Vm<()>, command: Command) fails { luna.Error } {
+    let .Some(path) = command.script else { return }
+    vm.set_global("arg", command.arguments)?
+    let arg: luna.Value = vm.global("arg")?
+    let .Table(table) = arg else { return }
+    let words: Vec<str> = ["luna"]
+    for option in command.options { words.push(option.clone()) }
+    words.push(path.clone())
+    let place = 1.0 - words.len().to_f64()
+    for word in words {
+        let text = vm.state.heap.text_value(word)
+        vm.state.heap.set(table, .Number(place), text)
+        place += 1.0
+    }
+}
+
+/// Puts the places from the environment variable `LUA_PATH` in `package.path`.
+fn set_path(mut vm: luna.Vm<()>) needs { std.sys.Env } fails { luna.Error } {
+    let .Some(wanted) = std.sys.Env.var("LUA_PATH") else { return }
+    let .Text(usual) = vm.state.package_field("path") else { return }
+    let usual_places = vm.state.heap.text_str(usual)
+    vm.set_global("package.path", wanted.replace(";;", ";$usual_places;"))?
+}
+
+/// Shows an error that nobody caught, and answers the exit code.
+fn report(mut vm: luna.Vm<()>, error: luna.Error) -> u8 needs { std.sys.Stdio } {
+    if luna_os.exit_code(mut vm) is .Some(code) { return code }
+    let message = vm.explain(error)
+    // Without any function on the way, it's a mistake in the text of the script. Then a traceback says nothing.
+    let trace = if vm.state.trace.is_empty() { "" } else { "\n${vm.traceback()}" }
+    std.sys.Stdio.eprintln("luna: $message$trace")
+    1
+}
+
+/// The same for a file that can't be read.
+fn report_no_file(file: str, reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("luna: cannot open $file: $reason")
+    1
+}
+
+/// `luna --listing script.lua`
+fn show_listing(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let vm = luna.Vm.new(())
+    try {
+        let main = vm.load(luna_os.without_first_line(read_file(path)?), "@$path")?
+        let .Function(id) = main else { return 1 }
+        let prototype = vm.state.heap.functions.items[id.index].prototype
+        std.sys.Stdio.write_out(luna.listing(vm.state.heap, vm.state.prototypes, prototype))?
+        0
+    } catch {
+        luna.Error { value, is_limit } => report(mut vm, luna.Error { value, is_limit })
+        std.sys.IoError { kind, path: file } => report_no_file(file, kind.message())
+    }
+}
+
+// ---- Input ----
+
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.read(path)? }
+
+/// Everything on the standard input.
+fn read_input() -> Vec<u8> needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let source = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut source)? > 0 {}
+    source.into_vec()
+}
+
+/// A number that nobody can guess, for the hash of texts.
+fn random_seed() -> u64 needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(8) catch { std.os.Errno { .. } => return 0 }
+    let seed: u64 = 0
+    for byte in bytes { seed = (seed << 8) | byte.to_u64() }
+    seed
+}

@@ -1,0 +1,148 @@
+/// Library functions that decide what runs next: `pcall`, `coroutine.resume` and a few more.
+///
+/// An ordinary function of the library does its work, gives its results, and its caller goes on. These do
+/// something else: they call another function in their place, or switch to another coroutine. So they
+/// don't return results but a `Step`, after they have changed the frames.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum Control {
+    Pcall, Xpcall
+    Resume, Yield
+    /// The function that `coroutine.wrap` answers.
+    Wrapped
+    /// These call a metamethod, if there is one.
+    ToString, Pairs, Ipairs
+    /// These only sometimes need a function of the script; see `install_shortcut`.
+    Format, Gsub
+}
+
+pub fn State.install_control(mut state: State) {
+    state.install("", "pcall", .Control(.Pcall))
+    state.install("", "xpcall", .Control(.Xpcall))
+    state.install("", "tostring", .Control(.ToString))
+    state.install("coroutine", "resume", .Control(.Resume))
+    state.install("coroutine", "yield", .Control(.Yield))
+    // `pairs(t)` answers `next`, which is there already. `ipairs(t)` answers one that goes from 1 to 2 to 3.
+    let next = state.heap.get_field(state.globals, "next")
+    let next_index = state.heap.new_native("ipairs_next", .Builtin(.Base(.NextIndex)), [])
+    for (name, control, iterator) in [("pairs", Control.Pairs, next), ("ipairs", Control.Ipairs, next_index)] {
+        let function = state.heap.new_native(name, .Control(control), [iterator])
+        state.heap.set_field(state.globals, name, function)
+    }
+}
+
+pub fn Control.run(control: Control, mut state: State) -> Step fails { Error } {
+    let then = state.call.then
+    match control {
+        .Pcall => state.pcall(then)?
+        .Xpcall => state.xpcall(then)?
+        .Resume => state.resume_argument(then)?
+        .Yield => {
+            state.collect_arguments(1)
+            state.yield_results(then)?
+        }
+        .Wrapped => {
+            let .Coroutine(id) = state.heap.natives.items[state.call.native.index].kept[0] else { return .Continue }
+            if state.why_not_resumed(id) is .Some(reason) { fail state.error(reason) }
+            state.collect_arguments(1)
+            state.resume(id, then)?
+        }
+        .ToString => {
+            let value = state.any(1)?
+            let handler = state.heap.metamethod(value, .ToString)
+            if !handler.is_nil() { return state.call_with(handler, [value], then)? }
+            let text = state.heap.show(value)
+            state.give(text)
+            state.finish(then)?
+        }
+        .Pairs => state.start_iterating(.Pairs, .Nil, then)?
+        .Ipairs => state.start_iterating(.Ipairs, .Number(0.0), then)?
+        .Format => if state.format()? is .None { state.finish(then)? } else { state.call_kept(then)? }
+        .Gsub => {
+            if !state.can_gsub_alone() { return state.call_kept(then)? }
+            state.gsub()?
+            state.finish(then)?
+        }
+    }
+}
+
+/// `pairs(t)` and `ipairs(t)` give three values for the loop: the function that finds the next entry, the table, and
+/// where to start. The metatable of `t` may have a function that gives others.
+priv fn State.start_iterating(mut state: State, event: Event, start: Value, then: Then) -> Step fails { Error } {
+    let value = state.argument(1)
+    let handler = state.heap.metamethod(value, event)
+    if !handler.is_nil() { return state.call_with(handler, [value], then)? }
+    let table = state.table(1)?
+    let next = state.heap.natives.items[state.call.native.index].kept[0]
+    state.give(next)
+    state.give(.Table(table))
+    state.give(start)
+    state.finish(then)?
+}
+
+/// Puts a faster function in front of one from `callback.blood`. The new one keeps the old one, and calls it
+/// if it can't do the work itself.
+pub fn State.install_shortcut(mut state: State, library: str, name: str, control: Control) {
+    let table = state.library_table(library)
+    let shortcut = state.heap.new_native(name, .Control(control), [state.heap.get_field(table, name)])
+    state.heap.set_field(table, name, shortcut)
+}
+
+/// Calls the function that a shortcut keeps, with the same arguments. They are on the stack already.
+priv fn State.call_kept(mut state: State, then: Then) -> Step fails { Error } {
+    let .Native(kept) = state.heap.natives.items[state.call.native.index].kept[0] else { return .Continue }
+    state.call_native(kept, state.call.first.to_u64() - 1, state.argument_count(), then)?
+}
+
+/// Copies the arguments from number `first` on to the results.
+priv fn State.collect_arguments(mut state: State, first: u64) {
+    for i in first..=state.argument_count() { state.give(state.argument(i)) }
+}
+
+// ---- pcall ----
+
+/// `pcall(f, ...)`. On the stack, `f` and its arguments are already side by side, so it's enough to put a
+/// frame on the list that stops errors, and to call `f` where it is.
+priv fn State.pcall(mut state: State, then: Then) -> Step fails { Error } {
+    let _ = state.any(1)?
+    let at = state.call.first.to_u64()
+    let count = state.argument_count() - 1
+    // The slot of `pcall` itself says that there is no message handler.
+    state.thread.stack[at - 1] = .Nil
+    state.push_protected(at - 1, then)?
+    state.call_value(at, count, .Pass)?
+}
+
+/// `xpcall(f, handler, ...)`. The two change places, and then it's as above.
+priv fn State.xpcall(mut state: State, then: Then) -> Step fails { Error } {
+    let _ = state.any(2)?
+    let at = state.call.first.to_u64()
+    let count = state.argument_count() - 2
+    let function = state.argument(1)
+    let handler = state.argument(2)
+    state.thread.stack[at] = handler
+    state.thread.stack[at + 1] = function
+    state.push_protected(at, then)?
+    state.call_value(at + 1, count, .Pass)?
+}
+
+/// `handler` is the stack slot with the message handler.
+priv fn State.push_protected(mut state: State, handler: u64, then: Then) fails { Error } {
+    if state.thread.frames.len() >= state.max_frames { fail state.stack_overflow() }
+    let base = handler.to_u32()
+    state.thread.frames.push(Frame { kind: .Protected, then, start: base, base, top: base + 1 })
+}
+
+// ---- Coroutines ----
+
+priv fn State.resume_argument(mut state: State, then: Then) -> Step fails { Error } {
+    let .Coroutine(id) = state.argument(1) else { fail state.argument_error(1, "coroutine expected") }
+    if state.why_not_resumed(id) is .Some(reason) {
+        state.give(.Bool(false))
+        state.give_text(reason)
+        return state.finish(then)?
+    }
+    state.collect_arguments(2)
+    state.resume(id, then)?
+}

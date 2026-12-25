@@ -1,0 +1,379 @@
+/// Lua's patterns, the engine behind `string.find`, `match`, `gmatch` and `gsub`.
+///
+/// A pattern describes texts. It is a row of items:
+///
+///     a          the byte `a`
+///     .          any byte
+///     %a %d %s   any letter, digit, white space, .. (`%A`: anything but a letter)
+///     [%w_]      one of a set, and `[^%w_]` anything outside it
+///     %b()       from a `(` to the `)` that closes it
+///     %f[%w]     nothing, but only at the place where a word starts
+///     (..) ()    a capture: keep the text that matched here, or the position
+///     %1         the same text as capture 1
+///     $          at the end of the pattern: only at the end of the text
+///
+/// After an item for one byte may follow `*` (any number of them), `+` (at least one), `-` (as few as
+/// possible) or `?` (one or none).
+///
+/// How it works
+///
+/// There is one question: does the pattern from item I on match the text from position P on?
+/// `match_here` answers it item by item. Only the repeats need thought, because they have a
+/// choice. The rule is to try the longest first, and to ask the same question about what is left. Take
+/// the pattern `a*ab` and the text `aab`:
+///
+///     a* can take "aa".   Does `ab` match the rest, "b"?     No: `a` isn't "b". Give one back.
+///     a* takes "a".       Does `ab` match the rest, "ab"?    Yes. The match ends at 3.
+///
+/// Going back to try the next choice is called backtracking. "Does the rest match" is a call of
+/// `match_here` by itself, but plain items and the bytes that `a*` takes are ordinary loops. So
+/// `.*` over a long text is no deeper than over a short one.
+///
+/// This is the algorithm of real Lua, and mistakes in a pattern are found when the matcher gets to them, as
+/// there. The items that stand for one byte are in `pattern_items.blood`.
+///
+/// For some patterns there are more ways to try than anybody can wait for: `a*a*a*a*a*b` on a row of 1000 `a`s
+/// takes days. So everything here counts its work in `Captures.work_left`, and gives up when that is used up;
+/// see `work.blood`.
+namespace luna
+
+pub struct PatternError { pub message: str }
+
+/// `text[start..end]`, the part of a text that matched.
+@derive(Copy, Eq)
+pub struct PatternMatch { pub start: u64, pub end: u64 }
+
+@derive(Copy, Eq)
+pub enum Captured {
+    /// `(..)` matched `text[start..end]`.
+    Text { start: u64, end: u64 }
+    /// `()` was at this position. Positions count from 0 here and from 1 in Lua.
+    Position(u64)
+    /// The `(` was at this position and its `)` has not come yet.
+    Open(u64)
+}
+
+/// Lua's limit. The arrays with room for all captures say 32 again, because Blood only takes a plain number there.
+priv const MAX_PATTERN_CAPTURES: u64 = 32
+
+/// What the captures of a pattern matched. Make one and use it for many matches: it has a fixed size
+/// and no memory of its own, so `gsub` over a long text allocates nothing here.
+pub struct Captures {
+    priv items: [Captured; 32]
+    /// How many captures the pattern has. `items` beyond that is left over from earlier matches.
+    pub count: u64
+    /// How many bytes and items the matcher may still look at. Normally there is no limit.
+    pub work_left: u64
+}
+
+pub fn Captures.new() -> Captures { Captures { items: [Captured.Position(0); 32], count: 0, work_left: std.u64.MAX } }
+
+/// Counts work, and fails if it's more than what is left.
+@inline
+priv fn Captures.spend(mut captures: Captures, work: u64) fails { PatternError } {
+    if work > captures.work_left {
+        captures.work_left = 0
+        fail PatternError { message: "too much work" }
+    }
+    captures.work_left -= work
+}
+
+/// Capture number `index`, counted from 0. A pattern without captures has one, the whole match. Lua
+/// complains about a wrong number or a missing `)` only when a script uses the capture, and so do we.
+pub fn Captures.get(captures: Captures, index: u64, whole: PatternMatch) -> Captured fails { PatternError } {
+    if index == 0 && captures.count == 0 { return .Text { start: whole.start, end: whole.end } }
+    if index >= captures.count { fail PatternError { message: "invalid capture index" } }
+    if captures.items[index] is .Open(_) { fail PatternError { message: "unfinished capture" } }
+    captures.items[index]
+}
+
+/// How many values `string.match` returns: all the captures, or the whole match if there are none.
+pub fn Captures.value_count(captures: Captures) -> u64 { if captures.count == 0 { 1 } else { captures.count } }
+
+// ---- Searching ----
+
+/// Whether `pattern` has to match at the start of the text, as `^%d+` does.
+pub fn is_anchored(pattern: [u8]) -> bool { !pattern.is_empty() && pattern[0] == '^' }
+
+/// The first match at `start` or later, for `string.find` and `string.match`. It fills `captures`. A `^` at the
+/// start of the pattern ties it to `start`.
+pub fn find_pattern(
+    text: [u8], pattern: [u8], start: u64, mut captures: Captures,
+) -> Option<PatternMatch> fails { PatternError } {
+    if !is_anchored(pattern) { return find_next(text, pattern, start, mut captures)? }
+    let .Some(end) = match_pattern(text, pattern[1..], start, mut captures)? else { return .None }
+    .Some(PatternMatch { start, end })
+}
+
+/// The same, but `^` is a byte like any other. For the loops of `gmatch`, where Lua reads it like that, and
+/// of `gsub`, which calls `find_pattern` just once if the pattern is anchored.
+///
+/// A match can be empty, as for `x*` in "abc". So that the loop ends, go on at `match.end` after a match with
+/// bytes in it, and one byte further after an empty one.
+pub fn find_next(
+    text: [u8], pattern: [u8], start: u64, mut captures: Captures
+) -> Option<PatternMatch> fails { PatternError } {
+    let first = first_single(pattern)
+    let position = start
+    while position <= text.len() {
+        // At most places one look at the byte shows that no match starts there. Skip them. This saves
+        // about 15% of the time for `%w+`, and far more if the pattern starts with a plain byte.
+        match first {
+            // `std` looks at many bytes at a time.
+            .Some(.Byte(byte)) => {
+                let from = position
+                position = std.bytes.find_byte(text, position, text.len(), byte)
+                captures.spend(position - from)?
+            }
+            .Some(single) => {
+                while position < text.len() && !single.matches(pattern, text[position]) {
+                    captures.spend(single.work())?
+                    position += 1
+                }
+            }
+            .None => {}
+        }
+        if match_pattern(text, pattern, position, mut captures)? is .Some(end) {
+            return .Some(PatternMatch { start: position, end })
+        }
+        position += 1
+    }
+    .None
+}
+
+/// The item that the first byte of every match has to fit, if that is plain to see: `%w` for `%w+=`.
+priv fn first_single(pattern: [u8]) -> Option<Single> {
+    // Some items aren't about a single byte.
+    if pattern.is_empty() || pattern[0] == '(' || pattern[0] == ')' || pattern[0] == '$' { return .None }
+    if pattern[0] == '%' && pattern.len() > 1 {
+        if pattern[1] == 'b' || pattern[1] == 'f' || is_digit(pattern[1]) { return .None }
+    }
+    // If the item has a mistake, `match_here` will find it too and complain.
+    let (single, after) = read_single(pattern, 0) catch { PatternError { .. } => return .None }
+    match repeat_after(pattern, after) {
+        .Some(.Longest) | .Some(.Shortest) | .Some(.Optional) => .None
+        _ => .Some(single)
+    }
+}
+
+/// Where the first `needle` is, at `start` or later. For `string.find(text, needle, start, true)`.
+pub fn find_plain(text: [u8], needle: [u8], start: u64) -> Option<u64> {
+    if start > text.len() || needle.len() > text.len() - start { return .None }
+    if needle.is_empty() { return .Some(start) }
+    let found = std.bytes.find(text, start, text.len(), needle)
+    if found == text.len() { .None } else { .Some(found) }
+}
+
+/// Whether a pattern needs this file at all. If not, `find_plain` finds the same and is faster.
+pub fn has_pattern_characters(pattern: [u8]) -> bool {
+    for byte in pattern {
+        if is_special(byte) { return true }
+    }
+    false
+}
+
+/// A `)` or `]` isn't in the list. Alone it has no meaning, and `find("a)", ")")` works in Lua too.
+priv fn is_special(byte: u8) -> bool {
+    match byte {
+        '^' | '$' | '*' | '+' | '?' | '.' | '(' | '[' | '%' | '-' => true
+        _ => false
+    }
+}
+
+// ---- Matching ----
+
+/// How many choices can wait for their turn at the same time. Each is a call of `match_here` inside
+/// another, and Blood can't recover if calls use up the stack. LuaJIT has the same limit.
+priv const MAX_PATTERN_DEPTH: u64 = 200
+
+/// If `pattern` matches exactly at `start`, where the match ends. `^` has no special meaning here.
+priv fn match_pattern(text: [u8], pattern: [u8], start: u64, mut captures: Captures) -> Option<u64> fails { PatternError } {
+    captures.count = 0
+    if start > text.len() { return .None }
+    match_here(text, pattern, start, 0, mut captures, 0)?
+}
+
+/// Matches the items of `pattern` from `item` on with the text from `start` on. Answers where the match ends.
+priv fn match_here(
+    text: [u8], pattern: [u8], start: u64, item: u64, mut captures: Captures, depth: u64,
+) -> Option<u64> fails { PatternError } {
+    if depth >= MAX_PATTERN_DEPTH { fail PatternError { message: "pattern too complex" } }
+    let position = start
+    let at = item
+    while at < pattern.len() {
+        captures.spend(1)?
+        // First the items that aren't about one single byte.
+        let next = if at + 1 < pattern.len() { pattern[at + 1] } else { 0 }
+        match pattern[at] {
+            '(' => return open_capture(text, pattern, position, at, mut captures, depth)?
+            ')' => return close_capture(text, pattern, position, at, mut captures, depth)?
+            '$' if at + 1 == pattern.len() => return if position == text.len() { .Some(position) } else { .None }
+            '%' if next == 'b' => {
+                let .Some(end) = match_balanced(text, pattern, position, at + 2, mut captures)? else { return .None }
+                position = end
+                at += 4
+                continue
+            }
+            '%' if next == 'f' => {
+                let .Some(after) = match_frontier(text, pattern, position, at + 2, mut captures)? else { return .None }
+                at = after
+                continue
+            }
+            '%' if is_digit(next) => {
+                let .Some(end) = match_same_again(text, position, next, mut captures)? else { return .None }
+                position = end
+                at += 2
+                continue
+            }
+            _ => {}
+        }
+
+        // Then an item for one byte, and perhaps a repeat after it.
+        let (single, after) = read_single(pattern, at)?
+        captures.spend(single.work())?
+        let matches = position < text.len() && single.matches(pattern, text[position])
+        let .Some(repeat) = repeat_after(pattern, after) else {
+            if !matches { return .None }
+            position += 1
+            at = after
+            continue
+        }
+        let rest = after + 1
+        match repeat {
+            .Optional => {
+                if matches && match_here(text, pattern, position + 1, rest, mut captures, depth + 1)? is .Some(end) {
+                    return .Some(end)
+                }
+                at = rest
+            }
+            .Longest => return match_longest(text, pattern, position, single, rest, mut captures, depth)?
+            .AtLeastOne => {
+                if !matches { return .None }
+                return match_longest(text, pattern, position + 1, single, rest, mut captures, depth)?
+            }
+            .Shortest => return match_shortest(text, pattern, position, single, rest, mut captures, depth)?
+        }
+    }
+    .Some(position)
+}
+
+/// `*` and `+`: takes as many bytes as `single` allows, then gives back one at a time until the
+/// rest of the pattern matches too.
+priv fn match_longest(
+    text: [u8], pattern: [u8], start: u64, single: Single, rest: u64,
+    mut captures: Captures, depth: u64,
+) -> Option<u64> fails { PatternError } {
+    let end = start
+    while end < text.len() && single.matches(pattern, text[end]) {
+        captures.spend(single.work())?
+        end += 1
+    }
+    loop {
+        if match_here(text, pattern, end, rest, mut captures, depth + 1)? is .Some(found) { return .Some(found) }
+        if end == start { return .None }
+        end -= 1
+    }
+}
+
+/// `-`: takes nothing at first, then one more byte at a time until the rest of the pattern matches.
+priv fn match_shortest(
+    text: [u8], pattern: [u8], start: u64, single: Single, rest: u64,
+    mut captures: Captures, depth: u64,
+) -> Option<u64> fails { PatternError } {
+    let end = start
+    loop {
+        if match_here(text, pattern, end, rest, mut captures, depth + 1)? is .Some(found) { return .Some(found) }
+        captures.spend(single.work())?
+        if end == text.len() || !single.matches(pattern, text[end]) { return .None }
+        end += 1
+    }
+}
+
+// ---- Captures ----
+
+/// A `(` at `pattern[at]`. If the rest doesn't match, the capture never happened.
+priv fn open_capture(
+    text: [u8], pattern: [u8], position: u64, at: u64, mut captures: Captures, depth: u64,
+) -> Option<u64> fails { PatternError } {
+    if captures.count == MAX_PATTERN_CAPTURES { fail PatternError { message: "too many captures" } }
+    let is_position = at + 1 < pattern.len() && pattern[at + 1] == ')'
+    captures.items[captures.count] = if is_position { .Position(position) } else { .Open(position) }
+    captures.count += 1
+    let rest = if is_position { at + 2 } else { at + 1 }
+    let end = match_here(text, pattern, position, rest, mut captures, depth + 1)?
+    if end is .None { captures.count -= 1 }
+    end
+}
+
+/// A `)` at `pattern[at]`. It closes the last capture that is still open.
+priv fn close_capture(
+    text: [u8], pattern: [u8], position: u64, at: u64, mut captures: Captures, depth: u64,
+) -> Option<u64> fails { PatternError } {
+    let index = captures.count
+    while index > 0 {
+        index -= 1
+        if captures.items[index] is .Open(start) {
+            captures.items[index] = .Text { start, end: position }
+            let end = match_here(text, pattern, position, at + 1, mut captures, depth + 1)?
+            if end is .None { captures.items[index] = .Open(start) }
+            return end
+        }
+    }
+    fail PatternError { message: "invalid pattern capture" }
+}
+
+/// `%1` to `%9`: the text of that capture has to come again. Answers where it ends.
+priv fn match_same_again(
+    text: [u8], position: u64, digit: u8, mut captures: Captures
+) -> Option<u64> fails { PatternError } {
+    // `%0` means something only in the replacement text of `gsub`.
+    if digit == '0' || (digit - '1').to_u64() >= captures.count { fail PatternError { message: "invalid capture index" } }
+    match captures.items[digit - '1'] {
+        .Open(_) => fail PatternError { message: "invalid capture index" }
+        .Position(_) => .None
+        .Text { start, end } => {
+            let length = end - start
+            captures.spend(length)?
+            if text.len() - position < length || text[position..position + length] != text[start..end] { return .None }
+            .Some(position + length)
+        }
+    }
+}
+
+// ---- The items %b and %f ----
+
+/// `%bxy`, with x at `pattern[at]`: from an x to the y that closes it. Answers where it ends.
+priv fn match_balanced(
+    text: [u8], pattern: [u8], position: u64, at: u64, mut captures: Captures
+) -> Option<u64> fails { PatternError } {
+    if at + 1 >= pattern.len() { fail PatternError { message: "unbalanced pattern" } }
+    let opening = pattern[at]
+    let closing = pattern[at + 1]
+    if position == text.len() || text[position] != opening { return .None }
+    let depth: u64 = 1
+    for i in position + 1..text.len() {
+        captures.spend(1)?
+        // `closing` first, so that `%b""` works, where both are the same.
+        if text[i] == closing {
+            depth -= 1
+            if depth == 0 { return .Some(i + 1) }
+        } else if text[i] == opening {
+            depth += 1
+        }
+    }
+    .None
+}
+
+/// `%f[set]`, the frontier, with `[` at `pattern[at]`: the byte before `position` is outside the set and the
+/// one after it is inside. Takes no bytes, so this answers where the pattern goes on. Both ends of the
+/// text count as a zero byte.
+priv fn match_frontier(
+    text: [u8], pattern: [u8], position: u64, at: u64, mut captures: Captures
+) -> Option<u64> fails { PatternError } {
+    if at >= pattern.len() || pattern[at] != '[' { fail PatternError { message: "missing '[' after '%f' in pattern" } }
+    let (set, after) = read_single(pattern, at)?
+    captures.spend(set.work())?
+    let before: u8 = if position == 0 { 0 } else { text[position - 1] }
+    let current: u8 = if position == text.len() { 0 } else { text[position] }
+    if set.matches(pattern, current) && !set.matches(pattern, before) { .Some(after) } else { .None }
+}

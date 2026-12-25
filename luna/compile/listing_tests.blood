@@ -1,0 +1,64 @@
+/// Tests for `listing.blood`, with the whole listing of a small script, as `luna --listing` prints it.
+namespace luna
+
+test "a listing shows every function with its instructions and their meaning" {
+    let source = """
+        local function count(list)
+            local n = 0
+            for _, item in ipairs(list) do
+                if item ~= \"\" then n = n + 1 end
+            end
+            return n
+        end
+        return function() return count({\"a\\n\"}) end
+        """
+    let heap = Heap.new(0)
+    let prototypes: Pool<Prototype> = Pool {}
+    let main = compile(parse(source, "test.lua")?, "test.lua", mut heap, mut prototypes)?
+    assert listing(heap, prototypes, main).trim() == LISTING.trim()
+}
+
+priv const LISTING: str = """
+    r1 means register 1. A register that holds a local variable has the name of the variable.
+    A > before the number says that some jump goes there.
+
+    main function of test.lua
+    2 registers, 0 constants
+
+      line     at  instruction             operands                                  meaning
+         1      0  LoadNil                 first 0, count 1                          count = nil
+                1  NewCell                 register 0                                count moves to a new cell
+                2  MakeClosure             to 1, function 0                          r1 = function count
+                3  SetCell                 cell 0, from 1                            count, in its cell, = r1
+         8      4  MakeClosure             to 1, function 1                          r1 = function at line 8
+                5  Return                  first 1, count 1                          return r1
+                6  Return                  first 0, count 0                          return
+
+    function count(list), lines 1 to 7 of test.lua
+    8 registers, 4 constants
+
+      line     at  instruction             operands                                  meaning
+         2      0  LoadConstant            to 1, constant 0                          n = 0
+         3      1  GetGlobal               to 2, name 1                              r2 = global ipairs
+                2  Move                    to 3, from 0                              r3 = list
+                3  Call                    function 2, arguments 1, results 3        r2, r3, r4 = r2(r3)
+                4  Jump                    target 7                                  go to 7
+         4    > 5  JumpIfEqualConstant     left 6, constant 2, skip 1                go to 7 if item == ""
+                6  AddConstant             to 1, left 1, constant 3                  n = n + 1
+         3    > 7  ForCall                 base 2, count 2                           _, item = r2(r3, r4)
+                8  ForCheck                base 2, target 5                          go back to 5 unless _ is nil
+         6      9  Return                  first 1, count 1                          return n
+         7     10  Return                  first 0, count 0                          return
+
+    function(), line 8 of test.lua
+    3 registers, 1 constant
+    captured variable 0 is count, from the function around it: the cell in its register 0
+
+      line     at  instruction             operands                                  meaning
+         8      0  GetCaptured             to 0, index 0                             r0 = captured count
+                1  NewTable                to 1, items 1, fields 0                   r1 = {}
+                2  LoadConstant            to 2, constant 0                          r2 = "a\\10"
+                3  SetList                 table 1, count 1, batch 0                 r1[1] = r2
+                4  TailCall                function 0, arguments 1                   return r0(r1)
+                5  Return                  first 0, count 0                          return
+    """

@@ -1,0 +1,32 @@
+/// Tests for `syntax_error.blood`.
+namespace luna
+
+test "the name of a chunk becomes a label as in real Lua" {
+    let long = "a".repeat(100)
+    let cases: Vec<(str, str)> = [
+        ("@game.lua", "game.lua")
+        ("@", "")
+        ("=stdin", "stdin")
+        ("=", "")
+        ("x = 1", "[string \"x = 1\"]")
+        ("x = 1\ny = 2", "[string \"x = 1...\"]")
+        ("x = 1\r\ny = 2", "[string \"x = 1...\"]")
+        ("\nx = 1", "[string \"...\"]")
+        ("", "[string \"\"]")
+        ("@${long[..52]}", long[..52].clone())
+        ("@start/${long[..52]}", "...${long[..52]}")
+        ("=${long[..59]}", long[..59].clone())
+        ("=${long[..60]}", long[..59].clone())
+        (long[..43].clone(), "[string \"${long[..43]}\"]")
+        (long[..44].clone(), "[string \"${long[..43]}...\"]")
+    ]
+    for case in cases { std.r#test.assert_eq(case.0, chunk_label(case.0), case.1) }
+}
+
+test "cutting a label in the middle of a character does no harm" {
+    // Each of these characters has two bytes, so an odd limit cuts one in half.
+    let accents = "é".repeat(50)
+    assert chunk_label("=$accents").starts_with("éé")
+    assert chunk_label("@$accents").ends_with("éé")
+    assert chunk_label(accents).starts_with("[string \"éé")
+}

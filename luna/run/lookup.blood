@@ -1,0 +1,99 @@
+/// Reading and writing table fields when metatables are involved, as far as no function has to be called.
+///
+///     Orc = { hp = 10 }
+///     orc = setmetatable({}, { __index = Orc })
+///     print(orc.hp)              -- orc has no hp, so look in Orc
+///
+/// This is how classes work in Lua, so the loop uses these shortcuts for it. `slow.blood` has the
+/// complete rules, with functions as `__index` too.
+///
+/// The functions here answer a `.Cell`, which no table can hold, for "that isn't for me to decide".
+namespace luna
+
+priv const DONT_KNOW: Value = .Cell(CellId { index: 0 })
+
+/// Lua gives up after so many tables: they may form a circle.
+pub const MAX_CHAIN_OF_TABLES: u64 = 100
+
+/// `table[key]` for a table that doesn't have the key itself.
+@inline
+pub fn Heap.inherited(heap: Heap, table: TableId, key: Value) -> Value {
+    if heap.tables.items[table.index].metatable == NO_TABLE { return .Nil }
+    heap.search_parents(.Table(table), key)
+}
+
+/// `object.name`, for a call `object:name()`.
+@inline
+pub fn Heap.find_method(heap: Heap, object: Value, name: Value) -> Value {
+    if object is .Table(id) {
+        let value = heap.tables.items[id.index].get(name)
+        if !value.is_nil() { return value }
+        return heap.inherited(id, name)
+    }
+    // Texts and objects of the host have methods too. Anything else is an error.
+    if object is .Text(_) | .Object(_) { heap.search_parents(object, name) } else { DONT_KNOW }
+}
+
+/// Follows `__index` from table to table until one has the key.
+@inline(never)
+priv fn Heap.search_parents(heap: Heap, start: Value, key: Value) -> Value {
+    let metatable = heap.metatable_of(start)
+    for _ in 0..MAX_CHAIN_OF_TABLES {
+        // No metatable: only a table may lack one, and then the field is nil.
+        if metatable == NO_TABLE { return if start is .Table(_) { .Nil } else { DONT_KNOW } }
+        match heap.tables.items[metatable.index].get_text(Event.Index.name()) {
+            .Nil => return if start is .Table(_) { .Nil } else { DONT_KNOW }
+            .Table(parent) => {
+                let value = heap.tables.items[parent.index].get(key)
+                if !value.is_nil() { return value }
+                metatable = heap.tables.items[parent.index].metatable
+                if metatable == NO_TABLE { return .Nil }
+            }
+            _ => return DONT_KNOW
+        }
+    }
+    DONT_KNOW
+}
+
+/// `table[key] = value` for a table without a metatable. Answers false if it can't: there is a
+/// metatable, the key isn't allowed, or it's time to collect garbage.
+@inline(never)
+pub fn Heap.set_new(mut heap: Heap, table: TableId, key: Value, value: Value) -> bool {
+    if heap.tables.items[table.index].metatable != NO_TABLE || !is_valid_key(key) || heap.is_full() { return false }
+    heap.set(table, key, value)
+    true
+}
+
+/// nil and NaN can't be keys.
+@inline
+priv fn is_valid_key(key: Value) -> bool {
+    match key {
+        .Nil => false
+        .Number(n) => n == n      // NaN is the only number that isn't equal to itself
+        _ => true
+    }
+}
+
+/// Refuses keys that `is_valid_key` doesn't allow.
+@inline
+pub fn State.check_key(mut state: State, key: Value) fails { Error } {
+    if !is_valid_key(key) { fail state.error(if key.is_nil() { "table index is nil" } else { "table index is NaN" }) }
+}
+
+/// One step of `for k, v in pairs(t)` or `ipairs(t)`, if `iterator` is the function that those give.
+/// The key is nil at the end. Long gaps in the table cost `steps`.
+@inline
+pub fn Heap.next_entry(heap: Heap, iterator: NativeId, table: TableId, key: Value, mut steps: i64) -> Option<Slot> {
+    match heap.natives.items[iterator.index].kind {
+        .Builtin(.Base(.Next)) => heap.tables.items[table.index].next(key, mut steps)
+        .Builtin(.Base(.NextIndex)) => {
+            let .Number(n) = key else { return .None }
+            let next: Value = .Number(n + 1.0)
+            let value = heap.tables.items[table.index].get(next)
+            // `__index` may have a value for it.
+            if value.is_nil() && heap.tables.items[table.index].metatable != NO_TABLE { return .None }
+            .Some(Slot { key: if value.is_nil() { .Nil } else { next }, value })
+        }
+        _ => .None
+    }
+}

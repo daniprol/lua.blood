@@ -1,0 +1,217 @@
+/// Tests of conditions, and of `and`, `or` and `not` as values. `expect_code` is in expressions_tests.blood.
+namespace luna
+
+test "a condition jumps over the body" {
+    expect_code("""
+        local a, b
+        if a < b then f() end
+        if a then f() else g() end
+        """, """
+        0 LoadNil: a, b = nil
+        1 JumpUnlessLess: go to 4 unless a < b
+        2 GetGlobal: r2 = global f
+        3 Call: r2()
+        4 JumpIfFalse: go to 8 unless a
+        5 GetGlobal: r2 = global f
+        6 Call: r2()
+        7 Jump: go to 10
+        8 GetGlobal: r2 = global g
+        9 Call: r2()
+        10 Return: return
+        """)?
+}
+
+// `0 < a` is `a > 0`. The compiler can swap these, because `<` and `>` call the same metamethod.
+test "numbers in comparisons go on the right" {
+    expect_code("""
+        local a
+        if 0 < a then f() end
+        if a >= 1 then f() end
+        """, """
+        0 LoadNil: a = nil
+        1 JumpUnlessGreaterConstant: go to 4 unless a > 0
+        2 GetGlobal: r1 = global f
+        3 Call: r1()
+        4 JumpUnlessGreaterEqualConstant: go to 7 unless a >= 1
+        5 GetGlobal: r1 = global f
+        6 Call: r1()
+        7 Return: return
+        """)?
+}
+
+test "a > b is b < a" {
+    expect_code("""
+        local a, b
+        if a > b or a >= b then f() end
+        """, """
+        0 LoadNil: a, b = nil
+        1 JumpIfLess: go to 3 if b < a
+        2 JumpUnlessLessEqual: go to 5 unless b <= a
+        3 GetGlobal: r2 = global f
+        4 Call: r2()
+        5 Return: return
+        """)?
+}
+
+test "anything can be compared for equality with a constant" {
+    expect_code("""
+        local a
+        if a == nil or "x" == a or a ~= false then f() end
+        """, """
+        0 LoadNil: a = nil
+        1 JumpIfEqualConstant: go to 4 if a == nil
+        2 JumpIfEqualConstant: go to 4 if a == "x"
+        3 JumpIfEqualConstant: go to 6 if a == false
+        4 GetGlobal: r1 = global f
+        5 Call: r1()
+        6 Return: return
+        """)?
+}
+
+test "and, or and not only change where the jumps go" {
+    expect_code("""
+        local a, b, c
+        if a and not (b or c) then f() end
+        """, """
+        0 LoadNil: a, b, c = nil
+        1 JumpIfFalse: go to 6 unless a
+        2 JumpIfTrue: go to 6 if b
+        3 JumpIfTrue: go to 6 if c
+        4 GetGlobal: r3 = global f
+        5 Call: r3()
+        6 Return: return
+        """)?
+}
+
+test "a false part of an and skips the rest of it" {
+    expect_code("""
+        local a, b, c
+        if (a and b) or c then f() end
+        """, """
+        0 LoadNil: a, b, c = nil
+        1 JumpIfFalse: go to 3 unless a
+        2 JumpIfTrue: go to 4 if b
+        3 JumpIfFalse: go to 6 unless c
+        4 GetGlobal: r3 = global f
+        5 Call: r3()
+        6 Return: return
+        """)?
+}
+
+// Nothing to do if `x` is there already.
+test "x = x or 5 writes x only if it was false" {
+    expect_code("""
+        local x
+        x = x or 5
+        """, """
+        0 LoadNil: x = nil
+        1 JumpIfTrue: go to 3 if x
+        2 LoadConstant: x = 5
+        3 Return: return
+        """)?
+}
+
+test "a and 1 or 2 puts one of the two in the variable" {
+    expect_code("""
+        local a, x
+        x = a and 1 or 2
+        """, """
+        0 LoadNil: a, x = nil
+        1 JumpIfFalse: go to 4 unless a
+        2 LoadConstant: x = 1
+        3 Jump: go to 5
+        4 LoadConstant: x = 2
+        5 Return: return
+        """)?
+}
+
+test "a variable is not overwritten while it is needed" {
+    expect_code("""
+        local a, x
+        x = a or x + 1
+        """, """
+        0 LoadNil: a, x = nil
+        1 JumpIfFalse: go to 4 unless a
+        2 Move: x = a
+        3 Jump: go to 5
+        4 AddConstant: x = x + 1
+        5 Return: return
+        """)?
+}
+
+test "the parts of and and or share one scratch register" {
+    expect_code("""
+        local a, b, c
+        return a and b.x or c
+        """, """
+        0 LoadNil: a, b, c = nil
+        1 JumpIfFalse: go to 4 unless a
+        2 GetField: r3 = b.x
+        3 JumpIfTrue: go to 5 if r3
+        4 Move: r3 = c
+        5 Return: return r3
+        6 Return: return
+        """)?
+}
+
+test "a comparison as a value loads true or false" {
+    expect_code("""
+        local a, b
+        local c = a == b
+        local d = not a
+        """, """
+        0 LoadNil: a, b = nil
+        1 JumpUnlessEqual: go to 4 unless a == b
+        2 LoadBool: r2 = true
+        3 Jump: go to 5
+        4 LoadBool: c = false
+        5 Not: d = not a
+        6 Return: return
+        """)?
+}
+
+test "known conditions need no test" {
+    expect_code("""
+        while true do f() end
+        if nil then g() end
+        """, """
+        0 GetGlobal: r0 = global f
+        1 Call: r0()
+        2 JumpBack: go back to 0
+        3 Jump: go to 6
+        4 GetGlobal: r0 = global g
+        5 Call: r0()
+        6 Return: return
+        """)?
+}
+
+test "a while loop tests at the start and jumps back at the end" {
+    expect_code("""
+        local a = 9
+        while a > 0 do a = a - 1 end
+        """, """
+        0 LoadConstant: a = 9
+        1 JumpUnlessGreaterConstant: go to 4 unless a > 0
+        2 SubtractConstant: a = a - 1
+        3 JumpBack: go back to 1
+        4 Return: return
+        """)?
+}
+
+// `if ... then break end` is one jump out of the loop.
+test "break is a jump out of the loop" {
+    expect_code("""
+        while true do
+            f()
+            if g() then break end
+        end
+        """, """
+        0 GetGlobal: r0 = global f
+        1 Call: r0()
+        2 GetGlobal: r0 = global g
+        3 Call: r0 = r0()
+        4 JumpIfTrue: go to 6 if r0
+        5 JumpBack: go back to 0
+        6 Return: return
+        """)?
+}

@@ -1,0 +1,45 @@
+/// What it costs to go from Blood to Lua and back.
+///
+///     blood run luna_bench.main
+///
+/// Each line does one small thing many times, and prints the time that one took.
+namespace luna_bench
+
+const TURNS: u64 = 1_000_000
+
+const SCRIPT: str = "
+    function add(a, b) return a + b end
+    function call_blood(times) local sum = 0 for i = 1, times do sum = add_in_blood(sum, i) end return sum end
+    function call_lua(times) local sum = 0 for i = 1, times do sum = add(sum, i) end return sum end
+"
+
+@derive(luna.Function)
+fn add(mut _world: (), a: f64, b: f64) -> f64 { a + b }
+
+pub fn main() needs { std.sys.Stdio } fails { luna.Error, std.sys.IoError } {
+    let vm = luna.Vm.new(())
+    vm.register("add_in_blood", Function_for_add)
+    vm.run(SCRIPT, "crossing.lua")?
+
+    let start = std.perf.now_ns()
+    let sum: f64 = 0.0
+    for i in 0..TURNS { sum = vm.call("add", (sum, i.to_f64()))? }
+    show("Blood calls a Lua function", start, TURNS)?
+
+    start = std.perf.now_ns()
+    let _: f64 = vm.call("call_blood", TURNS)?
+    show("Lua calls a Blood function", start, TURNS)?
+
+    start = std.perf.now_ns()
+    let _: f64 = vm.call("call_lua", TURNS)?
+    show("Lua calls a Lua function", start, TURNS)?
+
+    let vms: u64 = 1000
+    start = std.perf.now_ns()
+    for _ in 0..vms { let _ = luna.Vm.new(()) }
+    show("a new Vm with all libraries", start, vms)?
+}
+
+fn show(what: str, start: u64, turns: u64) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${(std.perf.now_ns() - start) / turns} ns   $what\n")?
+}

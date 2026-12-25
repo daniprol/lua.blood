@@ -1,0 +1,106 @@
+/// The part of Lua's library that reaches the outside: files, the clock and the environment.
+///
+///     let vm = luna.Vm.new(())
+///     luna_os.install(mut vm)
+///     vm.run_with(source, "main.lua") { mut vm => luna_os.answer(mut vm) }?
+///
+/// A program opts in at three places, and each can be seen: its `package.blood` grants `caps` to this
+/// package, `install` puts the functions in the `Vm`, and the block passes their calls on to `answer`.
+/// What `answer` needs then shows in the `needs` of the program's own functions.
+///
+/// For functions of your own beside these, match your names first:
+///
+///     match vm.called() { "save" => .., _ => luna_os.answer(mut vm) }
+///
+/// Where the functions are:
+///
+///     io_library.blood     io.open, file:read and so on
+///     files.blood          the calls of the operating system behind them
+///     os_library.blood     os.time, os.remove and so on
+///     date.blood           calendar dates, for os.date and os.time
+///     modules.blood        dofile, loadfile, and require for files
+///
+/// Some functions only need the outside now and then: `file:read` when its buffer is empty, for example.
+/// They are registered with the `Vm` as ordinary functions, and call `vm.ask_host()` when they can't go on
+/// alone. Then `answer` gets the call too. So reading and writing mostly work even where the block can't
+/// be reached, such as in a comparison function for `table.sort`.
+namespace luna_os
+
+/// The standard output is written in pieces of about this size.
+priv const OUTPUT_SIZE: u64 = 8192
+
+/// Gives scripts `io`, `os`, `dofile` and `loadfile`, and lets `require` find files.
+pub fn install<World>(mut vm: luna.Vm<World>) {
+    install_io(mut vm)
+    install_os(mut vm)
+    install_modules(mut vm)
+    vm.stream_output(OUTPUT_SIZE)
+}
+
+/// Does the call of one of our functions. For the block of `run_with`, `call_with` and so on.
+pub fn answer<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env }
+{
+    close_lost_files(mut vm)
+    try {
+        let name = vm.called()
+        match name {
+            // The `Vm` itself wants this, see `Vm.stream_output`.
+            "(flush)" => flush_all(mut vm)?
+
+            "io.open" => open_file(mut vm)?
+            "io.close" => close_file(mut vm, vm.streams.output)?
+            "io.tmpfile" => open_temporary_file(mut vm)?
+            "io.input" => open_default(mut vm, true)?
+            "io.output" => open_default(mut vm, false)?
+            "io.lines" => lines_of_file(mut vm)?
+            "io.read" => { let id = vm.streams.input; read_from_file(mut vm, id, formats_of(mut vm, 1)?)? }
+            "io.write" | "io.flush" => write_to_file(mut vm, vm.streams.output)?
+            "FILE*.close" => close_file(mut vm, open_file_arg(mut vm)?)?
+            "FILE*.read" => { let id = open_file_arg(mut vm)?; read_from_file(mut vm, id, formats_of(mut vm, 2)?)? }
+            "FILE*.write" | "FILE*.flush" => write_to_file(mut vm, open_file_arg(mut vm)?)?
+            "FILE*.seek" => seek_file(mut vm)?
+            "io.next_line" => next_line_of_file(mut vm)?
+
+            "os.clock" => vm.give(std.sys.Clock.now().to_f64() / 1e9)?
+            "os.time" => time(mut vm)?
+            "os.date" => date(mut vm)?
+            "os.getenv" => vm.give(std.sys.Env.var(vm.arg(1)?))?
+            "os.remove" => remove(mut vm)?
+            "os.rename" => rename(mut vm)?
+            "os.tmpname" => vm.give(make_temporary_file(mut vm)?)?
+
+            "loadfile" => load_file(mut vm)?
+            "dofile" => do_file(mut vm)?
+            "require" => require(mut vm)?
+            "package.search_files" => search_files(mut vm)?
+            _ => fail vm.fault("no function '$name'")
+        }
+    }
+}
+
+/// What Lua functions answer if a file can't be used: nil, a message and the number of the error.
+///
+///     local file, message, number = io.open("nofile")   -- nil  nofile: No such file or directory  2
+priv fn give_failure<World>(mut vm: luna.Vm<World>, path: str, error: std.sys.IoError) fails { luna.Error } {
+    let message = error.kind.message()
+    vm.state.results.truncate(vm.state.results_start)
+    vm.give((luna.Value.Nil, if path.is_empty() { message } else { "$path: $message" }, number_of(error.kind)))?
+}
+
+/// The numbers that Linux and macOS have for the common errors.
+priv fn number_of(kind: std.sys.IoKind) -> i32 {
+    match kind {
+        .NotFound => 2
+        .WouldBlock => 11
+        .Denied => 13
+        .Exists => 17
+        .NotDir => 20
+        .IsDir => 21
+        .Invalid | .UnexpectedEof => 22
+        .BrokenPipe => 32
+        .NotEmpty => 39
+        .TimedOut => 110
+        .Other { code } => code
+    }
+}

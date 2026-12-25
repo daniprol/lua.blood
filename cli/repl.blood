@@ -1,0 +1,56 @@
+/// Trying Lua line by line, also called a REPL: read, evaluate, print, and loop.
+///
+///     > 1 + 2                       shows 3
+///     > for i = 1, 2 do             isn't complete, so it asks for more
+///     >> print(i) end
+///     > x.y                         shows the error, and goes on
+///
+/// Each input is a script of its own. So a `local` is gone with the next one; use global variables.
+namespace luna_cli
+
+/// Goes on until the end of the input, or until a script calls `os.exit`. Answers the exit code.
+fn run_repl(mut vm: luna.Vm<()>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { std.sys.IoError }
+{
+    let text = ""
+    loop {
+        std.sys.Stdio.write_out(if text.is_empty() { "> " } else { ">> " })?
+        let .Some(line) = luna_os.read_line(mut vm)? else { std.sys.Stdio.write_out("\n")?; return 0 }
+        text.push(line)
+        text.push("\n")
+        let outcome = try run_input(mut vm, text)
+        match outcome {
+            .Ok(is_complete) => if is_complete { text = "" }
+            .Err(error) => {
+                if luna_os.exit_code(mut vm) is .Some(code) { return code }
+                let _ = report(mut vm, error)
+                text = ""
+            }
+        }
+    }
+}
+
+/// Runs what was typed, and shows its results. Answers false if it isn't complete yet.
+fn run_input(mut vm: luna.Vm<()>, text: str) -> bool
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { luna.Error }
+{
+    // `1 + 2` isn't a statement, but `return 1 + 2` is. Older books write `= 1 + 2`.
+    let is_marked = text.starts_with("=")
+    let expression = if is_marked { text[1..].clone() } else { text.clone() }
+    let main = match (try vm.load("return $expression", "=stdin")) {
+        .Ok(function) => function
+        .Err(_) => match (try vm.load(if is_marked { "return $expression" } else { text.clone() }, "=stdin")) {
+            .Ok(function) => function
+            .Err(error) => if vm.explain(error).ends_with("near '<eof>'") { return false } else { fail error }
+        }
+    }
+    let from = vm.call_values_with(main, []) { mut vm => luna_os.answer(mut vm) }?
+    let results = vm.state.results.view_of()[from..].to_vec()
+    vm.state.results.truncate(from)
+    if results.is_empty() { return true }
+    // The script's own `print`, which knows about `__tostring`.
+    let print: luna.Value = vm.global("print")?
+    let from = vm.call_values_with(print, results) { mut vm => luna_os.answer(mut vm) }?
+    vm.state.results.truncate(from)
+    true
+}

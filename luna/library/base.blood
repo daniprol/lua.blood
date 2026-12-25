@@ -1,0 +1,375 @@
+/// The functions without a prefix: `type`, `select`, `setmetatable` and so on.
+///
+/// Those that call other functions are elsewhere: `pcall` and `tostring` in `control.blood`, `print` in
+/// `callback.blood`, and `load` in `modules.blood`.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum BaseFunction {
+    Assert, CollectGarbage, ErrorFunction, GcInfo, GetFenv, GetMetatable, LoadString, NewProxy, Next, NextIndex
+    RawEqual, RawGet, RawLen, RawSet, Select, SetFenv, SetMetatable, ToNumber, Type, Unpack
+}
+
+pub fn State.install_base(mut state: State) {
+    let functions: Vec<(str, BaseFunction)> = [
+        ("assert", .Assert), ("collectgarbage", .CollectGarbage), ("error", .ErrorFunction)
+        ("getfenv", .GetFenv), ("getmetatable", .GetMetatable), ("next", .Next), ("rawequal", .RawEqual)
+        ("rawget", .RawGet), ("rawlen", .RawLen), ("rawset", .RawSet), ("select", .Select)
+        ("setfenv", .SetFenv), ("setmetatable", .SetMetatable), ("tonumber", .ToNumber), ("type", .Type)
+        ("unpack", .Unpack), ("loadstring", .LoadString), ("newproxy", .NewProxy), ("gcinfo", .GcInfo)
+    ]
+    for (name, function) in move functions { state.install("", name, .Builtin(.Base(function))) }
+    state.set_global_field("_G", .Table(state.globals))
+    let version = state.heap.text_value("Lua 5.1")
+    state.set_global_field("_VERSION", version)
+}
+
+priv fn State.set_global_field(mut state: State, name: str, value: Value) { state.heap.set_field(state.globals, name, value) }
+
+pub fn BaseFunction.run(function: BaseFunction, mut state: State) fails { Error } {
+    match function {
+        .Assert => state.assert_true()?
+        .CollectGarbage => state.collect_garbage()?
+        .ErrorFunction => state.raise_error()?
+        // What `collectgarbage("count")` was called before Lua 5.1.
+        .GcInfo => state.give_number(std.f64.floor(state.heap.bytes.to_f64() / 1024.0))
+        .GetFenv => state.get_environment()?
+        .GetMetatable => {
+            let metatable = state.heap.metatable_of(state.any(1)?)
+            state.give(if metatable == NO_TABLE { .Nil } else { state.visible_metatable(metatable) })
+        }
+        .LoadString => {
+            let source = state.text(1)?
+            let name = if state.argument(2).is_nil() { source } else { state.text(2)? }
+            state.give_loaded(source, name, state.globals)?
+        }
+        .NewProxy => state.new_proxy()?
+        .Next => {
+            let table = state.table(1)?
+            let entry = state.heap.tables.items[table.index].next(state.argument(2), mut state.steps)
+            let .Some(slot) = entry else { fail state.error("invalid key to 'next'") }
+            state.give(slot.key)
+            if !slot.key.is_nil() { state.give(slot.value) }
+        }
+        .NextIndex => {
+            let next = state.number(2)? + 1.0
+            let value = state.heap.get(state.table(1)?, .Number(next))
+            state.give(if value.is_nil() { .Nil } else { .Number(next) })
+            state.give(value)
+        }
+        .RawEqual => {
+            let (a, b) = (state.any(1)?, state.any(2)?)
+            state.give(.Bool(a == b))
+        }
+        .RawGet => {
+            let table = state.table(1)?
+            let key = state.any(2)?
+            state.give(state.heap.get(table, key))
+        }
+        .RawLen => match state.argument(1) {
+            .Table(id) => state.give_number(state.heap.tables.items[id.index].length().to_f64())
+            .Text(id) => state.give_number(state.heap.text_bytes(id).len().to_f64())
+            _ => fail state.argument_error(1, "table or string expected")
+        }
+        .RawSet => {
+            let table = state.table(1)?
+            let (key, value) = (state.any(2)?, state.any(3)?)
+            state.set_raw(table, key, value)?
+            state.give(.Table(table))
+        }
+        .Select => state.select()?
+        .SetFenv => state.set_environment()?
+        .SetMetatable => state.set_metatable_of_table()?
+        .ToNumber => state.convert_to_number()?
+        .Type => {
+            let name = state.any(1)?.type_name()
+            state.give_text(name)
+        }
+        .Unpack => state.unpack()?
+    }
+}
+
+// ---- Errors ----
+
+/// `assert(v, message)` gives all its arguments back if the first one is true.
+priv fn State.assert_true(mut state: State) fails { Error } {
+    if state.any(1)?.is_true() {
+        for i in 1..=state.argument_count() { state.give(state.argument(i)) }
+        return
+    }
+    match state.argument(2) {
+        .Nil => fail state.error("assertion failed!")
+        .Text(_) | .Number(_) => {
+            let message = state.text(2)?
+            fail Error { value: .Text(state.with_position(state.heap.text_bytes(message).to_vec())) }
+        }
+        // Any other value goes to `pcall` as it is.
+        value => fail Error { value }
+    }
+}
+
+/// `error(value, level)`. A text gets the place in front of which the level says how far out it is.
+priv fn State.raise_error(mut state: State) fails { Error } {
+    let level = state.integer_or(2, 1)?
+    let value = state.argument(1)
+    if value is .Text(_) | .Number(_) && level > 0 {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(state.position(level.to_u64()))
+        state.heap.push_shown(value, mut bytes)
+        state.count_work(bytes.len())
+        fail Error { value: state.heap.text_value(bytes) }
+    }
+    fail Error { value }
+}
+
+// ---- Tables ----
+
+/// `table[key] = value` without metamethods, for a key that comes from the script.
+priv fn State.set_raw(mut state: State, table: TableId, key: Value, value: Value) fails { Error } {
+    state.check_key(key)?
+    state.heap.set(table, key, value)
+}
+
+/// What a script gets to see of a metatable: itself, or its field `__metatable`.
+priv fn State.visible_metatable(state: State, metatable: TableId) -> Value {
+    let field = state.heap.tables.items[metatable.index].get_text(Event.Metatable.name())
+    if field.is_nil() { .Table(metatable) } else { field }
+}
+
+/// Argument 2 of `setmetatable`, which can't just be missing. Nil takes the metatable away.
+pub fn State.metatable_argument(mut state: State) -> TableId fails { Error } {
+    match state.argument(2) {
+        .Table(id) => id
+        .Nil if state.argument_count() >= 2 => NO_TABLE
+        _ => fail state.argument_error(2, "nil or table expected")
+    }
+}
+
+/// `setmetatable(table, metatable)`
+priv fn State.set_metatable_of_table(mut state: State) fails { Error } {
+    let table = state.table(1)?
+    let new = state.metatable_argument()?
+    if !state.heap.metamethod(.Table(table), .Metatable).is_nil() { fail state.error("cannot change a protected metatable") }
+    state.heap.set_metatable(.Table(table), new)
+    state.give(.Table(table))
+}
+
+/// The most values that a library function gives at once.
+pub const MAX_RESULTS: f64 = 250_000.0
+
+/// `unpack(list, from, to)`
+pub fn State.unpack(mut state: State) fails { Error } {
+    let table = state.table(1)?
+    let from = if state.argument(2).is_nil() { 1.0 } else { std.f64.trunc(state.number(2)?) }
+    let length = state.heap.tables.items[table.index].length()
+    let to = if state.argument(3).is_nil() { length.to_f64() } else { std.f64.trunc(state.number(3)?) }
+    // As floats, these can't overflow, whatever the script asks for.
+    if to - from >= MAX_RESULTS { fail state.error("too many results to unpack") }
+    state.count_work(std.num.max(to - from, 0.0).to_u64())
+    // Count with whole numbers. For a float as large as 1e300, adding 1 changes nothing.
+    for i in 0..(to - from + 1.0).to_u64() {
+        let value = state.heap.get(table, .Number(from + i.to_f64()))
+        state.give(value)
+    }
+}
+
+/// `select("#", ...)` counts, and `select(n, ...)` gives all from number n on.
+priv fn State.select(mut state: State) fails { Error } {
+    let count = (state.argument_count() - std.num.min(state.argument_count(), 1)).to_i64()
+    if state.argument(1) is .Text(id) && state.heap.text_bytes(id) == b"#" {
+        state.give_number(count.to_f64())
+        return
+    }
+    let n = state.integer(1)?
+    // A negative number counts from the end.
+    let first = if n < 0 && n >= -count { count + n + 1 } else { n }
+    if first < 1 { fail state.argument_error(1, "index out of range") }
+    if first > count { return }
+    for i in first.to_u64()..=count.to_u64() { state.give(state.argument(i + 1)) }
+}
+
+// ---- Numbers ----
+
+/// `tonumber(value, base)`
+priv fn State.convert_to_number(mut state: State) fails { Error } {
+    let value = state.any(1)?
+    let base = state.integer_or(2, 10)?
+    if base == 10 {
+        let number = state.to_number(value)
+        state.give(if number is .Some(n) { .Number(n) } else { .Nil })
+        return
+    }
+    let id = state.text(1)?
+    if base < 2 || base > 36 { fail state.argument_error(2, "base out of range") }
+    state.count_work(state.heap.text_bytes(id).len())
+    let number = parse_digits(state.heap.text_bytes(id), base.to_f64())
+    state.give(if number is .Some(n) { .Number(n) } else { .Nil })
+}
+
+/// Reads whole numbers such as `ff` in base 16, with letters for the digits from 10 on. In base 16 there may be a
+/// `0x` in front.
+priv fn parse_digits(text: [u8], base: f64) -> Option<f64> {
+    let trimmed = without_spaces(text)
+    let is_negative = trimmed.starts_with("-")
+    let has_sign = is_negative || trimmed.starts_with("+")
+    let digits = if has_sign { trimmed[1..] } else { trimmed }
+    if base == 16.0 && (digits.starts_with("0x") || digits.starts_with("0X")) { digits = digits[2..] }
+    if digits.len() == 0 { return .None }
+    let total: f64 = 0.0
+    for letter in digits {
+        let digit = digit_value(letter)?
+        if digit.to_f64() >= base { return .None }
+        total = total * base + digit.to_f64()
+    }
+    .Some(if is_negative { -total } else { total })
+}
+
+// ---- Environments ----
+
+/// What the first argument of `getfenv` and `setfenv` means: a function, or a level of the call stack.
+@derive(Copy)
+priv enum EnvironmentOf {
+    Function(FunctionId)
+    /// `0`: where functions get their globals from that are loaded from now on.
+    Script
+    /// A function written in Blood. It has no environment of its own.
+    Native
+}
+
+priv fn State.environment_argument(mut state: State, fallback: Option<f64>) -> EnvironmentOf fails { Error } {
+    match state.argument(1) {
+        .Function(id) => return .Function(id)
+        .Native(_) => return .Native
+        _ => {}
+    }
+    let level = if state.argument(1).is_nil() && fallback is .Some(n) { n } else { std.f64.trunc(state.number(1)?) }
+    // Written like this, the test also refuses NaN.
+    if !(level >= 0.0) { fail state.argument_error(1, "level must be non-negative") }
+    if level == 0.0 { return .Script }
+    if level > state.thread.frames.len().to_f64() { fail state.argument_error(1, "invalid level") }
+    let frame = state.thread.frames[state.thread.frames.len() - level.to_u64()]
+    if frame.kind == .Script { .Function(frame.function) } else { .Native }
+}
+
+/// `getfenv(f)`: the table in which `f` looks for global variables.
+priv fn State.get_environment(mut state: State) fails { Error } {
+    match state.environment_argument(.Some(1.0))? {
+        .Function(id) => state.give(.Table(state.heap.functions.items[id.index].globals))
+        .Script | .Native => state.give(.Table(state.globals))
+    }
+}
+
+/// `setfenv(f, table)`
+priv fn State.set_environment(mut state: State) fails { Error } {
+    let table = state.table(2)?
+    match state.environment_argument(.None)? {
+        .Function(id) => {
+            state.heap.functions.items[id.index].globals = table
+            state.give(.Function(id))
+        }
+        .Script => state.globals = table
+        .Native => fail state.error("'setfenv' cannot change environment of given object")
+    }
+}
+
+// ---- Loading ----
+
+/// Compiles a text and gives the function, or nil and a message.
+pub fn State.give_loaded(mut state: State, source: TextId, name: TextId, globals: TableId) fails { Error } {
+    // Clones, because compiling adds texts to the heap that `source` is in.
+    let bytes = state.heap.text_bytes(source).to_vec()
+    let label = state.heap.text_str(name)
+    // Compiling takes far longer than copying: about a step for each byte.
+    state.count_work(bytes.len() * WORK_PER_STEP)
+    match (try state.load(bytes, label)) {
+        .Ok(function) => {
+            if function is .Function(id) { state.heap.functions.items[id.index].globals = globals }
+            state.give(function)
+        }
+        .Err(error) => {
+            if error.is_limit { fail error }
+            state.give(.Nil)
+            state.give(error.value)
+        }
+    }
+}
+
+// ---- Proxies ----
+
+/// `newproxy(true)`: an empty object with a metatable of its own. `newproxy(other)` shares the one of `other`, and
+/// `newproxy()` has none. In Lua 5.1 this is how a script gets a `__len` that `#` respects.
+priv fn State.new_proxy(mut state: State) fails { Error } {
+    let kind: u32 = match state.argument(1) {
+        .Nil | .Bool(false) => NO_KIND
+        .Bool(true) => {
+            let metatable = state.heap.new_table()
+            state.heap.kind_metatables.push(metatable)
+            let new = (state.heap.kind_metatables.len() - 1).to_u32()
+            state.heap.proxy_kinds.push(new)
+            new
+        }
+        // Not for the objects of the host: a script could make up one that doesn't exist.
+        .Object(other) if state.heap.proxy_kinds.contains(other.kind) => other.kind
+        _ => fail state.argument_error(1, "boolean or proxy expected")
+    }
+    state.heap.proxies = state.heap.proxies.wrapping_add(1)
+    state.give(.Object(Object { kind, id: state.heap.proxies }))
+}
+
+// ---- Garbage ----
+
+priv fn State.collect_garbage(mut state: State) fails { Error } {
+    let option = if state.argument(1).is_nil() { state.heap.text("collect") } else { state.text(1)? }
+    let word = state.heap.text_str(option)
+    match word {
+        "collect" => { state.forget_unused_registers(); state.collect(); state.give_number(0.0) }
+        "count" => state.give_number(state.heap.bytes.to_f64() / 1024.0)
+        "step" => { state.collect(); state.give(.Bool(true)) }
+        "stop" => { state.collector_stopped = true; state.give_number(0.0) }
+        "restart" => { state.collector_stopped = false; state.give_number(0.0) }
+        // They tune a collector that works in small steps. Ours doesn't.
+        "setpause" | "setstepmul" => state.give_number(200.0)
+        _ => fail state.argument_error(1, "invalid option '$word'")
+    }
+}
+
+/// The registers above a call belong to nobody: the function could have used them itself. But they may still hold
+/// tables that the script has done with. A script that asks for a collection may look at what is left afterwards.
+priv fn State.forget_unused_registers(mut state: State) {
+    if state.register_of_call() is .None { return }
+    let end = state.call.first.to_u64() + state.argument_count()
+    for i in end..state.thread.used() { state.thread.stack[i] = .Nil }
+}
+
+// ---- Values as text ----
+
+/// How `tostring` shows a value, without metamethods.
+pub fn Heap.show(mut heap: Heap, v: Value) -> Value {
+    if v is .Text(_) { return v }
+    let bytes = std.bytes.Bytes.new()
+    heap.push_shown(v, mut bytes)
+    heap.text_value(bytes)
+}
+
+/// The same at the end of `out`, without making a text of it.
+pub fn Heap.push_shown(heap: Heap, v: Value, mut out: std.bytes.Bytes) {
+    match v {
+        .Nil => out.push_str("nil")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Number(n) => push_number(mut out, n)
+        .Text(id) => out.push_bytes(heap.text_bytes(id))
+        // Real Lua shows the address in memory. Here the id does the same job: it tells two tables apart.
+        .Table(id) => push_address(mut out, "table", id.index)
+        .Function(id) => push_address(mut out, "function", id.index)
+        .Native(id) => push_address(mut out, "function: builtin", id.index)
+        .Coroutine(id) => push_address(mut out, "thread", id.index)
+        .Object(object) => push_address(mut out, "userdata", object.id)
+        .Cell(id) => push_address(mut out, "variable", id.index)
+    }
+}
+
+/// `table: 0x0000002a`
+priv fn push_address(mut out: std.bytes.Bytes, kind: str, id: u32) {
+    out.push_str("$kind: 0x")
+    out.push_hex(id.to_u64(), 8, .Lower)
+}

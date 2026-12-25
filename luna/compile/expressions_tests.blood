@@ -1,0 +1,311 @@
+/// Tests of expressions, calls and constructors. Each one shows a bit of Lua and the instructions it
+/// becomes. `r2` is register 2, a register with a local variable goes by its name.
+namespace luna
+
+/// Compiles a script and checks the instructions of its main function.
+priv fn expect_code(source: str, expected: str) fails { SyntaxError } { expect_inner_code(source, 0, expected)? }
+
+/// The same for function number `which` inside the main function, counted from 1.
+priv fn expect_inner_code(source: str, which: u64, expected: str) fails { SyntaxError } {
+    let heap = Heap.new(0)
+    let prototypes: Pool<Prototype> = Pool {}
+    let main = compile(parse(source, "test.lua")?, "test.lua", mut heap, mut prototypes)?
+    let id = if which == 0 { main } else { prototypes.items[main.index].functions[which - 1] }
+    let prototype: view Prototype = prototypes.items[id.index]
+    let lines: Vec<str> = []
+    for at in 0..prototype.code.len() {
+        lines.push("$at ${instruction_name(prototype.code[at])}: ${meaning(heap, prototypes, prototype, at)}")
+    }
+    assert std.text.join(lines, "\n") == expected.trim()
+}
+
+// `a` and `b` aren't copied, and the sum goes straight to `a`.
+test "operands are used where they are" {
+    expect_code("""
+        local a, b = 1, 2
+        a = a + b * 2
+        """, """
+        0 LoadConstant: r0 = 1
+        1 LoadConstant: b = 2
+        2 MultiplyConstant: r2 = b * 2
+        3 Add: a = a + r2
+        4 Return: return
+        """)?
+}
+
+test "scratch registers are used again" {
+    expect_code("""
+        local a, b
+        return (a + b) * (a - b) / 2
+        """, """
+        0 LoadNil: a, b = nil
+        1 Add: r2 = a + b
+        2 Subtract: r3 = a - b
+        3 Multiply: r2 = r2 * r3
+        4 DivideConstant: r2 = r2 / 2
+        5 Return: return r2
+        6 Return: return
+        """)?
+}
+
+// A table with `__sub` can see which side it's on, so `1 - a` has to load the 1. Some operators, such
+// as `^`, have no form with a constant.
+test "numbers go in the instruction only on the right" {
+    expect_code("""
+        local a
+        return a - 1, 1 - a, a ^ 2
+        """, """
+        0 LoadNil: a = nil
+        1 SubtractConstant: r1 = a - 1
+        2 LoadConstant: r3 = 1
+        3 Subtract: r2 = r3 - a
+        4 LoadConstant: r4 = 2
+        5 Power: r3 = a ^ r4
+        6 Return: return r1, r2, r3
+        7 Return: return
+        """)?
+}
+
+// But not a division by zero, as in Lua 5.1.
+test "sums of numbers are done while compiling" {
+    expect_code("""
+        return 2 * 3 + 4, -(2 ^ 3), 1 / 0, -0, not nil
+        """, """
+        0 LoadConstant: r0 = 10
+        1 LoadConstant: r1 = -8
+        2 LoadConstant: r3 = 1
+        3 DivideConstant: r2 = r3 / 0
+        4 LoadConstant: r3 = -0
+        5 LoadBool: r4 = true
+        6 Return: return r0, r1, r2, r3, r4
+        7 Return: return
+        """)?
+}
+
+// `a + 1 + 2` is `(a + 1) + 2`.
+test "constants are folded only from the left" {
+    expect_code("""
+        local a
+        return a + 1 + 2, 1 + 2 + a
+        """, """
+        0 LoadNil: a = nil
+        1 AddConstant: r1 = a + 1
+        2 AddConstant: r1 = r1 + 2
+        3 LoadConstant: r3 = 3
+        4 Add: r2 = r3 + a
+        5 Return: return r1, r2
+        6 Return: return
+        """)?
+}
+
+test "a constant is stored once" {
+    expect_code("""
+        local a, b, c = "x", "x", 1
+        c = c + 1
+        """, """
+        0 LoadConstant: r0 = "x"
+        1 LoadConstant: r1 = "x"
+        2 LoadConstant: c = 1
+        3 AddConstant: c = c + 1
+        4 Return: return
+        """)?
+}
+
+// The table can't be made in `a`, since `a` is still needed.
+test "a table is made aside if its variable is still needed" {
+    expect_code("""
+        local a = 1
+        a = {a, a}
+        """, """
+        0 LoadConstant: a = 1
+        1 NewTable: r1 = {}
+        2 Move: r2 = a
+        3 Move: r3 = a
+        4 SetList: r1[1] to r1[2] = r2, r3
+        5 Move: a = r1
+        6 Return: return
+        """)?
+}
+
+test "joining texts is one instruction" {
+    expect_code("""
+        local a, b
+        a = a .. "-" .. b .. "."
+        """, """
+        0 LoadNil: a, b = nil
+        1 Move: r2 = a
+        2 LoadConstant: r3 = "-"
+        3 Move: r4 = b
+        4 LoadConstant: r5 = "."
+        5 Concat: a = r2 .. r3 .. r4 .. r5
+        6 Return: return
+        """)?
+}
+
+test "names, small numbers and other keys each have their own instruction" {
+    expect_code("""
+        local t, i
+        t.name = t[i]
+        t["two words"] = t[1].x
+        t[2] = i
+        t[i] = true
+        """, """
+        0 LoadNil: t, i = nil
+        1 GetIndex: r2 = t[i]
+        2 SetField: t.name = r2
+        3 GetItem: r2 = t[1]
+        4 GetField: r2 = r2.x
+        5 SetField: t["two words"] = r2
+        6 SetItem: t[2] = i
+        7 SetIndexConstant: t[i] = true
+        8 Return: return
+        """)?
+}
+
+test "only whole numbers from 1 to 65535 are items" {
+    expect_code("""
+        local t
+        return t[65535], t[0], t[1.5], t[65536]
+        """, """
+        0 LoadNil: t = nil
+        1 GetItem: r1 = t[65535]
+        2 LoadConstant: r3 = 0
+        3 GetIndex: r2 = t[r3]
+        4 LoadConstant: r4 = 1.5
+        5 GetIndex: r3 = t[r4]
+        6 LoadConstant: r5 = 65536
+        7 GetIndex: r4 = t[r5]
+        8 Return: return r1, r2, r3, r4
+        9 Return: return
+        """)?
+}
+
+test "a method call looks up the method and passes the object" {
+    expect_code("""
+        local t
+        t:move(1):draw()
+        """, """
+        0 LoadNil: t = nil
+        1 GetMethod: r1, r2 = t.move, t
+        2 LoadConstant: r3 = 1
+        3 Call: r1 = r1(r2, r3)
+        4 GetMethod: r1, r2 = r1.draw, r1
+        5 Call: r1(r2)
+        6 Return: return
+        """)?
+}
+
+test "a text has methods too" {
+    expect_code("""
+        return ("x"):rep(3)
+        """, """
+        0 LoadConstant: r0 = "x"
+        1 GetMethod: r0, r1 = r0.rep, r0
+        2 LoadConstant: r2 = 3
+        3 TailCall: return r0(r1, r2)
+        4 Return: return
+        """)?
+}
+
+// Only the last call gives all its results, and none if it is in parentheses.
+test "the last argument can stand for many" {
+    expect_code("""
+        f(1, g(), h())
+        f((h()))
+        """, """
+        0 GetGlobal: r0 = global f
+        1 LoadConstant: r1 = 1
+        2 GetGlobal: r2 = global g
+        3 Call: r2 = r2()
+        4 GetGlobal: r3 = global h
+        5 Call: r3 and up = r3()
+        6 Call: r0(r1 and up)
+        7 GetGlobal: r0 = global f
+        8 GetGlobal: r1 = global h
+        9 Call: r1 = r1()
+        10 Call: r0(r1)
+        11 Return: return
+        """)?
+}
+
+test "three dots give one value, some values or all" {
+    expect_code("""
+        local a, b = ...
+        f(..., ...)
+        return (...)
+        """, """
+        0 Varargs: a, b = ...
+        1 GetGlobal: r2 = global f
+        2 Varargs: r3 = ...
+        3 Varargs: r4 and up = ...
+        4 Call: r2(r3 and up)
+        5 Varargs: r2 = ...
+        6 Return: return r2
+        7 Return: return
+        """)?
+}
+
+// The instruction after it is never reached. Every function ends with a `Return`.
+test "a returned call is a tail call" {
+    expect_inner_code("""
+        function f(n) return f(n - 1) end
+        function g(n) return (g(n - 1)) end
+        """, 1, """
+        0 GetGlobal: r1 = global f
+        1 SubtractConstant: r2 = n - 1
+        2 TailCall: return r1(r2)
+        3 Return: return
+        """)?
+}
+
+test "parentheses prevent a tail call" {
+    expect_inner_code("""
+        function f(n) return f(n - 1) end
+        function g(n) return (g(n - 1)) end
+        """, 2, """
+        0 GetGlobal: r1 = global g
+        1 SubtractConstant: r2 = n - 1
+        2 Call: r1 = r1(r2)
+        3 Return: return r1
+        4 Return: return
+        """)?
+}
+
+test "a constructor stores list items together and fields one by one" {
+    expect_code("""
+        local t = {10, 20, x = 30, [f] = 40, f()}
+        """, """
+        0 NewTable: r0 = {}
+        1 LoadConstant: r1 = 10
+        2 LoadConstant: r2 = 20
+        3 LoadConstant: r3 = 30
+        4 SetField: r0.x = r3
+        5 GetGlobal: r3 = global f
+        6 SetIndexConstant: r0[r3] = 40
+        7 GetGlobal: r3 = global f
+        8 Call: r3 and up = r3()
+        9 SetList: r0[1] and up = r1 and up
+        10 Return: return
+        """)?
+}
+
+// Lua 5.1 answers 3 here, not 2. A shared variable is only read when the call is done.
+test "the operand on the left is read last if it is shared" {
+    expect_code("""
+        local x = 1
+        local function f() x = 2 return 1 end
+        return x + f(), x + 1
+        """, """
+        0 LoadConstant: x = 1
+        1 NewCell: x moves to a new cell
+        2 MakeClosure: f = function f
+        3 Move: r3 = f
+        4 Call: r3 = r3()
+        5 GetCell: r4 = x, from its cell
+        6 Add: r2 = r4 + r3
+        7 GetCell: r4 = x, from its cell
+        8 AddConstant: r3 = r4 + 1
+        9 Return: return r2, r3
+        10 Return: return
+        """)?
+}

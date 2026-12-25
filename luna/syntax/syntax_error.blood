@@ -1,0 +1,59 @@
+/// What goes wrong in a script before it runs, in the words of real Lua:
+///
+///     game.lua:9: 'end' expected (to close 'if' at line 3) near '<eof>'
+///     ^chunk   ^line                                            ^the token where it went wrong
+///
+/// Programs depend on these words. A prompt that lets you type a script line by line, for example,
+/// asks for another line if the message ends in `near '<eof>'`: the script isn't wrong, only
+/// unfinished.
+namespace luna
+
+pub struct SyntaxError {
+    /// The whole message, with the chunk and the line.
+    pub message: str
+}
+
+/// `near` is the text of the token where it went wrong, or `.None` to leave that part out.
+pub fn syntax_error(chunk: str, line: u32, problem: str, near: Option<str>) -> SyntaxError {
+    match near {
+        .Some(token) => SyntaxError { message: "$chunk:$line: $problem near '$token'" }
+        .None => SyntaxError { message: "$chunk:$line: $problem" }
+    }
+}
+
+/// The most bytes that Lua allows for a label, with a zero at the end that only C needs.
+priv const LABEL_SIZE: u64 = 60
+/// The room for `[string "`, `..."]`, that zero and two spaces, as Lua counts it.
+priv const TEXT_FRAME_SIZE: u64 = 17
+/// The room for `...`, two quotes, two spaces and that zero, as Lua counts it.
+priv const FILE_FRAME_SIZE: u64 = 8
+
+/// Turns the name of a chunk into the short label that error messages start with.
+///
+///     @game.lua       game.lua             a file; if it's too long, `...` and the end of it
+///     =stdin          stdin                a label that is shown as it is
+///     x = 1           [string "x = 1"]     anything else is source text; `...` if there is more
+pub fn chunk_label(name: str) -> str {
+    let bytes: [u8] = name
+    if name.starts_with("=") {
+        return std.text.from_utf8_lossy(first_bytes(bytes[1..], LABEL_SIZE - 1))
+    }
+    if name.starts_with("@") {
+        let path = bytes[1..]
+        let room = LABEL_SIZE - FILE_FRAME_SIZE
+        if path.len() <= room { return std.text.from_utf8_lossy(path) }
+        let end = std.text.from_utf8_lossy(path[path.len() - room..])
+        return "...$end"
+    }
+    let line_end = std.bytes.find_any2(bytes, '\n', '\r') ?? bytes.len()
+    let shown = first_bytes(bytes[..line_end], LABEL_SIZE - TEXT_FRAME_SIZE)
+    let dots = if shown.len() < bytes.len() { "..." } else { "" }
+    let text = std.text.from_utf8_lossy(shown)
+    "[string \"$text$dots\"]"
+}
+
+/// At most `limit` bytes. This may cut a character of several bytes in half; what is left of it
+/// is shown as a replacement character.
+priv fn first_bytes(bytes: [u8], limit: u64) -> [u8] {
+    if bytes.len() <= limit { bytes } else { bytes[..limit] }
+}

@@ -1,0 +1,85 @@
+/// `string.format("%-5s|%05.1f", "orc", 2.5)`: texts and numbers in a given form.
+///
+/// This walks over the format and fetches an argument for each directive:
+///
+///     hp: %5.1f of %d
+///     ----^^^^^----^^
+///     copied       copied
+///         argument 2  argument 3
+///
+/// `format_number.blood` knows what the directives mean and carries them out.
+///
+/// `%s` accepts any value, and shows it as `tostring` does. If that needs a `__tostring` of the script,
+/// `State.format` can't do it alone. Then `format_calling` does, which has the `Vm`; see `callback.blood`.
+namespace luna
+
+/// Gives the text and answers `.None`. Or answers the number of an argument whose `__tostring` has to be
+/// called first.
+pub fn State.format(mut state: State) -> Option<u64> fails { Error } {
+    let format = state.text(1)?
+    let length = state.heap.text_bytes(format).len()
+    let out = std.bytes.Bytes.new()
+    let argument: u64 = 1
+    let position: u64 = 0
+    loop {
+        let bytes = state.heap.text_bytes(format)
+        let percent = std.bytes.find_byte(bytes, position, length, '%')
+        out.push_bytes(bytes[position..percent])
+        if percent == length { break }
+        if percent + 1 < length && bytes[percent + 1] == '%' {
+            out.push_byte('%')
+            position = percent + 2
+            continue
+        }
+        let spec = parse_format_spec(bytes, percent + 1) catch {
+            FormatError { message } => fail Error { value: .Text(state.with_position(message)) }
+        }
+        position = spec.end
+        argument += 1
+        if argument > state.argument_count() { fail state.argument_error(argument, "no value") }
+        match spec.conversion {
+            .Text => {
+                let value = state.argument(argument)
+                if !(value is .Text(_)) && !state.heap.metamethod(value, .ToString).is_nil() {
+                    // After the call it all starts again.
+                    state.count_work(out.len() + position)
+                    return .Some(argument)
+                }
+                state.push_shown_in_form(mut out, spec, value)?
+            }
+            .Quoted => {
+                let id = state.text(argument)?
+                state.check_room(out.len() + state.heap.text_bytes(id).len())?
+                push_quoted(mut out, state.heap.text_bytes(id))
+            }
+            _ => push_formatted_number(mut out, spec, state.number(argument)?)
+        }
+    }
+    state.give_text(out)
+    .None
+}
+
+/// `%s`
+priv fn State.push_shown_in_form(
+    mut state: State, mut out: std.bytes.Bytes, spec: FormatSpec, value: Value
+) fails { Error } {
+    if value is .Text(id) {
+        state.check_room(out.len() + state.heap.text_bytes(id).len())?
+        push_formatted_text(mut out, spec, state.heap.text_bytes(id))
+        return
+    }
+    let shown = std.bytes.Bytes.new()
+    state.heap.push_shown(value, mut shown)
+    push_formatted_text(mut out, spec, shown)
+}
+
+/// The same for arguments with a `__tostring`. Each time that `State.format` finds one, this puts the text in the
+/// place of the argument, and starts again.
+pub fn format_calling<World>(mut vm: Vm<World>) fails { Error } {
+    while vm.state.format()? is .Some(argument) {
+        let shown = vm.to_text(vm.state.argument(argument))?
+        // It may be a number, but a text ends the search for sure: we never ask those for their `__tostring`.
+        let text = vm.state.heap.show(shown)
+        vm.state.set_argument(argument, text)
+    }
+}

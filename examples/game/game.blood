@@ -1,0 +1,94 @@
+/// A tiny game. Blood keeps the characters and the rules, and a script decides what enemies do.
+///
+///     blood run examples.game.main
+///
+/// The new ideas here:
+///   - `World` is everything that scripts may touch. The `Vm` owns it, and the game finds it in `vm.world`.
+///   - `vm.register` gives scripts a function, and `vm.method` gives objects a method.
+///   - A script never gets a character itself, only a `luna.Object`: a kind and a number. The number is the
+///     position in `World.characters`.
+namespace examples.game
+
+struct Character { name: str, hp: f64, position: f64 }
+
+struct World {
+    characters: Vec<Character> = []
+    /// Which kind of `luna.Object` characters are; `new_kind` tells us.
+    kind: u32 = 0
+}
+
+const HERO: u32 = 0
+
+/// A derived function: the compiler writes the code that reads `kind` and `position` from the script.
+/// Its first parameter is always the world.
+@derive(luna.Function)
+fn spawn(mut world: World, kind: str, position: f64) fails { luna.Wrong } {
+    let hp: f64 = match kind {
+        "orc" => 20.0
+        "archer" => 12.0
+        _ => fail luna.Wrong { text: "there are no enemies of kind '$kind'" }
+    }
+    world.characters.push(Character { name: kind.clone(), hp, position })
+}
+
+/// Gives scripts what they need. Everything else in the game is out of their reach.
+fn give_functions(mut vm: luna.Vm<World>) {
+    vm.register("spawn", Function_for_spawn)
+
+    // Without the derive, a function gets the `Vm` and reads its arguments itself. It has to do that for
+    // objects, whose number it has to look up. `try { .. }` collects what goes wrong inside.
+    vm.register("say") { mut vm => try {
+        let speaker = vm.object_arg(1, vm.world.kind)?
+        let text: str = vm.arg(2)?
+        vm.state.output.push_str("  ${vm.world.characters[speaker].name}: $text\n")
+    } }
+
+    let character = vm.new_kind("Character")
+    vm.world.kind = character
+    vm.method(character, "hp") { mut vm => try {
+        let id = vm.this()?
+        vm.give(vm.world.characters[id].hp)?
+    } }
+    vm.method(character, "hurt") { mut vm => try {
+        let id = vm.this()?
+        vm.world.characters[id].hp -= vm.arg(2)?
+    } }
+    vm.method(character, "move") { mut vm => try {
+        let id = vm.this()?
+        vm.world.characters[id].position += vm.arg(2)?
+    } }
+    vm.method(character, "distance") { mut vm => try {
+        let (me, other) = (vm.this()?, vm.object_arg(2, vm.world.kind)?)
+        vm.give(std.f64.abs(vm.world.characters[me].position - vm.world.characters[other].position))?
+    } }
+}
+
+/// One turn: the hero strikes the nearest enemy, and then the script decides for each enemy.
+fn play_turn(mut vm: luna.Vm<World>) fails { luna.Error } {
+    for i in 1..vm.world.characters.len() {
+        let hero = vm.world.characters[HERO].position
+        if vm.world.characters[i].position - hero <= 1.0 { vm.world.characters[i].hp -= 6.0; break }
+    }
+    let kind = vm.world.kind
+    for i in 1..vm.world.characters.len() {
+        let name = vm.world.characters[i].name.clone()
+        let (enemy, hero) = (luna.Object { kind, id: i.to_u32() }, luna.Object { kind, id: HERO })
+        let _: () = vm.call("on_turn", (name, enemy, hero))?
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, luna.Error } {
+    let hero = Character { name: "hero", hp: 40.0, position: 0.0 }
+    let vm = luna.Vm.new(World { characters: [hero] })
+    give_functions(mut vm)
+
+    let path = "examples/game/enemies.lua"
+    vm.run(std.sys.Fs.read(path)?, path)?
+
+    for turn in 1..=7 {
+        // A mistake in a script shouldn't end the game. Show it, and go on without that turn.
+        try { play_turn(mut vm)? } catch { error => std.sys.Stdio.eprintln("${vm.explain(error)}\n${vm.traceback()}") }
+        std.sys.Stdio.write_out("turn $turn\n${vm.take_output()}")?
+        for c in vm.world.characters { std.sys.Stdio.write_out("  ${c.name} has ${c.hp} hp at ${c.position}\n")? }
+    }
+}

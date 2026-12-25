@@ -1,0 +1,182 @@
+/// Tests for `limits.blood`: a script can't do more than it may, and the `Vm` still works after it tried.
+namespace luna
+
+fn with_limits(limits: Limits) -> Vm<()> { Vm.with_options((), Options { limits }) }
+
+test "pcall can't catch the end of the steps" {
+    let vm = with_limits(Limits { steps: 5000 })
+    with_coroutines(mut vm)
+    let scripts: Vec<str> = [
+        "while true do end"
+        "for i = 1, 1e300 do end"
+        "local function f() return f() end f()"
+        "while true do pcall(function() while true do end end) end"
+        "xpcall(function() while true do end end, function() while true do end end)"
+        "coroutine.wrap(function() while true do pcall(coroutine.yield) end end)() while true do end"
+        "local co = coroutine.create(function() while true do end end) coroutine.resume(co) while true do end"
+        "print(setmetatable({}, { __tostring = function() while true do end end }))"
+    ]
+    for script in scripts {
+        let result = try vm.run(script, "a.lua")
+        let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
+        std.r#test.assert_eq(script, vm.explain(error), "a.lua:1: too many steps")
+        assert error.is_limit
+        assert_at_rest(vm)
+        // Each call gets the whole budget again.
+        vm.run("for i = 1, 4000 do end x = 1", "b.lua")?
+    }
+}
+
+test "a nested call uses the budget of the outer one" {
+    let vm = with_limits(Limits { steps: 3000 })
+    vm.register("twice") { mut vm => try {
+        for _ in 0..2 { let _: () = vm.call_value(vm.state.argument(1), ())? }
+    } }
+    vm.run("twice(function() for i = 1, 1000 do end end)", "a.lua")?
+    let result = try vm.run("twice(function() for i = 1, 2000 do end end)", "a.lua")
+    std.r#test.assert_eq("message", message_of(mut vm, move result), "a.lua:1: too many steps")
+}
+
+// One call of these does as much as millions of turns of a loop, so the call alone can't be all that counts.
+test "long work of library functions counts as steps" {
+    let vm = with_limits(Limits { steps: 200_000 })
+    let scripts: Vec<str> = [
+        // Patterns with more ways to match than anybody can wait for.
+        "('a'):rep(30):find(('a?'):rep(30) .. ('a'):rep(30) .. 'b')"
+        "('a'):rep(3000):match('.-.-.-.-b')"
+        "('a'):rep(3000):gsub('a*a*a*a*b', '')"
+        "for _ in ('a'):rep(3000):gmatch('a*a*a*a*b') do end"
+        "('('):rep(100000):find('%b()')"
+        // One long text or list, again and again.
+        "local s = ('x'):rep(1000000) while true do local t = s .. 'y' end"
+        "local a, b = ('x'):rep(1000000) .. 1, ('x'):rep(1000000) .. 2 while true do local less = a < b end"
+        "local s = (' '):rep(1000000) .. '1' while true do local n = s + 1 end"
+        "local s = ('x'):rep(1000000) while true do s:reverse() end"
+        "local t = {} for i = 1, 100000 do t[i] = i end while true do table.insert(t, 1, 0) table.remove(t, 1) end"
+        "table.move({}, 1, 1e8, 2)"
+        "local t = {} for i = 1, 100000 do t[i] = i end while true do table.sort(t) end"
+        "local t = {} for i = 1, 100000 do t['k' .. i] = 1 end for k in pairs(t) do t[k] = nil end while true do next(t) end"
+        "while true do loadstring(('x = 1 '):rep(1000)) end"
+        "while true do collectgarbage() end"
+        // Functions that call each other without a loop.
+        "local s = ('x'):rep(10000) local t = {} for i = 1, 100 do t[i] = 100 - i end table.sort(t, function() s:gsub('x', tostring) end)"
+    ]
+    for script in scripts {
+        let result = try vm.run(script, "a.lua")
+        let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
+        if !error.is_limit { std.r#test.assert_eq(script, vm.explain(error), "a limit") }
+        assert_at_rest(vm)
+    }
+}
+
+test "ordinary work costs few steps" {
+    let vm = with_limits(Limits { steps: 5000 })
+    vm.run("""
+        local words = {}
+        for word in ("the quick brown fox "):rep(200):gmatch("%a+") do words[#words + 1] = word:upper() end
+        table.sort(words)
+        assert(#words == 800 and #table.concat(words, " ") == 4000 - 1 - 800 + 800)
+        """, "a.lua")?
+}
+
+test "pcall can't catch the end of the memory" {
+    let vm = with_limits(Limits { memory: 400_000 })
+    let scripts: Vec<str> = [
+        "local t = {} while true do t[#t + 1] = {} end"
+        "local t = {} pcall(function() while true do t[#t + 1] = {} end end) while true do t[#t + 1] = {} end"
+        "local s = 'x' while true do s = s .. s end"
+        "local t = {} for i = 1, 100 do t[i] = '' end table.concat(t, ('x'):rep(100000))"
+    ]
+    for script in scripts {
+        let result = try vm.run(script, "a.lua")
+        let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
+        std.r#test.assert_eq(script, vm.explain(error), "not enough memory")
+        assert error.is_limit
+        assert_at_rest(vm)
+        let again = try vm.run("local t = {} for i = 1, 1000 do t[i] = i end", "b.lua")
+        std.r#test.assert_eq(script, message_of(mut vm, move again), "no error")
+    }
+}
+
+// These make something large in Blood, before the heap knows about it.
+test "library functions ask for room first" {
+    let vm = with_limits(Limits { memory: 2_000_000 })
+    let scripts: Vec<str> = [
+        "('x'):rep(1e9)"
+        "('x'):rep(100, ('y'):rep(1000000))"
+        "local t = {} for i = 1, 1000 do t[i] = '' end table.concat(t, ('x'):rep(500000))"
+        "local s = ('x'):rep(500000) print(s, s, s, s, s, s, s, s, s, s)"
+        "string.format(('%s'):rep(90), ('x'):rep(500000):gsub('x', 'x'))"
+        "local function grow(s) return (s:gsub('$', function() return grow(s .. s) end)) end grow('x')"
+        // The syntax tree of a script is much larger than its text.
+        "loadstring(('a=1 '):rep(400000))"
+    ]
+    for script in scripts {
+        let result = try vm.run(script, "a.lua")
+        let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
+        let message = vm.explain(error)
+        if !error.is_limit && !message.contains("bad argument") { std.r#test.assert_eq(script, message, "a limit") }
+        assert_at_rest(vm)
+        assert vm.state.held == 0
+        vm.run("x = 1", "b.lua")?
+    }
+}
+
+test "output that nobody takes counts too" {
+    let vm = with_limits(Limits { memory: 100_000 })
+    let result = try vm.run("while true do print('and on it goes') end", "a.lua")
+    assert message_of(mut vm, move result) == "not enough memory"
+}
+
+test "a deep recursion is an error that pcall can catch" {
+    let vm = with_limits(Limits { depth: 100 })
+    vm.run("local function f() return 1 + f() end ok, problem = pcall(f)", "a.lua")?
+    let problem: str = vm.global("problem")?
+    std.r#test.assert_eq("problem", problem, "a.lua:1: stack overflow")
+    assert_at_rest(vm)
+}
+
+test "library functions can't call each other forever" {
+    let vm = Vm.new(())
+    vm.run("""
+        local many = {}
+        for i = 1, 100000 do many[i] = pcall end
+        assert(pcall(unpack(many, 1, 10)))
+        print(select("#", pcall(unpack(many))))
+        for i = 1, 100000 do many[i] = coroutine.wrap(pcall) end
+        pcall(unpack(many))
+        """, "a.lua")?
+    assert_at_rest(vm)
+    assert vm.state.control_depth == 0
+}
+
+/// Calls its argument. Blood's own stack grows with each level.
+fn deeper(mut vm: Vm<Counter>) -> Result<(), Error> {
+    try {
+        vm.world.count = std.num.max(vm.world.count, vm.nesting)
+        let _: () = vm.call_value(vm.state.argument(1), "a")?
+    }
+}
+
+test "Blood and Lua can't call each other forever" {
+    // This runs without optimization, where each level takes the most of Blood's stack.
+    let vm = Vm.with_options(Counter {}, Options { limits: Limits { nesting: 1_000_000 } })
+    with_coroutines(mut vm)
+    vm.register("deeper", deeper)
+    let recursions: Vec<str> = [
+        "local function f() deeper(f) end f()"
+        "local t t = setmetatable({}, { __tostring = function() return tostring(1), print(t) end }) print(t)"
+        "local function f() local co = coroutine.create(function() deeper(f) end) local ok, m = coroutine.resume(co) if not ok then error(m, 0) end end f()"
+        // The parser is another function that calls itself. Here it does so on top of everything else.
+        "local source = '1' for i = 1, 150 do source = '(' .. source .. ')' end local function f() assert(loadstring('return ' .. source)) deeper(f) end f()"
+    ]
+    for script in recursions {
+        vm.world.count = 0
+        let result = try vm.run(script, "a.lua")
+        let message = message_of(mut vm, move result)
+        if !message.contains("stack overflow") { std.r#test.assert_eq(script, message, "stack overflow") }
+        assert_at_rest(vm)
+        vm.run("x = 1", "b.lua")?
+    }
+    assert vm.world.count == MAX_NESTING
+}

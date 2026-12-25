@@ -1,0 +1,65 @@
+/// Where objects of one kind live.
+///
+/// Blood has no garbage collector and gives every value one owner. Lua values refer to each other
+/// freely, in circles too. The two fit together by giving everything to one owner, a `Pool`, and
+/// letting Lua values hold only the position of an object in it, its id.
+///
+///     items:   [ table ][ table ][ (free) ][ table ]
+///     marks:     White    White     Free     White
+///     free:    [ 2 ]                                  the next `add` uses 2 again
+///
+/// A wrong id could name the wrong object, but never memory that isn't ours.
+namespace luna
+
+/// `<T>` makes this one definition work for tables, closures, texts and so on, as `Pool<Table>`.
+pub struct Pool<T> {
+    pub items: Vec<T> = []
+    /// One mark for each item. The garbage collector uses them; see `collect.blood`.
+    pub marks: Vec<Mark> = []
+    /// The ids that can be used again.
+    priv free: Vec<u32> = []
+}
+
+@derive(Copy, Eq)
+pub enum Mark {
+    /// Nothing lives here.
+    Free
+    /// Not reached by the current collection (yet).
+    White
+    /// Reached: the script can still use the object.
+    Black
+}
+
+/// Stores `item` and answers its id. `move` says that the pool becomes the owner.
+@inline
+pub fn Pool.add<T>(mut pool: Pool<T>, move item: T) -> u32 {
+    let spare = pool.free.len()
+    if spare > 0 {
+        let id = pool.free[spare - 1]
+        pool.free.truncate(spare - 1)
+        pool.items[id] = move item
+        pool.marks[id] = .White
+        return id
+    }
+    pool.items.push(move item)
+    pool.marks.push(.White)
+    (pool.items.len() - 1).to_u32()
+}
+
+/// Whether object `id` was reached by this collection. If so it's made ready for the next one.
+@inline
+pub fn Pool.keep<T>(mut pool: Pool<T>, id: u64) -> bool {
+    if pool.marks[id] != .Black { return false }
+    pool.marks[id] = .White
+    true
+}
+
+/// Puts `empty` in the place of object `id`, which frees its memory, and lets the id be used again.
+pub fn Pool.release<T>(mut pool: Pool<T>, id: u64, move empty: T) {
+    pool.items[id] = move empty
+    pool.marks[id] = .Free
+    pool.free.push(id.to_u32())
+}
+
+/// How many objects live here.
+pub fn Pool.count<T>(pool: Pool<T>) -> u64 { pool.items.len() - pool.free.len() }

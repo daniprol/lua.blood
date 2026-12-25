@@ -1,0 +1,16 @@
+/// The smallest program that runs Lua:
+///
+///     blood run examples.hello.main
+///
+/// If you have never seen Blood: a program starts at `main`. `needs` says what it uses of the outside world,
+/// here the screen, and `fails` which errors it may end with. The `?` after a call means "if this fails, so
+/// do I".
+namespace examples.hello
+
+pub fn main() needs { std.sys.Stdio } fails { luna.Error, std.sys.IoError } {
+    // Every script runs in a `Vm`. The `()` means that we have nothing of our own for scripts to use.
+    let vm = luna.Vm.new(())
+    vm.run("print('Hello from ' .. _VERSION)", "hello.lua")?
+    // `print` in a script doesn't write to the screen by itself. The program decides what to do with it.
+    std.sys.Stdio.write_out(vm.take_output())?
+}

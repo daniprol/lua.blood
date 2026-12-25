@@ -1,0 +1,204 @@
+/// The library `utf8`, from Lua 5.3, for texts that are Unicode.
+///
+/// A Lua text is only bytes. In UTF-8 a character takes one to four of them:
+///
+///     "a"     61                1 byte    0xxxxxxx
+///     "é"     C3 A9             2 bytes   110xxxxx 10xxxxxx
+///     "€"     E2 82 AC          3 bytes   1110xxxx 10xxxxxx 10xxxxxx
+///     "😀"    F0 9F 98 80       4 bytes   11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
+///
+/// The first byte says how many follow, and all that follow start with the bits 10. The bits marked `x`, put
+/// together, are the number of the character. So `#"é"` is 2, and `utf8.len("é")` is 1.
+///
+/// Positions in a text are positions of bytes here too, so they work together with the library `string`.
+namespace luna
+
+@derive(Copy, Eq)
+pub enum Utf8Function {
+    Char, Codepoint, Codes, Len, Offset
+    /// What `codes` answers: it finds the next character for a `for` loop.
+    NextCode
+}
+
+pub fn State.install_utf8(mut state: State) {
+    let functions: Vec<(str, Utf8Function)> = [
+        ("char", .Char), ("codepoint", .Codepoint), ("len", .Len), ("offset", .Offset)
+    ]
+    for (name, function) in move functions { state.install("utf8", name, .Builtin(.Utf8(function))) }
+    let library = state.library_table("utf8")
+    let next = state.heap.new_native("next_code", .Builtin(.Utf8(.NextCode)), [])
+    state.heap.set_field(library, "codes", state.heap.new_native("codes", .Builtin(.Utf8(.Codes)), [next]))
+    // A pattern for one character: a byte that starts one, and all bytes after it that don't.
+    let pattern = state.heap.text_value(b"[\x00-\x7f\xc2-\xf4][\x80-\xbf]*")
+    state.heap.set_field(library, "charpattern", pattern)
+}
+
+pub fn Utf8Function.run(function: Utf8Function, mut state: State) fails { Error } {
+    match function {
+        .Char => {
+            let bytes = std.bytes.Bytes.new()
+            for i in 1..=state.argument_count() {
+                let number = state.integer(i)?
+                if number < 0 || number > LAST_CHARACTER.to_i64() { fail state.argument_error(i, "value out of range") }
+                push_character(mut bytes, number.to_u32())
+            }
+            state.give_text(bytes)
+        }
+        .Codepoint => state.utf8_codepoint()?
+        .Codes => {
+            // Three values for the loop: the function that finds the next character, the text, where to start.
+            let text = state.text(1)?
+            state.give(state.heap.natives.items[state.call.native.index].kept[0])
+            state.give(.Text(text))
+            state.give(.Number(0.0))
+        }
+        .Len => state.utf8_len()?
+        .NextCode => state.utf8_next_code()?
+        .Offset => state.utf8_offset()?
+    }
+}
+
+// ---- One character ----
+
+/// Whether a byte is in the middle of a character: 10xxxxxx. Past the end of the text none is.
+priv fn continues(text: [u8], at: u64) -> bool { at < text.len() && text[at] & 0xc0 == 0x80 }
+
+/// A character, and how many bytes it takes.
+@derive(Copy)
+priv struct Character { number: u32, size: u64 }
+
+/// Reads the character that starts at `at`. The answer is `.None` if the bytes aren't correct UTF-8.
+priv fn read_character(text: [u8], at: u64) -> Option<Character> {
+    if at >= text.len() { return .None }
+    let first = text[at].to_u32()
+    // How many bytes follow, the bits that the first byte has, and the lowest number that needs this many.
+    let (more, bits, lowest) = match first {
+        _ if first < 0x80 => (0u64, first, 0u32)
+        _ if first < 0xc0 => return .None        // the middle of a character
+        _ if first < 0xe0 => (1u64, first & 0x1f, 0x80u32)
+        _ if first < 0xf0 => (2u64, first & 0x0f, 0x800u32)
+        _ if first < 0xf8 => (3u64, first & 0x07, 0x10000u32)
+        _ => return .None
+    }
+    let number = bits
+    for i in at + 1..=at + more {
+        if !continues(text, i) { return .None }
+        number = number << 6 | (text[i] & 0x3f).to_u32()
+    }
+    // One character must not have two spellings, a short one and a longer one.
+    if number < lowest || number > LAST_CHARACTER { return .None }
+    .Some(Character { number, size: more + 1 })
+}
+
+/// Appends a character. `std` has this too, but refuses the numbers 0xd800 to 0xdfff, which Lua accepts.
+priv fn push_character(mut out: std.bytes.Bytes, number: u32) {
+    let shift: u32 = 0
+    if number < 0x80 { return out.push_byte(number.to_u8()) }
+    if number < 0x800 {
+        out.push_byte((0xc0 | number >> 6).to_u8())
+        shift = 6
+    } else if number < 0x10000 {
+        out.push_byte((0xe0 | number >> 12).to_u8())
+        shift = 12
+    } else {
+        out.push_byte((0xf0 | number >> 18).to_u8())
+        shift = 18
+    }
+    // Then six bits for each byte that follows.
+    while shift > 0 {
+        shift -= 6
+        out.push_byte((0x80 | number >> shift & 0x3f).to_u8())
+    }
+}
+
+// ---- The functions ----
+
+/// `utf8.codepoint(text, from, to)`: the numbers of all characters that start in this range of bytes.
+priv fn State.utf8_codepoint(mut state: State) fails { Error } {
+    let id = state.text(1)?
+    let length = state.heap.text_bytes(id).len()
+    let from = position_from_start(state.integer_or(2, 1)?, length)
+    let to = if state.argument(3).is_nil() { from } else { position_from_start(state.integer(3)?, length) }
+    if from < 1 { fail state.argument_error(2, "out of range") }
+    if to > length { fail state.argument_error(3, "out of range") }
+    if from > to { return }
+    if to - from >= MAX_RESULTS.to_u64() { fail state.error("string slice too long") }
+    state.count_work(to - from)
+    let at = from - 1
+    while at < to {
+        let .Some(character) = read_character(state.heap.text_bytes(id), at) else { fail state.error("invalid UTF-8 code") }
+        state.give_number(character.number.to_f64())
+        at += character.size
+    }
+}
+
+/// `utf8.len(text, from, to)`: how many characters start in this range of bytes. If something there isn't
+/// UTF-8, the answer is nil and its position.
+priv fn State.utf8_len(mut state: State) fails { Error } {
+    let id = state.text(1)?
+    let length = state.heap.text_bytes(id).len()
+    let from = position_from_start(state.integer_or(2, 1)?, length)
+    let to = position_from_start(state.integer_or(3, -1)?, length)
+    if from < 1 || from > length + 1 { fail state.argument_error(2, "initial position out of string") }
+    if to > length { fail state.argument_error(3, "final position out of string") }
+    state.count_work(length)
+    let count: u64 = 0
+    let at = from - 1
+    while at < to {
+        let .Some(character) = read_character(state.heap.text_bytes(id), at) else {
+            state.give(.Nil)
+            state.give_number((at + 1).to_f64())
+            return
+        }
+        at += character.size
+        count += 1
+    }
+    state.give_number(count.to_f64())
+}
+
+/// `utf8.offset(text, n, from)`: where character `n` starts, counted from position `from`. With 0 it's the start
+/// of the character that the byte at `from` is part of.
+priv fn State.utf8_offset(mut state: State) fails { Error } {
+    let id = state.text(1)?
+    let length = state.heap.text_bytes(id).len()
+    let n = state.integer(2)?
+    let start = position_from_start(state.integer_or(3, if n > 0 { 1 } else { length.to_i64() + 1 })?, length)
+    if start < 1 || start > length + 1 { fail state.argument_error(3, "position out of range") }
+    let at = start - 1
+    if n != 0 && continues(state.heap.text_bytes(id), at) { fail state.error("initial position is a continuation byte") }
+
+    state.count_work(length)
+    let text = state.heap.text_bytes(id)
+    // Go over whole characters until none are left to go. Each turn moves, so the length of the text limits them.
+    let left = if n > 0 { n - 1 } else { n }
+    while left > 0 && at < length {
+        at += 1
+        while continues(text, at) { at += 1 }
+        left -= 1
+    }
+    while left < 0 && at > 0 {
+        at -= 1
+        while at > 0 && continues(text, at) { at -= 1 }
+        left += 1
+    }
+    if n == 0 { while at > 0 && continues(text, at) { at -= 1 } }
+    state.give(if left == 0 { .Number((at + 1).to_f64()) } else { .Nil })
+}
+
+/// One turn of `for position, character in utf8.codes(text)`.
+priv fn State.utf8_next_code(mut state: State) fails { Error } {
+    let id = state.text(1)?
+    let previous = state.integer(2)?
+    let text = state.heap.text_bytes(id)
+    // `previous` counts from 1, so this is the byte after the start of the previous character.
+    let at = if previous > 0 { previous.to_u64() } else { 0 }
+    if previous > 0 { while continues(text, at) { at += 1 } }
+    if previous > 0 { state.count_work(at - previous.to_u64()) }
+    if at >= text.len() { return }
+    let found = read_character(text, at)
+    let has_extra_bytes = found is .Some(character) && continues(text, at + character.size)
+    let .Some(character) = found else { fail state.error("invalid UTF-8 code") }
+    if has_extra_bytes { fail state.error("invalid UTF-8 code") }
+    state.give_number((at + 1).to_f64())
+    state.give_number(character.number.to_f64())
+}

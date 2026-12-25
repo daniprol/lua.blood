@@ -1,0 +1,166 @@
+/// Errors with a message, and finding out what to blame:
+///
+///     game.lua:3: attempt to index field 'weapon' (a nil value)
+///     ^place                       ^what the script calls the value
+///
+/// The value itself doesn't know that it's called `weapon`. But the instructions do: the one that put it
+/// in its register was `GetField name "weapon"`. So we look for that instruction.
+namespace luna
+
+/// An error with a message, which starts with the place in the script.
+@cold
+pub fn State.error(mut state: State, message: str) -> Error {
+    Error { value: .Text(state.with_position(message)) }
+}
+
+/// The message with the place in front, as a text.
+pub fn State.with_position(mut state: State, message: [u8]) -> TextId {
+    state.count_work(message.len())
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(state.position(1))
+    bytes.push_bytes(message)
+    state.heap.text(bytes)
+}
+
+/// Where the function is that called us, as in `game.lua:3: `. Level 1 is the topmost function of the
+/// script, level 2 the one that called it. Empty if that isn't a Lua function.
+pub fn State.position(state: State, level: u64) -> str {
+    if level == 0 || level > state.thread.frames.len() { return "" }
+    let frame = state.thread.frames[state.thread.frames.len() - level]
+    if frame.kind != .Script { return "" }
+    "${state.place_of(frame.function, frame.next)}: "
+}
+
+/// `game.lua:3` for the instruction before `next`.
+pub fn State.place_of(state: State, function: FunctionId, next: u32) -> str {
+    let prototype = state.prototype_of(function)
+    "${prototype.chunk}:${prototype.lines[std.num.max(next, 1) - 1]}"
+}
+
+@cold
+pub fn State.stack_overflow(mut state: State) -> Error { state.error("stack overflow") }
+
+/// `pcall` doesn't catch this one, because a script that is out of memory can't do anything sensible.
+@cold
+pub fn State.out_of_memory(state: State) -> Error { Error { value: .Text(OUT_OF_MEMORY), is_limit: true } }
+
+/// The heap makes this text at the start, after the names of the events. When memory is out, it's too late.
+pub const OUT_OF_MEMORY: TextId = TextId { index: 22 }
+pub const OUT_OF_MEMORY_MESSAGE: str = "not enough memory"
+
+@cold
+pub fn State.not_comparable(mut state: State, x: Value, y: Value) -> Error {
+    if x.type_name() == y.type_name() { return state.error("attempt to compare two ${x.type_name()} values") }
+    state.error("attempt to compare ${x.type_name()} with ${y.type_name()}")
+}
+
+/// `attempt to index local 'x' (a nil value)`. `source` is the register that the value is in.
+@cold
+pub fn State.wrong_operand(mut state: State, what: str, value: Value, source: Option<u16>) -> Error {
+    let kind = value.type_name()
+    if source is .Some(register) {
+        let frame = state.thread.frame()
+        // Finding the name means going through the instructions of the function up to here.
+        state.count_work(frame.next.to_u64())
+        if name_of(state.prototype_of(frame.function), frame.next - 1, register, state.heap) is .Some(name) {
+            return state.error("attempt to $what $name (a $kind value)")
+        }
+    }
+    state.error("attempt to $what a $kind value")
+}
+
+/// The same for a call of something that isn't a function. `at` is where it lies on the stack.
+@cold
+pub fn State.not_callable(mut state: State, value: Value, at: u64) -> Error {
+    let source: Option<u16> = .None
+    if !state.thread.frames.is_empty() && state.thread.frame().kind == .Script {
+        // Only if the running function called it itself, and not a metamethod or `pcall` for it.
+        let frame = state.thread.frame()
+        let called: Option<u16> = match state.prototype_of(frame.function).code[std.num.max(frame.next, 1) - 1] {
+            .Call { function, .. } | .TailCall { function, .. } => .Some(function)
+            _ => .None
+        }
+        if called is .Some(register) && at == frame.base.to_u64() + register.to_u64() { source = called }
+    }
+    state.wrong_operand("call", value, source)
+}
+
+// ---- Names ----
+
+/// What a script calls a value: `kind` is `local`, `global`, `field`, `method` or `upvalue`.
+pub struct Name { pub kind: str, pub text: str }
+
+/// The same as `find_name`, in the form that error messages use: `local 'x'`, `field 'name'`.
+pub fn name_of(prototype: Prototype, at: u32, register: u16, heap: Heap) -> Option<str> {
+    let name = find_name(prototype, at, register, heap)?
+    .Some("${name.kind} '${name.text}'")
+}
+
+/// What the script calls the value in `register` when instruction `at` runs.
+pub fn find_name(prototype: Prototype, at: u32, register: u16, heap: Heap) -> Option<Name> {
+    if local_name(prototype, at, register) is .Some(text) { return .Some(Name { kind: "local", text }) }
+    let .Some(origin) = last_write(prototype, at, register) else { return .None }
+    match prototype.code[origin] {
+        .GetGlobal { name, .. } => .Some(Name { kind: "global", text: constant_name(prototype, name.to_u64(), heap) })
+        .GetField { name, .. } => .Some(Name { kind: "field", text: constant_name(prototype, name.to_u64(), heap) })
+        .GetMethod { name, .. } => .Some(Name { kind: "method", text: constant_name(prototype, name.to_u64(), heap) })
+        .GetCaptured { index, .. } => .Some(Name { kind: "upvalue", text: prototype.captures[index].name.clone() })
+        .GetCell { cell, .. } => name_of_variable(prototype, origin, cell)
+        // Only a copy of a local variable. Of a scratch register we wouldn't learn more.
+        .Move { from, .. } => name_of_variable(prototype, origin, from)
+        _ => .None
+    }
+}
+
+priv fn name_of_variable(prototype: Prototype, at: u32, register: u16) -> Option<Name> {
+    let text = local_name(prototype, at, register)?
+    .Some(Name { kind: "local", text })
+}
+
+/// The local variable that lives in `register` when instruction `at` runs.
+pub fn local_name(prototype: Prototype, at: u32, register: u16) -> Option<str> {
+    for range in prototype.locals {
+        if range.register == register && range.from <= at && at < range.to { return .Some(range.name.clone()) }
+    }
+    .None
+}
+
+/// A constant that is the name of a global variable or a field.
+pub fn constant_name(prototype: Prototype, constant: u64, heap: Heap) -> str {
+    if prototype.constants[constant] is .Text(id) { heap.text_str(id) } else { "?" }
+}
+
+/// The last instruction before `end` that writes `register`. None if a jump may have gone over it, as in
+/// `(a and b) + 1`, where the value can be that of `a` or of `b`.
+priv fn last_write(prototype: Prototype, end: u32, register: u16) -> Option<u32> {
+    let found: Option<u32> = .None
+    // Code before this instruction may have been jumped over.
+    let unsure_until: u64 = 0
+    for at in 0..end.to_u64() {
+        let instruction = prototype.code[at]
+        if instruction.writes(register) { found = if at < unsure_until { .None } else { .Some(at.to_u32()) } }
+        let target = instruction.target(at) ?? 0
+        if target <= end.to_u64() { unsure_until = std.num.max(unsure_until, target) }
+    }
+    found
+}
+
+/// Whether an instruction changes a register.
+priv fn Instruction.writes(instruction: Instruction, register: u16) -> bool {
+    match instruction {
+        .Move { to, .. } | .LoadConstant { to, .. } | .LoadBool { to, .. }
+        | .GetGlobal { to, .. } | .GetCell { to, .. } | .GetCaptured { to, .. } | .NewTable { to, .. }
+        | .GetIndex { to, .. } | .GetItem { to, .. } | .GetField { to, .. }
+        | .Add { to, .. } | .Subtract { to, .. } | .Multiply { to, .. } | .Divide { to, .. } | .Modulo { to, .. }
+        | .Power { to, .. } | .FloorDivide { to, .. } | .AddConstant { to, .. } | .SubtractConstant { to, .. }
+        | .MultiplyConstant { to, .. } | .DivideConstant { to, .. } | .ModuloConstant { to, .. }
+        | .Negate { to, .. } | .Not { to, .. } | .Length { to, .. } | .Concat { to, .. } | .MakeClosure { to, .. } => to == register
+        .GetMethod { to, .. } => register == to || register == to + 1
+        .LoadNil { first, count } => register >= first && register - first < count
+        .ForStart { base, .. } | .ForNext { base, .. } | .ForCall { base, .. } | .ForCheck { base, .. } => register >= base
+        // A call may change everything from the function on.
+        .Call { function, .. } | .TailCall { function, .. } => register >= function
+        .Varargs { to, .. } => register >= to
+        _ => false
+    }
+}

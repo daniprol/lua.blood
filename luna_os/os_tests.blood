@@ -1,0 +1,134 @@
+/// Tests for `os`, for dates, and for scripts in files.
+namespace luna_os
+
+test "dates look as in C, in every format" {
+    // What `date -u` and real Lua answer.
+    let cases: Vec<(i64, str, str)> = [
+        (0, "%c", "Thu Jan  1 00:00:00 1970")
+        (0, "%x %X %p %j %U %w %W %y %Z %%", "01/01/70 00:00:00 AM 001 00 4 00 70 GMT %")
+        (1577880000, "%Y-%m-%d %H:%M:%S %A %B %d", "2020-01-01 12:00:00 Wednesday January 01")
+        (1582977599, "%F %T %I %p %j %e %b %h %a", "2020-02-29 11:59:59 11 AM 060 29 Feb Feb Sat")
+        (1609459199, "%G-W%V-%u %U %W %s", "2020-W53-4 52 52 1609459199")
+        (1609459200, "%G-W%V-%u %U %W %D %R %r", "2020-W53-5 00 00 01/01/21 00:00 12:00:00 AM")
+        (-1, "%F %T %z", "1969-12-31 23:59:59 +0000")
+        (951782400, "%F %C %n%t|", "2000-02-29 20 \n\t|")
+        (0, "%", "%")
+        (0, "%Q %", "%Q %")
+    ]
+    for case in cases {
+        let text = std.text.from_utf8_lossy(format_moment(case.1, Moment.at(case.0, .Utc)))
+        std.r#test.assert_eq("${case.0} ${case.1}", text, case.2)
+    }
+    let india = Moment.at(0, .Local { offset: 19800, is_summer_time: false })
+    assert std.text.from_utf8_lossy(format_moment("%H:%M %z %Z %s", india)) == "05:30 +0530 +0530 0"
+}
+
+test "counting days works both ways" {
+    let day: i64 = -100_000
+    while day < 100_000 {
+        let m = Moment.at(day * DAY + 5, .Utc)
+        assert seconds_of(m.year, m.month, m.day) == day * DAY && m.second == 5
+        day += 37
+    }
+    assert seconds_of(2020, 14, 1) == seconds_of(2021, 2, 1) && seconds_of(2020, 3, 0) == seconds_of(2020, 2, 29)
+    assert seconds_of(2020, -1, 1) == seconds_of(2019, 11, 1)
+}
+
+test "the functions of os work on the real system" {
+    provide { std.sys.Host } { check_scripts([
+        "local now = os.time() assert(now > 1.6e9 and now % 1 == 0) assert(os.clock() >= 0)
+        local t = os.date('*t', now) assert(os.time(t) == now)
+        assert(os.date('*t', 1e300) == nil and os.time({ year = 1e18, month = 1, day = 1 }) == nil)
+        t = os.date('!*t', 1582977599)
+        assert(t.year == 2020 and t.month == 2 and t.day == 29 and t.hour == 11 and t.min == 59 and t.sec == 59)
+        assert(t.wday == 7 and t.yday == 60 and t.isdst == false)
+        assert(os.time({ year = 2020, month = 1, day = 2, hour = 0 }) - os.time({ year = 2020, month = 1, day = 1, hour = 0 }) == 86400)
+        local function noon(isdst) return os.time({ year = 2020, month = 1, day = 1, isdst = isdst }) end
+        assert(noon(true) < noon(false) and (noon() == noon(true) or noon() == noon(false)))
+        local ok, message = pcall(os.time, { year = 2020 })
+        assert(message == \"field 'month' missing in date table\" or message == \"field 'day' missing in date table\", message)
+        assert(os.difftime(5, 3) == 2)"
+        "assert(os.getenv('LUNA_NO_SUCH_THING') == nil and type(os.getenv('PATH')) == 'string')
+        assert(os.setlocale() == 'C' and os.setlocale('de_DE') == nil and os.execute() == 0 and os.execute('ls') ~= 0)"
+        "local name = os.tmpname() local f = assert(io.open(name, 'r+')) f:write('x') f:close()
+        assert(os.rename(name, name .. '.new') == true and io.open(name) == nil and os.remove(name .. '.new') == true)
+        local ok, message, number = os.remove(dir .. '/no')
+        assert(ok == nil and message == dir .. '/no: No such file or directory' and number == 2)
+        ok, message = os.rename(dir .. '/no', dir .. '/b')
+        assert(ok == nil and message == dir .. '/no: No such file or directory')"
+    ])? }
+}
+
+test "os.exit can't be caught, and the program sees the code" {
+    provide { std.sys.Host } {
+        for (call, code) in [("os.exit(3)", 3u8), ("os.exit()", 0), ("os.exit(false)", 1), ("os.exit(-1)", 255), ("error('x')", 100)] {
+            let vm = luna.Vm.new(())
+            install(mut vm)
+            let result = try vm.run_with("pcall(function() $call end) error('went on')", "a.lua") { mut vm => answer(mut vm) }
+            assert result.is_err()
+            assert (exit_code(mut vm) ?? 100) == code
+            assert exit_code(mut vm) is .None
+        }
+    }
+}
+
+test "dofile and loadfile run a script from a file" {
+    provide { std.sys.Host } { check_scripts([
+        "local f = io.open(dir .. '/part.lua', 'w') f:write('#!/usr/bin/luna\\nlocal a = ... x = (x or 0) + 1 io.write(\"\") return x, a') f:close()
+        local a, b = dofile(dir .. '/part.lua') assert(a == 1 and b == nil and x == 1)
+        local main = assert(loadfile(dir .. '/part.lua')) a, b = main('given') assert(a == 2 and b == 'given')
+        f = io.open(dir .. '/bad.lua', 'w') f:write('#!\\nx = = 1') f:close()
+        local none, message = loadfile(dir .. '/bad.lua')
+        assert(none == nil and ends_with(message, \"/bad.lua:2: unexpected symbol near '='\"), message)"
+    ])? }
+}
+
+test "a file without an end doesn't fill the memory" {
+    provide { std.sys.Host } {
+        let vm = luna.Vm.with_options((), luna.Options { limits: luna.Limits { memory: 1_000_000 } })
+        install(mut vm)
+        for script in ["loadfile('/dev/zero')", "io.open('/dev/zero'):read('*a')", "io.open('/dev/zero'):read('*l')", "io.open('/dev/zero'):read(1e9)"] {
+            let result = try vm.run_with(script, "a.lua") { mut vm => answer(mut vm) }
+            let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
+            std.r#test.assert_eq(script, vm.explain(error), "not enough memory")
+        }
+    }
+}
+
+test "require finds files" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("luna")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        std.sys.Fs.create_dir("${folder.path()}/game")?
+        for (name, text) in [
+            // It opens a file while it is loading.
+            ("game/orc.lua", "local n = ... count = (count or 0) + 1 io.open('/dev/null'):close() return { name = n, inside = require('inside') }")
+            ("quiet.lua", "quiet = true"), ("broken.lua", "x ="), ("circle.lua", "require('circle')")
+        ] { std.sys.Fs.write_atomic("${folder.path()}/$name", text)? }
+
+        let vm = luna.Vm.new(())
+        vm.run("package.preload.inside = function() return 'from inside' end", "=preload")?
+        install(mut vm)
+        vm.set_global("dir", folder.path().clone())?
+        vm.run_with("
+            assert(package.path == './?.lua;./?/init.lua')
+            package.path = dir .. '/?.lua'
+            local orc = require('game.orc')
+            assert(orc.name == 'game.orc' and orc.inside == 'from inside' and require('game.orc') == orc and count == 1)
+            assert(require('quiet') == true and quiet)
+            _, missing = pcall(require, 'nothing')
+            _, broken = pcall(require, 'broken')
+            _, circle = pcall(require, 'circle')
+        ", "main.lua") { mut vm => answer(mut vm) }?
+        let dir = folder.path().clone()
+        for (name, expected) in [
+            ("missing", "module 'nothing' not found:\n\tno field package.preload['nothing']\n\tno file '$dir/nothing.lua'")
+            ("broken", "/broken.lua:1: unexpected symbol near '<eof>'")
+        ] {
+            let got: str = vm.global(name)?
+            assert got.ends_with(expected)
+        }
+        let circle: str = vm.global("circle")?
+        assert circle.ends_with("circle.lua:1: loop or previous error loading module 'circle'")
+    }
+}

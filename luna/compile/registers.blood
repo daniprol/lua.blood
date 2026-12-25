@@ -1,0 +1,124 @@
+/// Which registers are in use.
+///
+/// They work like a stack. Variables are at the bottom, scratch values on top:
+///
+///     local a, b = 1, 2
+///     print(a + b)
+///
+///     register   0   1   2       3        4
+///                a   b   print   a + b
+///                        ^                ^
+///                        variables_end    free
+///
+/// After each statement `free` goes back to `variables_end`. At the end of a block both go back to
+/// where they were at its start, and the next block uses the same registers again.
+///
+/// A variable that a closure shares lives in a cell. Its register then holds the cell.
+namespace luna
+
+/// Takes the next `count` registers. Answers the first one.
+pub fn Compiler.take(mut compiler: Compiler, count: u64) -> u16 fails { SyntaxError } {
+    let first = compiler.current.free
+    if first + count > MAX_REGISTERS {
+        fail compiler.mistake(compiler.line, "function or expression too complex")
+    }
+    compiler.current.free = first + count
+    first.to_u16()
+}
+
+/// Whether a register holds a scratch value, so that it can be overwritten halfway an expression. In
+/// `a = {a}` the register of `a` can't: the table may only go there when `a` has been read.
+pub fn Compiler.is_scratch(compiler: Compiler, register: u16) -> bool {
+    register.to_u64() >= compiler.current.variables_end
+}
+
+// ---- Scopes ----
+
+/// How things were at the start of a block.
+@derive(Copy)
+priv struct Scope { pub variables_end: u64, pub in_scope: u64 }
+
+pub fn Compiler.open_scope(compiler: Compiler) -> Scope {
+    Scope { variables_end: compiler.current.variables_end, in_scope: compiler.current.in_scope.len() }
+}
+
+/// Ends the variables that were declared since `scope` was opened.
+pub fn Compiler.close_scope(mut compiler: Compiler, scope: Scope) {
+    let here = compiler.here().to_u32()
+    for i in scope.in_scope..compiler.current.in_scope.len() {
+        let position = compiler.current.in_scope[i]
+        compiler.current.prototype.locals[position].to = here
+    }
+    compiler.current.in_scope.truncate(scope.in_scope)
+    compiler.current.variables_end = scope.variables_end
+    compiler.current.free = scope.variables_end
+}
+
+/// From here on the registers from `first` on are the variables `names`. They have their values.
+pub fn Compiler.declare(mut compiler: Compiler, names: Vec<LocalId>, first: u16, line: u32) {
+    let register = first
+    for id in names {
+        compiler.declare_one(id, register, line)
+        register += 1
+    }
+}
+
+pub fn Compiler.declare_one(mut compiler: Compiler, id: LocalId, register: u16, line: u32) {
+    compiler.variables[id.index].depth = compiler.outer.len()
+    compiler.variables[id.index].register = register
+    compiler.current.variables_end = register.to_u64() + 1
+
+    let here = compiler.here().to_u32()
+    let name = compiler.variables[id.index].name.clone()
+    compiler.current.in_scope.push(compiler.current.prototype.locals.len())
+    compiler.current.prototype.locals.push(LocalRange { name, register, from: here, to: here })
+
+    // This runs each time that the declaration does. So every turn of a loop has its own variable, and
+    // closures made in different turns don't share it.
+    if compiler.variables[id.index].is_captured { compiler.emit(.NewCell { register }, line) }
+}
+
+// ---- Variables of the functions around this one ----
+
+/// The most variables that one function can take from those around it, as in Lua 5.2 and later.
+priv const MAX_CAPTURES: u64 = 255
+
+/// Whether a variable belongs to the function being compiled, and not to one around it.
+pub fn Compiler.is_own(compiler: Compiler, id: LocalId) -> bool {
+    compiler.variables[id.index].depth == compiler.outer.len()
+}
+
+/// The number that a variable of a function around this one has among the captures.
+///
+/// A closure can only take cells from the function directly around it. If the variable is from further
+/// away, each function in between captures it too, and hands it on:
+///
+///     local x                               register 0
+///     function f()                          captures x from register 0
+///         return function() return x end    captures x from capture 0 of f
+///     end
+pub fn Compiler.capture(mut compiler: Compiler, id: LocalId) -> u16 fails { SyntaxError } {
+    let source: CaptureSource = .Register(compiler.variables[id.index].register)
+    let name = compiler.variables[id.index].name.clone()
+    for depth in compiler.variables[id.index].depth + 1..compiler.outer.len() {
+        source = .Captured(capture_from(mut compiler.outer[depth], id, name, source))
+        if compiler.outer[depth].captured.len() > MAX_CAPTURES { fail compiler.too_many_captures(compiler.outer[depth]) }
+    }
+    let number = capture_from(mut compiler.current, id, name, source)
+    if compiler.current.captured.len() > MAX_CAPTURES { fail compiler.too_many_captures(compiler.current) }
+    number
+}
+
+priv fn Compiler.too_many_captures(compiler: Compiler, emitter: Emitter) -> SyntaxError {
+    compiler.over_limit(emitter, "$MAX_CAPTURES upvalues")
+}
+
+/// Finds the variable among the captures of one function, or adds it with this source.
+priv fn capture_from(mut emitter: Emitter, id: LocalId, name: str, source: CaptureSource) -> u16 {
+    for i in 0..emitter.captured.len() {
+        if emitter.captured[i] == id { return i.to_u16() }
+    }
+    emitter.captured.push(id)
+    emitter.prototype.captures.push(Capture { name: name.clone(), source })
+    (emitter.captured.len() - 1).to_u16()
+}

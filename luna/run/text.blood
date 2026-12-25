@@ -1,0 +1,143 @@
+/// Lua strings: bytes that never change, each stored once.
+///
+/// If a script makes the text "gold" a thousand times, there is still one copy of it and one id.
+/// So comparing two texts is comparing two numbers, however long they are, and a table can look up
+/// a field by the number alone. This is called interning.
+///
+///     Heap.text("gold")   already there?  yes: its id
+///                                         no:  store it, new id
+///
+/// To answer "already there?" quickly there is a hash index. A text's hash, a number computed from
+/// its bytes, says at which place of the index to start looking.
+namespace luna
+
+/// The bytes of a text and their hash.
+pub struct Text { pub bytes: Vec<u8>, pub hash: u32 }
+
+/// Finds the id of a text by its bytes. A place holds an id, or one of the two marks below. The number
+/// of places is a power of two, and at least a quarter of them are free.
+pub struct TextIndex {
+    priv places: Vec<u32> = []
+    /// How many places aren't free.
+    priv used: u64 = 0
+    /// A secret number that goes into the hash. With a known hash, somebody could write a script in which
+    /// all texts want the same place, and make it very slow.
+    priv seed: u64
+}
+
+/// Nothing was ever here: a search can stop.
+priv const FREE_PLACE: u32 = 0xffffffff
+/// The text that was here is gone, but what the search looks for may come after it.
+priv const REMOVED_PLACE: u32 = 0xfffffffe
+priv const FIRST_PLACES: u64 = 256
+
+pub fn TextIndex.new(seed: u64) -> TextIndex {
+    TextIndex { places: Vec.filled(FIRST_PLACES, FREE_PLACE), seed }
+}
+
+/// The id of the text with these bytes. The same bytes always give the same id.
+pub fn Heap.text(mut heap: Heap, bytes: [u8]) -> TextId {
+    let hash = heap.hash_text(bytes)
+    let (id, place) = heap.search_text(bytes, hash)
+    if id != FREE_PLACE { return TextId { index: id } }
+    heap.add_text(bytes.to_vec(), hash, place)
+}
+
+/// The text of the bytes `from` to `to` of another one: `s:sub(2, 4)` and what a pattern captured. The bytes are
+/// part of the heap, and Blood doesn't let us change the heap while we look at them. So they are only copied
+/// if the text is new.
+pub fn Heap.part_of_text(mut heap: Heap, whole: TextId, from: u64, to: u64) -> TextId {
+    let part = heap.text_bytes(whole)[from..to]
+    let hash = heap.hash_text(part)
+    let (id, place) = heap.search_text(part, hash)
+    if id != FREE_PLACE { return TextId { index: id } }
+    let copy = part.to_vec()
+    heap.add_text(move copy, hash, place)
+}
+
+/// The id of a text if it is there already, without changing anything.
+pub fn Heap.find_text(heap: Heap, bytes: [u8]) -> Option<TextId> {
+    let (id, _) = heap.search_text(bytes, heap.hash_text(bytes))
+    if id == FREE_PLACE { .None } else { .Some(TextId { index: id }) }
+}
+
+@inline
+priv fn Heap.hash_text(heap: Heap, bytes: [u8]) -> u32 {
+    // This is a well-known hash that is hard to attack as long as the seed is secret.
+    std.crypto.siphash13(heap.text_index.seed, heap.text_index.seed ^ 0x6c756e61, bytes).to_u32()
+}
+
+/// The id of a text and its place in the index. If there is no such text, the id is `FREE_PLACE`, and the
+/// place is where it belongs.
+@inline
+priv fn Heap.search_text(heap: Heap, bytes: [u8], hash: u32) -> (u32, u64) {
+    let last = heap.text_index.places.len() - 1
+    let at = hash.to_u64() & last
+    loop {
+        let id = heap.text_index.places[at]
+        if id == FREE_PLACE { return (id, at) }
+        if id != REMOVED_PLACE {
+            let text: view Text = heap.texts.items[id]
+            if text.hash == hash && text.bytes == bytes { return (id, at) }
+        }
+        at = (at + 1) & last
+    }
+}
+
+/// Stores a text that isn't there yet, and puts it in place `at` of the index.
+@inline(never)
+priv fn Heap.add_text(mut heap: Heap, move bytes: Vec<u8>, hash: u32, at: u64) -> TextId {
+    heap.bytes += TEXT_BYTES + bytes.len()
+    let id = heap.texts.add(Text { bytes: move bytes, hash })
+    heap.text_index.places[at] = id
+    heap.text_index.used += 1
+    if heap.text_index.used * 4 > heap.text_index.places.len() * 3 { heap.rebuild_text_index() }
+    TextId { index: id }
+}
+
+/// Makes a new index with room to spare, and without the marks of removed texts.
+priv fn Heap.rebuild_text_index(mut heap: Heap) {
+    let size = FIRST_PLACES
+    while size < heap.texts.count() * 2 { size *= 2 }
+    let places: Vec<u32> = Vec.filled(size, FREE_PLACE)
+    for id in 0..heap.texts.items.len() {
+        if heap.texts.marks[id] == .Free { continue }
+        let at = heap.texts.items[id].hash.to_u64() & (size - 1)
+        while places[at] != FREE_PLACE { at = (at + 1) & (size - 1) }
+        places[at] = id.to_u32()
+    }
+    heap.text_index.places = move places
+    heap.text_index.used = heap.texts.count()
+}
+
+/// Takes a text out of the index. The garbage collector calls this before it frees the text.
+pub fn Heap.forget_text(mut heap: Heap, id: u64) {
+    let last = heap.text_index.places.len() - 1
+    let at = heap.texts.items[id].hash.to_u64() & last
+    while heap.text_index.places[at] != id.to_u32() { at = (at + 1) & last }
+    heap.text_index.places[at] = REMOVED_PLACE
+}
+
+/// Lends the bytes of a text.
+@inline
+pub fn Heap.text_bytes(heap: Heap, id: TextId) -> [u8] { heap.texts.items[id.index].bytes }
+
+/// The text as a `str`, for messages. A `str` is Unicode text: bytes that aren't become the sign for "unreadable".
+pub fn Heap.text_str(heap: Heap, id: TextId) -> str { std.text.from_utf8_lossy(heap.text_bytes(id)) }
+
+/// The text as a value, for the many places that want to hand one to a script.
+@inline
+pub fn Heap.text_value(mut heap: Heap, bytes: [u8]) -> Value { .Text(heap.text(bytes)) }
+
+/// Whether text `a` comes before text `b`. Lua compares bytes, so "Z" < "a".
+pub fn Heap.text_less(heap: Heap, a: TextId, b: TextId) -> bool {
+    a != b && is_less(heap.text_bytes(a), heap.text_bytes(b))
+}
+
+priv fn is_less(a: [u8], b: [u8]) -> bool {
+    let shorter = std.num.min(a.len(), b.len())
+    for i in 0..shorter {
+        if a[i] != b[i] { return a[i] < b[i] }
+    }
+    a.len() < b.len()
+}

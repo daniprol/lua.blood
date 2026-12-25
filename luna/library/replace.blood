@@ -1,0 +1,173 @@
+/// `string.gsub(text, pattern, replacement, limit)`: a copy of a text in which each match is replaced.
+///
+///     ("hp: 10"):gsub("%d+", "20")                    a text; `%1` in it means capture 1
+///     ("hp: $hp"):gsub("$(%w+)", { hp = 10 })         a table: capture 1 is the key
+///     ("hp: 10"):gsub("%d+", function(n) .. end)      a function that gets the captures
+///
+/// The result grows from left to right:
+///
+///     text      h p :   1 0   ! !
+///               ----------^   ^---------
+///               copied        copied before the next match, or at the end
+///
+/// There are two loops here. `State.gsub` is an ordinary function of the library. `gsub_calling` is for
+/// replacements that need a function of the script, so it has to know the `Vm`; see `callback.blood`.
+/// `Control.Gsub` picks one.
+namespace luna
+
+/// A `gsub` that is going on.
+priv struct Replacing {
+    text: TextId
+    pattern: TextId
+    /// How many matches there may be.
+    limit: i64
+    /// How many there were.
+    count: i64 = 0
+    /// Where to look for the next match.
+    position: u64 = 0
+    /// The match that gets replaced now, and its captures.
+    whole: PatternMatch = PatternMatch { start: 0, end: 0 }
+    captures: Captures
+    /// The new text so far. `text[0..copied]` is dealt with.
+    result: std.bytes.Bytes
+    copied: u64 = 0
+}
+
+/// Reads the arguments except for the replacement.
+priv fn State.start_replacing(mut state: State) -> Replacing fails { Error } {
+    let (text, pattern) = (state.text(1)?, state.text(2)?)
+    let limit = state.integer_or(4, std.i64.MAX)?
+    state.count_work(state.heap.text_bytes(text).len())
+    Replacing { text, pattern, limit, captures: Captures.new(), result: std.bytes.Bytes.new() }
+}
+
+/// Finds the next match, and copies what is before it. Answers false at the end.
+priv fn Replacing.advance(mut replacing: Replacing, mut state: State) -> bool fails { Error } {
+    if replacing.count >= replacing.limit { return false }
+    let found = state.search(replacing.text, replacing.pattern, replacing.position, mut replacing.captures)?
+    let .Some(whole) = found else { return false }
+    replacing.count += 1
+    replacing.whole = whole
+    let text = state.heap.text_bytes(replacing.text)
+    replacing.result.push_bytes(text[replacing.copied..whole.start])
+    replacing.copied = whole.end
+    // After an empty match go one byte further, or this would never end. And there's only one place where a
+    // pattern with `^` can match.
+    replacing.position = if is_anchored(state.heap.text_bytes(replacing.pattern)) { text.len() + 1 }
+        else if whole.end > whole.start { whole.end } else { whole.end + 1 }
+    true
+}
+
+/// Appends what a table or a function gave for the match.
+priv fn Replacing.push_value(mut replacing: Replacing, mut state: State, value: Value) fails { Error } {
+    match value {
+        .Text(id) => {
+            state.check_room(replacing.result.len() + state.heap.text_bytes(id).len())?
+            replacing.result.push_bytes(state.heap.text_bytes(id))
+        }
+        .Number(n) => push_number(mut replacing.result, n)
+        // No answer: the match stays as it is.
+        .Nil | .Bool(false) => {
+            replacing.result.push_bytes(state.heap.text_bytes(replacing.text)[replacing.whole.start..replacing.whole.end])
+        }
+        _ => fail state.error("invalid replacement value (a ${value.type_name()})")
+    }
+}
+
+/// Appends the replacement `template`, in which `%1` stands for capture 1, `%0` for the match and `%%` for `%`.
+priv fn Replacing.push_template(mut replacing: Replacing, mut state: State, template: TextId) fails { Error } {
+    let length = state.heap.text_bytes(template).len()
+    state.check_room(replacing.result.len() + length)?
+    let at: u64 = 0
+    while at < length {
+        let bytes = state.heap.text_bytes(template)
+        let percent = std.bytes.find_byte(bytes, at, length, '%')
+        replacing.result.push_bytes(bytes[at..percent])
+        if percent == length { return }
+        // A `%` at the very end gives a zero byte. It does in real Lua, where one comes after every text.
+        let next = if percent + 1 < length { bytes[percent + 1] } else { 0 }
+        if is_digit(next) { replacing.push_capture(mut state, next - '0')? }
+        else { replacing.result.push_byte(next) }
+        at = percent + 2
+    }
+}
+
+/// Appends capture `number`, counted from 1, or the whole match for 0.
+priv fn Replacing.push_capture(mut replacing: Replacing, mut state: State, number: u8) fails { Error } {
+    let whole = replacing.whole
+    let capture: Captured = if number == 0 { .Text { start: whole.start, end: whole.end } } else {
+        replacing.captures.get(number.to_u64() - 1, whole) catch { PatternError { message } => fail state.error(message) }
+    }
+    match capture {
+        .Text { start, end } => {
+            state.check_room(replacing.result.len() + end - start)?
+            replacing.result.push_bytes(state.heap.text_bytes(replacing.text)[start..end])
+        }
+        .Position(position) => replacing.result.push_u64(position + 1)
+        .Open(_) => {}
+    }
+}
+
+/// Gives the new text and the number of matches.
+priv fn Replacing.finish(mut replacing: Replacing, mut state: State) {
+    if replacing.count == 0 {
+        state.give(.Text(replacing.text))
+    } else {
+        let text = state.heap.text_bytes(replacing.text)
+        replacing.result.push_bytes(text[replacing.copied..text.len()])
+        state.give_text(replacing.result)
+    }
+    state.give_number(replacing.count.to_f64())
+}
+
+// ---- Without calls ----
+
+/// Whether `State.gsub` can do the work. It can't if a function gives the replacement, be it the argument itself
+/// or the `__index` of a table.
+pub fn State.can_gsub_alone(state: State) -> bool {
+    match state.argument(3) {
+        .Function(_) | .Native(_) => false
+        .Table(id) => state.heap.metamethod(.Table(id), .Index).is_nil()
+        _ => true
+    }
+}
+
+pub fn State.gsub(mut state: State) fails { Error } {
+    let replacing = state.start_replacing()?
+    match state.argument(3) {
+        .Table(table) => {
+            while replacing.advance(mut state)? {
+                let key = state.captured(replacing.text, replacing.captures, 0, replacing.whole)?
+                replacing.push_value(mut state, state.heap.get(table, key))?
+            }
+        }
+        .Text(_) | .Number(_) => {
+            let template = state.text(3)?
+            while replacing.advance(mut state)? { replacing.push_template(mut state, template)? }
+        }
+        _ => fail state.argument_error(3, "string/function/table expected")
+    }
+    replacing.finish(mut state)
+}
+
+// ---- With calls ----
+
+pub fn gsub_calling<World>(mut vm: Vm<World>) fails { Error } {
+    let replacing = vm.state.start_replacing()?
+    let replacement = vm.state.argument(3)
+    // As many as a pattern can have captures. The garbage collector doesn't see these. It needn't, because
+    // `call_for_one` puts them on the stack first of all.
+    let arguments: [Value; 32] = [Value.Nil; 32]
+    let held = vm.state.held
+    defer vm.state.let_go(held)
+    while replacing.advance(mut vm.state)? {
+        let count = if replacement is .Table(_) { 1 } else { replacing.captures.value_count() }
+        let result_size = replacing.result.len()
+        if result_size > vm.state.held - held { vm.state.hold(result_size - (vm.state.held - held))? }
+        for i in 0..count { arguments[i] = vm.state.captured(replacing.text, replacing.captures, i, replacing.whole)? }
+        let value = if replacement is .Table(_) { vm.index(replacement, arguments[0])? }
+            else { vm.call_for_one(replacement, arguments[0..count])? }
+        replacing.push_value(mut vm.state, value)?
+    }
+    replacing.finish(mut vm.state)
+}

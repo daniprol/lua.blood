@@ -1,0 +1,74 @@
+/// Library functions that have to call a function of the script and go on afterwards.
+///
+///     print(orc)       calls the __tostring of orc, and then prints the answer
+///
+/// The other functions of the library only see the `State`. These get the whole `Vm`, because the function
+/// that they call may belong to the host. They use the same way in as the host's own functions, `register`,
+/// and `Vm.call_values` to call back.
+///
+/// While such a function runs, coroutines can't yield through it: its place is on Blood's own stack.
+namespace luna
+
+pub fn Vm.install_callbacks<World>(mut vm: Vm<World>) {
+    vm.register("print") { mut vm => print(mut vm) }
+    vm.register("string.format") { mut vm => try format_calling(mut vm) }
+    vm.register("string.gsub") { mut vm => try gsub_calling(mut vm) }
+    vm.register("table.foreach") { mut vm => try table_foreach(mut vm) }
+    vm.register("table.foreachi") { mut vm => try table_foreachi(mut vm) }
+    vm.register("table.sort") { mut vm => try table_sort(mut vm) }
+    // Most calls of these two need no function of the script, and a shortcut serves them faster.
+    vm.state.install_shortcut("string", "format", .Format)
+    vm.state.install_shortcut("string", "gsub", .Gsub)
+    vm.install_modules()
+}
+
+/// `print(...)`: the arguments as text, with tabs between them.
+priv fn print<World>(mut vm: Vm<World>) -> Result<(), Error> {
+    try {
+        for i in 1..=vm.state.argument_count() {
+            if i > 1 { vm.state.output.push_byte('\t') }
+            let text = vm.to_text(vm.state.argument(i))?
+            vm.state.push_output(text)?
+        }
+        vm.state.output.push_byte('\n')
+    }
+}
+
+/// Appends a text or a number to the output. The same long text can be printed many times in one call, so
+/// this looks at the memory limit each time.
+pub fn State.push_output(mut state: State, value: Value) fails { Error } {
+    if value is .Text(id) {
+        let length = state.heap.text_bytes(id).len()
+        state.check_room(state.output.len() + length)?
+        state.count_work(length)
+    }
+    state.heap.push_shown(value, mut state.output)
+}
+
+/// What `tostring(value)` answers, with metamethods.
+pub fn Vm.to_text<World>(mut vm: Vm<World>, value: Value) -> Value fails { Error } {
+    let handler = vm.state.heap.metamethod(value, .ToString)
+    if handler.is_nil() { return vm.state.heap.show(value) }
+    let shown = vm.call_for_one(handler, [value])?
+    if !(shown is .Text(_) | .Number(_)) { fail vm.state.error("'tostring' must return a string to '${vm.state.function_name()}'") }
+    shown
+}
+
+/// `object[key]` with metamethods.
+pub fn Vm.index<World>(mut vm: Vm<World>, object: Value, key: Value) -> Value fails { Error } {
+    let from = object
+    for _ in 0..MAX_CHAIN_OF_TABLES {
+        if from is .Table(id) {
+            let value = vm.state.heap.get(id, key)
+            if !value.is_nil() { return value }
+        }
+        let handler = vm.state.heap.metamethod(from, .Index)
+        match handler {
+            .Nil if from is .Table(_) => return .Nil
+            .Nil => fail vm.state.error("attempt to index a ${from.type_name()} value")
+            .Function(_) | .Native(_) => return vm.call_for_one(handler, [from, key])?
+            _ => from = handler      // look there instead
+        }
+    }
+    fail vm.state.error("loop in gettable")
+}
