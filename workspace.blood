@@ -1,4 +1,4 @@
 Workspace {
-    members: ["luna", "luna_os", "cli", "examples"]
+    members: ["luna", "luna_os", "cli", "examples", "bench"]
     toolchain: "0.0.22"
 }
