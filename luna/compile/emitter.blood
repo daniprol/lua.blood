@@ -179,7 +179,7 @@ pub fn Compiler.move_far_jumps(mut compiler: Compiler) {
 }
 
 /// After this many instructions in a row there is one that counts as a step.
-const LONG_STRETCH: u64 = 1000
+priv const LONG_STRETCH: u64 = 1000
 
 /// One turn of a loop counts as one step, but a script can write a body of a million instructions. So long
 /// code gets a `JumpBack` now and then, which only goes on with the next instruction: it's there to count.

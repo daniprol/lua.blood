@@ -78,12 +78,7 @@ pub fn DebugFunction.run(function: DebugFunction, mut state: State) fails { Erro
             state.give(if metatable == NO_TABLE { .Nil } else { .Table(metatable) })
         }
         .SetMetatable => {
-            let metatable: TableId = match state.argument(2) {
-                .Table(id) => id
-                .Nil if state.argument_count() >= 2 => NO_TABLE
-                _ => fail state.argument_error(2, "nil or table expected")
-            }
-            state.heap.set_metatable(state.argument(1), metatable)
+            state.heap.set_metatable(state.argument(1), state.metatable_argument()?)
             state.give(.Bool(true))
         }
         .GetFenv => state.give(match state.any(1)? {
@@ -336,6 +331,3 @@ priv fn State.upvalue_name(mut state: State, i: u64) -> str fails { Error } {
     let .Function(id) = state.argument(i) else { return "" }
     state.prototype_of(id).captures[number - 1].name.clone()
 }
-
-/// Not the kind of any object of a host. For values that scripts only compare or pass back.
-pub const NO_KIND: u32 = 0xffffffff

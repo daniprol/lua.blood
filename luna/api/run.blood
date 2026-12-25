@@ -76,7 +76,7 @@ pub fn State.load(mut state: State, source: [u8], name: str) -> Value fails { Er
 /// About how much memory the syntax tree takes for each token. The heap doesn't see it, since it's gone when the
 /// script is compiled. But a script can load a text of its own, and `a=1 a=1 a=1 ..` makes a tree that is
 /// hundreds of times larger than the text.
-const TREE_BYTES_PER_TOKEN: u64 = 200
+priv const TREE_BYTES_PER_TOKEN: u64 = 200
 
 priv fn State.check_room_to_compile(mut state: State, source: [u8]) fails { Error } {
     // A token has at least one byte. For most scripts that is all we need to know.

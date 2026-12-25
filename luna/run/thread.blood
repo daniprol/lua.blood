@@ -74,9 +74,8 @@ pub enum Then {
 }
 
 /// How many values the stack has room for at first.
-const FIRST_STACK: u64 = 256
-const VALUE_BYTES: u64 = 16
-const FRAME_BYTES: u64 = 40
+priv const FIRST_STACK: u64 = 256
+priv const FRAME_BYTES: u64 = 40
 
 pub fn Thread.new() -> Thread { Thread { stack: Vec.filled(FIRST_STACK, .Nil) } }
 

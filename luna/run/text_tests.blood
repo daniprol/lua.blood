@@ -21,7 +21,7 @@ test "the index finds every text while others are added and removed" {
             // One in three stays. The collector removes the others.
             if i % 3 == 0 {
                 kept.push(id)
-                vm.state.scratch.push(.Text(id))
+                vm.state.kept_alive.push(.Text(id))
             }
         }
         vm.state.collect()

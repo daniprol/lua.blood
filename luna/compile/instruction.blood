@@ -205,13 +205,16 @@ pub struct Prototype {
     pub locals: Vec<LocalRange>
 }
 
-/// About how many bytes it takes: 12 for each instruction with its line, and room for names and lists.
-pub fn Prototype.bytes(p: Prototype) -> u64 {
-    PROTOTYPE_BYTES + p.code.len() * 12 + p.constants.len() * 16 + p.locals.len() * LOCAL_BYTES
+/// About how many bytes it takes, with some room for names and the smaller lists.
+pub fn Prototype.bytes(prototype: Prototype) -> u64 {
+    PROTOTYPE_BYTES + prototype.code.len() * INSTRUCTION_BYTES + prototype.constants.len() * VALUE_BYTES
+        + prototype.locals.len() * LOCAL_BYTES
 }
 
-const PROTOTYPE_BYTES: u64 = 400
-const LOCAL_BYTES: u64 = 40
+priv const PROTOTYPE_BYTES: u64 = 400
+/// 8 for the instruction, and 4 for its line.
+priv const INSTRUCTION_BYTES: u64 = 12
+priv const LOCAL_BYTES: u64 = 40
 
 /// While instructions `from..to` run, `register` holds the variable `name`.
 pub struct LocalRange {

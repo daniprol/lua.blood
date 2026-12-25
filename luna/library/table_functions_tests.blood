@@ -153,7 +153,7 @@ test "an error in the function of sort leaves the list as it was, and no values 
     vm.run("t = {3, 1, 2} print(pcall(table.sort, t, function(a, b) error('no', 0) end)) print(t[1], t[2], t[3])", "=t")?
     vm.run("print(pcall(table.foreach, t, function() error('no', 0) end))", "=t")?
     std.r#test.assert_eq("output", vm.state.output.to_str()?, "false\tno\n3\t1\t2\nfalse\tno\n")
-    assert vm.state.scratch.len() == 0
+    assert vm.state.kept_alive.len() == 0
 }
 
 test "values survive garbage collections while a function of the script runs" {

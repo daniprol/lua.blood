@@ -6,7 +6,7 @@ namespace luna
 pub const MAX_STACK: u64 = 1_000_000
 
 /// How many library functions such as `pcall` can call each other directly. Real Lua has the same limit.
-const MAX_CONTROL_DEPTH: u64 = 200
+priv const MAX_CONTROL_DEPTH: u64 = 200
 
 /// Calls the value in `stack[at]` with the `count` values after it. A Lua function only gets a frame
 /// here; the loop then runs it. A function of the library runs right away.

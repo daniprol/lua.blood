@@ -121,7 +121,7 @@ pub fn State.argument_error(mut state: State, i: u64, problem: str) -> Error {
 /// The name of the function that runs, such as `insert`.
 pub fn State.function_name(state: State) -> str {
     let name = state.heap.natives.items[state.call.native.index].name
-    std.text.from_utf8_lossy(state.heap.text_bytes(name))
+    state.heap.text_str(name)
 }
 
 /// Whether the script called the function that runs with a colon.

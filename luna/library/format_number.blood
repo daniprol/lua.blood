@@ -93,7 +93,7 @@ pub fn parse_format_spec(format: [u8], at: u64) -> FormatSpec fails { FormatErro
         spec.precision = .Some(precision)
         position = after_precision
     }
-    if position < format.len() && is_decimal_digit(format[position]) {
+    if position < format.len() && is_digit(format[position]) {
         fail format_error("invalid format (width or precision too long)")
     }
 
@@ -129,14 +129,13 @@ priv fn FormatSpec.set_flag(mut spec: FormatSpec, byte: u8) -> bool {
 priv fn read_size(format: [u8], at: u64) -> (u64, u64) {
     let size: u64 = 0
     let position = at
-    while position < format.len() && position - at < MAX_SIZE_DIGITS && is_decimal_digit(format[position]) {
+    while position < format.len() && position - at < MAX_SIZE_DIGITS && is_digit(format[position]) {
         size = size * 10 + (format[position] - '0').to_u64()
         position += 1
     }
     (size, position)
 }
 
-priv fn is_decimal_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
 
 /// What a letter asks for, and whether it asks for capitals. `letter` is empty at the end of the format.
 priv fn conversion_of(letter: [u8]) -> Option<(Conversion, bool)> {
@@ -301,22 +300,18 @@ priv fn push_sign(mut out: std.bytes.Bytes, spec: FormatSpec, is_below_zero: boo
     }
 }
 
-priv const LOWER_DIGITS: [u8; 16] = [
-    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
-]
-priv const UPPER_DIGITS: [u8; 16] = [
-    '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'A', 'B', 'C', 'D', 'E', 'F',
-]
+/// The letters for the digits 0 to 15.
+pub fn digit_letters(is_uppercase: bool) -> [u8] { if is_uppercase { b"0123456789ABCDEF" } else { b"0123456789abcdef" } }
 
 /// Appends `value` in base 8 (3 bits per digit) or 16 (4 bits per digit).
 priv fn push_digits(mut out: std.bytes.Bytes, value: u64, bits_per_digit: u64, is_uppercase: bool) {
+    let letters = digit_letters(is_uppercase)
     let mask = (1u64 << bits_per_digit) - 1
     // Go to the first digit that isn't 0, or to the last one.
     let shift: u64 = 0
     while value >> shift > mask { shift += bits_per_digit }
-    while true {
-        let digit = (value >> shift) & mask
-        out.push_byte(if is_uppercase { UPPER_DIGITS[digit] } else { LOWER_DIGITS[digit] })
+    loop {
+        out.push_byte(letters[(value >> shift) & mask])
         if shift == 0 { return }
         shift -= bits_per_digit
     }
@@ -367,7 +362,7 @@ priv const HEX_PLACES: u64 = 13
 /// Appends `x` as `%a` does, without the `0x`: `1.8p+1` is 1.5 (8 is half of 16) times 2^1. This form is
 /// exact and shows how an `f64` is stored. `x` is finite and not negative.
 priv fn push_hex_float(mut out: std.bytes.Bytes, spec: FormatSpec, x: f64) {
-    let (whole, exponent) = split_f64(x)
+    let (whole, exponent) = whole_and_exponent(x)
     // `whole` is all 53 bits as one number. Here the point goes after the first of them.
     exponent = if whole == 0 { 0 } else { exponent + (HEX_PLACES * 4).to_i64() }
 
@@ -389,9 +384,10 @@ priv fn push_hex_float(mut out: std.bytes.Bytes, spec: FormatSpec, x: f64) {
         while places > 0 && (fraction >> ((HEX_PLACES - places) * 4)) % 16 == 0 { places -= 1 }
     }
     if places > 0 || spec.is_alternate { out.push_byte('.') }
+    let letters = digit_letters(spec.is_uppercase)
     for place in 0..places {
         let digit = if place < HEX_PLACES { (fraction >> ((HEX_PLACES - 1 - place) * 4)) % 16 } else { 0 }
-        out.push_byte(if spec.is_uppercase { UPPER_DIGITS[digit] } else { LOWER_DIGITS[digit] })
+        out.push_byte(letters[digit])
     }
     out.push_byte(if spec.is_uppercase { 'P' } else { 'p' })
     if exponent >= 0 { out.push_byte('+') }

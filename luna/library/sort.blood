@@ -17,8 +17,8 @@
 /// function is by far the most expensive part.
 namespace luna
 
-/// What an item takes: a place in `items`, one in `scratch` and one where `merge_sort` puts it.
-const SORT_BYTES: u64 = 3 * VALUE_BYTES
+/// What an item takes: a place in `items`, one in `kept_alive` and one where `merge_sort` puts it.
+priv const SORT_BYTES: u64 = 3 * VALUE_BYTES
 
 pub fn table_sort<World>(mut vm: Vm<World>) fails { Error } {
     let table = vm.state.table(1)?
@@ -31,11 +31,11 @@ pub fn table_sort<World>(mut vm: Vm<World>) fails { Error } {
     defer vm.state.let_go(held)
     vm.state.hold(length * SORT_BYTES)?
     // Sort a copy, since the function could change the table meanwhile. For the same reason the values are in
-    // `scratch` too: the garbage collector can't see the copy, and must not take any of them.
+    // `kept_alive` too: the garbage collector can't see the copy, and must not take any of them.
     let items = vm.state.heap.tables.items[table.index].list.clone()
-    let place = vm.state.scratch.len()
-    defer vm.state.scratch.truncate(place)
-    for item in items { vm.state.scratch.push(item) }
+    let place = vm.state.kept_alive.len()
+    defer vm.state.kept_alive.truncate(place)
+    for item in items { vm.state.kept_alive.push(item) }
     merge_sort(mut items) { a, b => vm.comes_first(comparison, a, b)? }?
     for i in 0..items.len() { vm.state.heap.set(table, .Number((i + 1).to_f64()), items[i]) }
 }
@@ -57,7 +57,7 @@ priv fn Vm.comes_first<World>(mut vm: Vm<World>, comparison: Value, a: Value, b:
 // ---- The algorithm ----
 
 /// The length of the first pieces. For so few items, putting each into its place is faster than merging.
-const FIRST_PIECE: u64 = 8
+priv const FIRST_PIECE: u64 = 8
 
 /// Sorts `items`. `less(a, b)` says whether `a` comes before `b`.
 ///

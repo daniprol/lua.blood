@@ -13,12 +13,25 @@
 /// The script stands still meanwhile. So this only happens when the heap has doubled since last time,
 /// which keeps the average cost of making an object low.
 ///
-/// It may only run between two instructions, or when a function written in Blood asks for it. Then every
-/// value in use is somewhere on a stack or in `results`, and never only in a local variable of Blood.
+/// **The rule for everybody who writes Blood code here.** A `Value` is only an id, and the collector can't see
+/// the local variables of Blood. If a table is only in one of those, it's freed, and the id then stands for some
+/// other table. But the collector never runs just because something is made. It runs at three moments:
+///
+///   - between two instructions of the run loop
+///   - when a library function asks for it, as `collectgarbage` does
+///   - so also while Blood calls a function of the script, for example with `Vm.call_values`
+///
+/// Code that does none of this may keep values in local variables and make as many new ones as it likes. A value
+/// that is needed after such a call has to be in a place where `mark_roots` looks:
+///
+///   - the arguments of the running function; `State.set_argument` puts a value in the place of one
+///   - `State.results`, for what the function will answer
+///   - `State.kept_alive`, for anything else; whoever puts something there takes it away again
+///   - a table that the script can reach, or `Vm.pin` for programs that use luna
 namespace luna
 
 /// What a collection has to remember on its way.
-pub struct Marking {
+priv struct Marking {
     /// Objects that are marked, but whose contents aren't yet. A list, and not a function that calls itself:
     /// a linked list of a million tables would overflow Blood's stack.
     priv to_visit: Vec<Value> = []
@@ -44,7 +57,7 @@ pub fn State.collect_or_fail(mut state: State) fails { Error } {
 }
 
 /// No text may be longer than 2 GB, whatever the memory limit is. LuaJIT has the same rule.
-const LONGEST_TEXT: u64 = 1 << 31
+priv const LONGEST_TEXT: u64 = 1 << 31
 
 /// Refuses to make a text of `size` bytes if that would exceed the memory limit. Whoever makes something
 /// whose size a script decides, such as `string.rep`, has to ask first.
@@ -54,8 +67,9 @@ pub fn State.check_room(mut state: State, size: u64) fails { Error } {
     if size > state.max_bytes || state.heap.bytes + size > state.max_bytes * 2 { fail state.out_of_memory() }
 }
 
-/// Notes that a library function keeps `size` more bytes in Blood while it calls the script. A script can get
-/// such functions to call each other, and then those bytes add up. `let_go` has to follow, also after a failure:
+/// Notes that a library function keeps `size` more bytes in a local variable while it calls the script, such as
+/// the new text that `gsub` is building. A script can get such functions to call each other, and then those bytes
+/// add up. `let_go` has to follow, also after a failure:
 ///
 ///     let before = state.held
 ///     defer state.let_go(before)
@@ -103,7 +117,7 @@ priv fn State.mark_roots(mut state: State, mut marking: Marking) {
     for metatable in state.heap.type_metatables.clone() { state.heap.mark_table(metatable, mut marking) }
     for metatable in state.heap.kind_metatables.clone() { state.heap.mark_table(metatable, mut marking) }
     for value in state.results { state.heap.mark(value, mut marking) }
-    for value in state.scratch { state.heap.mark(value, mut marking) }
+    for value in state.kept_alive { state.heap.mark(value, mut marking) }
     for level in state.trace { state.heap.mark(level.function, mut marking) }
 
     // What is above the used part of the stack is left over from calls that are done. It must not keep
@@ -283,13 +297,13 @@ priv fn State.sweep(mut state: State) {
         else if state.heap.tables.marks[id] == .White { state.heap.tables.release(id, Table {}) }
     }
     for id in 0..state.heap.functions.items.len() {
-        if state.heap.functions.keep(id) { bytes += CLOSURE_BYTES + state.heap.functions.items[id].cells.len() * 4 }
+        if state.heap.functions.keep(id) { bytes += state.heap.functions.items[id].bytes() }
         else if state.heap.functions.marks[id] == .White {
             state.heap.functions.release(id, Closure { prototype: PrototypeId { index: 0 }, cells: [], globals: NO_TABLE })
         }
     }
     for id in 0..state.heap.natives.items.len() {
-        if state.heap.natives.keep(id) { bytes += NATIVE_BYTES + state.heap.natives.items[id].kept.len() * 16 }
+        if state.heap.natives.keep(id) { bytes += state.heap.natives.items[id].bytes() }
         else if state.heap.natives.marks[id] == .White {
             state.heap.natives.release(id, Native { name: TextId { index: 0 }, kind: .Allowed })
         }
@@ -317,7 +331,7 @@ priv fn State.sweep(mut state: State) {
 /// collection.
 pub fn State.audit(state: State) -> u64 {
     let heap: view Heap = state.heap
-    let wrong = heap.count_freed(state.results) + heap.count_freed(state.scratch) + heap.count_freed_in(state.thread)
+    let wrong = heap.count_freed(state.results) + heap.count_freed(state.kept_alive) + heap.count_freed_in(state.thread)
         + heap.count_freed([.Table(state.globals), .Table(state.registry), .Table(state.pins), .Native(state.call.native)])
         + heap.count_freed(heap.cells.items)
     for i in 0..heap.tables.items.len() {

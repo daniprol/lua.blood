@@ -1,7 +1,7 @@
 /// The functions without a prefix: `type`, `select`, `setmetatable` and so on.
 ///
-/// Those that call other functions are elsewhere: `pcall` and `tostring` in `control.blood`, `print` and
-/// `load` in `callback.blood`.
+/// Those that call other functions are elsewhere: `pcall` and `tostring` in `control.blood`, `print` in
+/// `callback.blood`, and `load` in `modules.blood`.
 namespace luna
 
 @derive(Copy, Eq)
@@ -27,7 +27,7 @@ pub fn State.install_base(mut state: State) {
     state.set_global_field("_VERSION", version)
 }
 
-pub fn State.set_global_field(mut state: State, name: str, value: Value) { state.heap.set_field(state.globals, name, value) }
+priv fn State.set_global_field(mut state: State, name: str, value: Value) { state.heap.set_field(state.globals, name, value) }
 
 pub fn BaseFunction.run(function: BaseFunction, mut state: State) fails { Error } {
     match function {
@@ -82,7 +82,7 @@ pub fn BaseFunction.run(function: BaseFunction, mut state: State) fails { Error 
         }
         .Select => state.select()?
         .SetFenv => state.set_environment()?
-        .SetMetatable => state.set_metatable_argument()?
+        .SetMetatable => state.set_metatable_of_table()?
         .ToNumber => state.convert_to_number()?
         .Type => {
             let name = state.any(1)?.type_name()
@@ -128,9 +128,8 @@ priv fn State.raise_error(mut state: State) fails { Error } {
 // ---- Tables ----
 
 /// `table[key] = value` without metamethods, for a key that comes from the script.
-pub fn State.set_raw(mut state: State, table: TableId, key: Value, value: Value) fails { Error } {
-    if key.is_nil() { fail state.error("table index is nil") }
-    if !is_valid_key(key) { fail state.error("table index is NaN") }
+priv fn State.set_raw(mut state: State, table: TableId, key: Value, value: Value) fails { Error } {
+    state.check_key(key)?
     state.heap.set(table, key, value)
 }
 
@@ -140,13 +139,19 @@ priv fn State.visible_metatable(state: State, metatable: TableId) -> Value {
     if field.is_nil() { .Table(metatable) } else { field }
 }
 
-priv fn State.set_metatable_argument(mut state: State) fails { Error } {
-    let table = state.table(1)?
-    let new: TableId = match state.argument(2) {
+/// Argument 2 of `setmetatable`, which can't just be missing. Nil takes the metatable away.
+pub fn State.metatable_argument(mut state: State) -> TableId fails { Error } {
+    match state.argument(2) {
         .Table(id) => id
         .Nil if state.argument_count() >= 2 => NO_TABLE
         _ => fail state.argument_error(2, "nil or table expected")
     }
+}
+
+/// `setmetatable(table, metatable)`
+priv fn State.set_metatable_of_table(mut state: State) fails { Error } {
+    let table = state.table(1)?
+    let new = state.metatable_argument()?
     if !state.heap.metamethod(.Table(table), .Metatable).is_nil() { fail state.error("cannot change a protected metatable") }
     state.heap.set_metatable(.Table(table), new)
     state.give(.Table(table))
@@ -206,32 +211,19 @@ priv fn State.convert_to_number(mut state: State) fails { Error } {
 /// Reads whole numbers such as `ff` in base 16, with letters for the digits from 10 on. In base 16 there may be a
 /// `0x` in front.
 priv fn parse_digits(text: [u8], base: f64) -> Option<f64> {
-    let trimmed = trim_spaces(text)
+    let trimmed = without_spaces(text)
     let is_negative = trimmed.starts_with("-")
     let has_sign = is_negative || trimmed.starts_with("+")
-    let digits = if has_sign { trimmed[1..trimmed.len()] } else { trimmed }
-    if base == 16.0 && (digits.starts_with("0x") || digits.starts_with("0X")) { digits = digits[2..digits.len()] }
+    let digits = if has_sign { trimmed[1..] } else { trimmed }
+    if base == 16.0 && (digits.starts_with("0x") || digits.starts_with("0X")) { digits = digits[2..] }
     if digits.len() == 0 { return .None }
     let total: f64 = 0.0
     for letter in digits {
-        let digit = match letter {
-            _ if letter >= '0' && letter <= '9' => letter - '0'
-            _ if letter >= 'a' && letter <= 'z' => letter - 'a' + 10
-            _ if letter >= 'A' && letter <= 'Z' => letter - 'A' + 10
-            _ => return .None
-        }
+        let digit = digit_value(letter)?
         if digit.to_f64() >= base { return .None }
         total = total * base + digit.to_f64()
     }
     .Some(if is_negative { -total } else { total })
-}
-
-priv fn trim_spaces(text: [u8]) -> [u8] {
-    let from: u64 = 0
-    let to = text.len()
-    while from < to && is_space(text[from]) { from += 1 }
-    while to > from && is_space(text[to - 1]) { to -= 1 }
-    text[from..to]
 }
 
 // ---- Environments ----
@@ -288,7 +280,7 @@ priv fn State.set_environment(mut state: State) fails { Error } {
 pub fn State.give_loaded(mut state: State, source: TextId, name: TextId, globals: TableId) fails { Error } {
     // Clones, because compiling adds texts to the heap that `source` is in.
     let bytes = state.heap.text_bytes(source).to_vec()
-    let label = std.text.from_utf8_lossy(state.heap.text_bytes(name))
+    let label = state.heap.text_str(name)
     // Compiling takes far longer than copying: about a step for each byte.
     state.count_work(bytes.len() * WORK_PER_STEP)
     match (try state.load(bytes, label)) {
@@ -330,7 +322,7 @@ priv fn State.new_proxy(mut state: State) fails { Error } {
 
 priv fn State.collect_garbage(mut state: State) fails { Error } {
     let option = if state.argument(1).is_nil() { state.heap.text("collect") } else { state.text(1)? }
-    let word = std.text.from_utf8_lossy(state.heap.text_bytes(option))
+    let word = state.heap.text_str(option)
     match word {
         "collect" => { state.forget_unused_registers(); state.collect(); state.give_number(0.0) }
         "count" => state.give_number(state.heap.bytes.to_f64() / 1024.0)
@@ -351,6 +343,8 @@ priv fn State.forget_unused_registers(mut state: State) {
     for i in end..state.thread.used() { state.thread.stack[i] = .Nil }
 }
 
+// ---- Values as text ----
+
 /// How `tostring` shows a value, without metamethods.
 pub fn Heap.show(mut heap: Heap, v: Value) -> Value {
     if v is .Text(_) { return v }
@@ -359,6 +353,7 @@ pub fn Heap.show(mut heap: Heap, v: Value) -> Value {
     heap.text_value(bytes)
 }
 
+/// The same at the end of `out`, without making a text of it.
 pub fn Heap.push_shown(heap: Heap, v: Value, mut out: std.bytes.Bytes) {
     match v {
         .Nil => out.push_str("nil")
@@ -378,8 +373,5 @@ pub fn Heap.push_shown(heap: Heap, v: Value, mut out: std.bytes.Bytes) {
 /// `table: 0x0000002a`
 priv fn push_address(mut out: std.bytes.Bytes, kind: str, id: u32) {
     out.push_str("$kind: 0x")
-    for place in 0..8 {
-        let digit = ((id >> (28 - place * 4).to_u32()) & 15).to_u8()
-        out.push_byte(if digit < 10 { '0' + digit } else { 'a' + digit - 10 })
-    }
+    out.push_hex(id.to_u64(), 8, .Lower)
 }

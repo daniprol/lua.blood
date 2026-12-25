@@ -171,7 +171,7 @@ priv fn Stream.read_number(mut stream: Stream) -> ReadAnswer {
 }
 
 /// Enough for any sensible number. Without a limit, a file full of digits would be one.
-const LONGEST_NUMBER: u64 = 400
+priv const LONGEST_NUMBER: u64 = 400
 
 /// Whether the script can get this file's next bytes, or whether they are used up.
 pub fn Stream.unread(stream: Stream) -> u64 { stream.input.len() - stream.next }

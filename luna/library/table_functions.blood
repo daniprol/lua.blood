@@ -58,7 +58,7 @@ pub fn State.length_of(state: State, table: TableId) -> u64 { state.heap.tables.
 
 /// `insert` accepts positions below 1, and then moves the keys from there on too. This is how far below it goes,
 /// so that a script can't keep us busy for hours.
-const LOWEST_POSITION: i64 = -100_000
+priv const LOWEST_POSITION: i64 = -100_000
 
 /// `table.insert(list, value)` or `table.insert(list, position, value)`
 priv fn State.table_insert(mut state: State) fails { Error } {
@@ -105,7 +105,7 @@ priv fn State.table_remove(mut state: State) fails { Error } {
 }
 
 /// A longer range is a mistake, or an attempt to keep us busy.
-const MAX_MOVED: f64 = 100_000_000.0
+priv const MAX_MOVED: f64 = 100_000_000.0
 
 /// `table.move(from, first, last, to, other)`: copies `from[first..last]` to `other[to..]`. Without `other` it
 /// stays in the same table.
@@ -181,15 +181,15 @@ pub fn table_foreach<World>(mut vm: Vm<World>) fails { Error } {
     let table = vm.state.table(1)?
     let function = vm.state.function(2)?
     // `function` may remove the entry that we are at. The garbage collector must not take its key, because we
-    // go on from there. So the key is in `scratch` while `function` runs.
-    let place = vm.state.scratch.len()
-    defer vm.state.scratch.truncate(place)
-    vm.state.scratch.push(.Nil)
+    // go on from there. So the key is in `kept_alive` while `function` runs.
+    let place = vm.state.kept_alive.len()
+    defer vm.state.kept_alive.truncate(place)
+    vm.state.kept_alive.push(.Nil)
     loop {
-        let entry = vm.state.heap.tables.items[table.index].next(vm.state.scratch[place], mut vm.state.steps)
+        let entry = vm.state.heap.tables.items[table.index].next(vm.state.kept_alive[place], mut vm.state.steps)
         let .Some(slot) = entry else { fail vm.state.error("invalid key to 'next'") }
         if slot.key.is_nil() { return }
-        vm.state.scratch[place] = slot.key
+        vm.state.kept_alive[place] = slot.key
         let answer = vm.call_for_one(function, [slot.key, slot.value])?
         if !answer.is_nil() { return vm.state.give(answer) }
     }

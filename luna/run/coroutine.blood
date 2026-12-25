@@ -80,7 +80,7 @@ priv fn State.switch_to(mut state: State, next: CoroutineId, status: CoroutineSt
 
 /// How many coroutines may wait for each other. Real Lua has the same limit. It stops a script that resumes
 /// new coroutines forever before it runs out of memory, which `pcall` couldn't catch.
-const MAX_WAITING_COROUTINES: u64 = 200
+priv const MAX_WAITING_COROUTINES: u64 = 200
 
 /// Why a coroutine can't go on now, or `.None` if it can.
 pub fn State.why_not_resumed(state: State, id: CoroutineId) -> Option<str> {

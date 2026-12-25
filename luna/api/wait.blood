@@ -136,6 +136,6 @@ priv fn Vm.next_part<World>(mut vm: Vm<World>, steps: u64, has_host: bool, host:
 priv fn Vm.end_parts<World>(mut vm: Vm<World>) {
     vm.is_paused = false
     vm.state.results.truncate(vm.state.results_start)
-    vm.state.scratch.truncate(0)
+    vm.state.kept_alive.truncate(0)
     vm.state.thread.free = 0
 }

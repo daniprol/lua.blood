@@ -10,7 +10,7 @@
 /// The functions here answer a `.Cell`, which no table can hold, for "that isn't for me to decide".
 namespace luna
 
-const DONT_KNOW: Value = .Cell(CellId { index: 0 })
+priv const DONT_KNOW: Value = .Cell(CellId { index: 0 })
 
 /// Lua gives up after so many tables: they may form a circle.
 pub const MAX_CHAIN_OF_TABLES: u64 = 100
@@ -72,6 +72,12 @@ pub fn is_valid_key(key: Value) -> bool {
         .Number(n) => n == n      // NaN is the only number that isn't equal to itself
         _ => true
     }
+}
+
+/// Refuses keys that `is_valid_key` doesn't allow.
+@inline
+pub fn State.check_key(mut state: State, key: Value) fails { Error } {
+    if !is_valid_key(key) { fail state.error(if key.is_nil() { "table index is nil" } else { "table index is NaN" }) }
 }
 
 /// One step of `for k, v in pairs(t)` or `ipairs(t)`, if `iterator` is the function that those give.

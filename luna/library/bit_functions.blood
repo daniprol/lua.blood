@@ -67,12 +67,12 @@ priv fn rotate_left(x: u32, distance: u32) -> u32 {
 }
 
 /// The most digits that `tohex` gives, as in LuaJIT.
-const MAX_HEX_DIGITS: u32 = 254
+priv const MAX_HEX_DIGITS: u32 = 254
 
 /// `tohex(x, digits)`. A negative number of digits asks for capital letters.
 priv fn State.give_hex(mut state: State, x: u32) fails { Error } {
     let wanted: i32 = if state.argument(2).is_nil() { 8 } else { state.bits(2)?.to_i32() }
-    let letters: [u8] = if wanted < 0 { b"0123456789ABCDEF" } else { b"0123456789abcdef" }
+    let letters = digit_letters(wanted < 0)
     let count = std.num.min(wanted.unsigned_abs(), MAX_HEX_DIGITS)
     let text = std.bytes.Bytes.new()
     for i in 0..count {

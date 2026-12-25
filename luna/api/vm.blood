@@ -99,9 +99,12 @@ pub fn Vm.new_function<World>(mut vm: Vm<World>, name: str, function: fn(mut Vm<
 /// Gives scripts a function that the block of `run_with` does; see there. The block can use files, the
 /// clock and everything else that a stored function can't.
 pub fn Vm.allow<World>(mut vm: Vm<World>, name: str) {
-    let value = new_native(mut vm, name, .Nil, .Allowed)
+    let value = vm.new_allowed(name)
     set_path(mut vm, name, value)
 }
+
+/// Makes such a function without giving it to scripts yet.
+pub fn Vm.new_allowed<World>(mut vm: Vm<World>, name: str) -> Value { new_native(mut vm, name, .Nil, .Allowed) }
 
 /// `kind` is an object of the kind that it's a method of, or nil.
 priv fn new_member<World>(mut vm: Vm<World>, name: str, kind: Value, function: fn(mut Vm<World>) -> Result<(), Error>) -> Value {
@@ -111,11 +114,11 @@ priv fn new_member<World>(mut vm: Vm<World>, name: str, kind: Value, function: f
 
 // What a function of the program keeps in `Native.kept`.
 /// Its whole name, such as `game.spawn`. Error messages only have the last part, as in real Lua.
-const KEPT_NAME: u64 = 0
+priv const KEPT_NAME: u64 = 0
 /// An object of the kind that it's a method of, or nil.
-const KEPT_KIND: u64 = 1
+priv const KEPT_KIND: u64 = 1
 /// Values from `bind`.
-const KEPT_VALUES: u64 = 2
+priv const KEPT_VALUES: u64 = 2
 
 priv fn new_native<World>(mut vm: Vm<World>, name: str, kind: Value, function: NativeKind) -> Value {
     let parts = name.split(".")
@@ -135,7 +138,7 @@ pub fn Vm.bind<World>(mut vm: Vm<World>, function: Value, values: [Value]) -> Va
     if native.kept.len() < KEPT_VALUES { return function }
     let kept: Vec<Value> = [native.kept[KEPT_NAME], native.kept[KEPT_KIND]]
     for value in values { kept.push(value) }
-    let name = std.text.from_utf8_lossy(vm.state.heap.text_bytes(native.name))
+    let name = vm.state.heap.text_str(native.name)
     vm.state.heap.new_native(name, native.kind, move kept)
 }
 

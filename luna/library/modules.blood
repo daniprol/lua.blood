@@ -12,7 +12,8 @@
 ///                              function, which makes the module.
 ///     package.preload[name]    where the first of those looks. `Vm.add_module` puts modules there.
 ///
-/// This library can't read files. The package `luna_os` adds a function to `package.loaders` that can.
+/// This library can't read files. The package `luna_os` adds a function to `package.loaders` that can, and it
+/// replaces `require` by one that lets modules use files too.
 namespace luna
 
 /// The functions that only need the `State`.
@@ -20,17 +21,17 @@ namespace luna
 pub enum ModuleFunction { FindPreloaded, LoadLib, SeeAll }
 
 // Where the registry keeps the tables that `require` needs, even if a script changes `package`.
-const LOADED: str = "_LOADED"
-const PACKAGE: str = "_PACKAGE"
+priv const LOADED: str = "_LOADED"
+priv const PACKAGE: str = "_PACKAGE"
 
 /// The value of `package.loaded[name]` while the module is being made. If somebody requires it then, two
 /// modules are waiting for each other.
-const BEING_LOADED: Value = .Object(Object { kind: NO_KIND, id: 0xffffffff })
+priv const BEING_LOADED: Value = .Object(Object { kind: NO_KIND, id: 0xffffffff })
 
 /// Where `luna_os` looks for modules. `?` stands for the name.
-const DEFAULT_PATH: str = "./?.lua;./?/init.lua"
+priv const DEFAULT_PATH: str = "./?.lua;./?/init.lua"
 /// For programs that take paths apart: what is between folders, between the parts of a path, and so on.
-const PATH_SIGNS: str = "/\n;\n?\n!\n-"
+priv const PATH_SIGNS: str = "/\n;\n?\n!\n-"
 
 pub fn State.install_modules(mut state: State) {
     let package = state.library_table("package")
@@ -52,7 +53,7 @@ pub fn State.install_modules(mut state: State) {
 
 pub fn Vm.install_modules<World>(mut vm: Vm<World>) {
     vm.register("load") { mut vm => try vm.load_script() }
-    vm.register("require") { mut vm => try vm.require_module() }
+    vm.register("require") { mut vm => try require_by(mut vm, false) { mut vm => .Err(no_host(mut vm)) } }
     vm.register("module") { mut vm => try vm.begin_module() }
 }
 
@@ -94,7 +95,7 @@ pub fn ModuleFunction.run(function: ModuleFunction, mut state: State) fails { Er
             let .Table(preload) = state.package_field("preload") else { fail state.error("'package.preload' must be a table") }
             let found = state.heap.get(preload, .Text(name))
             if !found.is_nil() { return state.give(found) }
-            let shown = state.shown_text(name)
+            let shown = state.heap.text_str(name)
             state.give_text("\n\tno field package.preload['$shown']")
         }
         // The answer of a real Lua that was built without libraries in C.
@@ -117,25 +118,29 @@ pub fn ModuleFunction.run(function: ModuleFunction, mut state: State) fails { Er
     }
 }
 
-/// A text as a `str`, for a message.
-priv fn State.shown_text(state: State, text: TextId) -> str { std.text.from_utf8_lossy(state.heap.text_bytes(text)) }
-
 // ---- require ----
 //
 // From here on functions of the script get called, and those may throw things away or start the garbage
-// collector. So nothing is kept in a local variable across a call: the name is safe as our argument, and the
-// tables are looked up again.
+// collector; see the rule in `collect.blood`. So the name stays our argument, where it's safe, and the tables
+// are looked up again after each call.
 
-priv fn Vm.require_module<World>(mut vm: Vm<World>) fails { Error } {
+/// `require`, for a program whose modules need functions from `allow` while they are loading. The block does those,
+/// as in `run_with`. `luna_os` gives scripts this one.
+pub fn Vm.require_with<World>(mut vm: Vm<World>, host: (mut Vm<World>) -> Result<(), Error>) fails { Error } {
+    require_by(mut vm, true, host)?
+}
+
+/// `has_host` and `host` are for `nest`.
+priv fn require_by<World>(mut vm: Vm<World>, has_host: bool, host: (mut Vm<World>) -> Result<(), Error>) fails { Error } {
     let name = vm.state.text(1)?
-    let shown = vm.state.shown_text(name)
+    let shown = vm.state.heap.text_str(name)
     let before = vm.state.heap.get(vm.state.loaded_modules(), .Text(name))
     if before == BEING_LOADED { fail vm.state.error("loop or previous error loading module '$shown'") }
     if before.is_true() { return vm.state.give(before) }
 
-    let make = vm.find_module(name)?
+    let make = find_module(mut vm, name, has_host, host)?
     vm.state.heap.set(vm.state.loaded_modules(), .Text(name), BEING_LOADED)
-    let made = vm.call_for_one(make, [.Text(name)])?
+    let made = call_for_one_by(mut vm, make, [.Text(name)], has_host, host)?
     let loaded = vm.state.loaded_modules()
     // A module may also have put itself there, as `module` does. If it did neither, `true` says that it ran.
     if !made.is_nil() { vm.state.heap.set(loaded, .Text(name), made) }
@@ -144,7 +149,9 @@ priv fn Vm.require_module<World>(mut vm: Vm<World>) fails { Error } {
 }
 
 /// Asks the functions in `package.loaders`, one after the other, for the function that makes a module.
-priv fn Vm.find_module<World>(mut vm: Vm<World>, name: TextId) -> Value fails { Error } {
+priv fn find_module<World>(
+    mut vm: Vm<World>, name: TextId, has_host: bool, host: (mut Vm<World>) -> Result<(), Error>
+) -> Value fails { Error } {
     // What the ones that didn't find it have said.
     let messages = std.bytes.Bytes.new()
     let held = vm.state.held
@@ -154,10 +161,10 @@ priv fn Vm.find_module<World>(mut vm: Vm<World>, name: TextId) -> Value fails { 
         let .Table(loaders) = vm.state.package_field("loaders") else { fail vm.state.error("'package.loaders' must be a table") }
         let loader = vm.state.heap.get(loaders, .Number(i))
         if loader.is_nil() {
-            let shown = vm.state.shown_text(name)
+            let shown = vm.state.heap.text_str(name)
             fail vm.state.error("module '$shown' not found:${messages.into_str_lossy()}")
         }
-        let answer = vm.call_for_one(loader, [.Text(name)])?
+        let answer = call_for_one_by(mut vm, loader, [.Text(name)], has_host, host)?
         if answer is .Function(_) | .Native(_) { return answer }
         if answer is .Text(_) | .Number(_) {
             if answer is .Text(id) { vm.state.hold(vm.state.heap.text_bytes(id).len())? }
@@ -176,7 +183,7 @@ priv fn Vm.find_module<World>(mut vm: Vm<World>, name: TextId) -> Value fails { 
 priv fn Vm.begin_module<World>(mut vm: Vm<World>) fails { Error } {
     let name = vm.state.text(1)?
     let table = vm.state.module_table(name)?
-    let shown = vm.state.shown_text(name)
+    let shown = vm.state.heap.text_str(name)
     if vm.state.heap.get(table, vm.state.heap.text_value("_NAME")).is_nil() {
         // For "game.weapons.sword" the package is "game.weapons.".
         let end = (try shown.rfind("."))
@@ -201,7 +208,7 @@ priv fn State.module_table(mut state: State, name: TextId) -> TableId fails { Er
     let loaded = state.loaded_modules()
     if state.heap.get(loaded, .Text(name)) is .Table(id) { return id }
     let table = state.globals
-    let shown = state.shown_text(name)
+    let shown = state.heap.text_str(name)
     // "a.a.a.a" makes a table for each letter.
     state.check_room(shown.len() * TABLE_BYTES)?
     state.count_work(shown.len())
@@ -232,7 +239,7 @@ priv fn Vm.load_script<World>(mut vm: Vm<World>) fails { Error } {
 
     let default_name = "=(load)"
     if vm.state.argument(1) is .Text(_) | .Number(_) {
-        default_name = vm.state.shown_text(vm.state.text(1)?)
+        default_name = vm.state.heap.text_str(vm.state.text(1)?)
     } else {
         let _ = vm.state.function(1)?
         match (try vm.read_script()) {

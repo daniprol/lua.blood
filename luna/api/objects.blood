@@ -70,5 +70,5 @@ pub fn Vm.object_arg<World>(mut vm: Vm<World>, i: u64, kind: u32) -> u32 fails {
 priv fn Vm.kind_name<World>(mut vm: Vm<World>, kind: u32) -> str {
     // A script may have replaced the metatable, or removed it, with `debug.setmetatable`.
     let name = vm.state.heap.metamethod(.Object(Object { kind, id: 0 }), .Name)
-    if name is .Text(id) { std.text.from_utf8_lossy(vm.state.heap.text_bytes(id)) } else { "userdata" }
+    if name is .Text(id) { vm.state.heap.text_str(id) } else { "userdata" }
 }

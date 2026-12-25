@@ -91,8 +91,15 @@ test "whole numbers have to fit exactly" {
 test "a number that Lua can't hold is refused" {
     let vm = Vm.new(())
     vm.set_global("id", 9007199254740992u64)?
-    let result = try vm.set_global("id", 9007199254740994u64)
-    std.r#test.assert_eq("large", message_of(mut vm, move result), "bad global 'id' (a number beyond 2^53 doesn't fit in a Lua number; pass it as a text)")
+    vm.set_global("id", -9007199254740992i64)?
+    // The nearest `f64` of the first two is 2^53 itself, so checking after the conversion would be too late.
+    let results: Vec<Result<(), Error>> = [
+        try vm.set_global("id", 9007199254740993u64), try vm.set_global("id", -9007199254740993i64)
+        try vm.set_global("id", 9007199254740994u64), try vm.set_global("id", std.i64.MIN)
+    ]
+    for result in move results {
+        std.r#test.assert_eq("large", message_of(mut vm, move result), "bad global 'id' (a number beyond 2^53 doesn't fit in a Lua number; pass it as a text)")
+    }
 }
 
 test "bytes pass through unchanged" {

@@ -26,10 +26,10 @@ pub struct TextIndex {
 }
 
 /// Nothing was ever here: a search can stop.
-const FREE_PLACE: u32 = 0xffffffff
+priv const FREE_PLACE: u32 = 0xffffffff
 /// The text that was here is gone, but what the search looks for may come after it.
-const REMOVED_PLACE: u32 = 0xfffffffe
-const FIRST_PLACES: u64 = 256
+priv const REMOVED_PLACE: u32 = 0xfffffffe
+priv const FIRST_PLACES: u64 = 256
 
 pub fn TextIndex.new(seed: u64) -> TextIndex {
     TextIndex { places: Vec.filled(FIRST_PLACES, FREE_PLACE), seed }
@@ -122,6 +122,9 @@ pub fn Heap.forget_text(mut heap: Heap, id: u64) {
 @inline
 pub fn Heap.text_bytes(heap: Heap, id: TextId) -> [u8] { heap.texts.items[id.index].bytes }
 
+/// The text as a `str`, for messages. A `str` is Unicode text: bytes that aren't become the sign for "unreadable".
+pub fn Heap.text_str(heap: Heap, id: TextId) -> str { std.text.from_utf8_lossy(heap.text_bytes(id)) }
+
 /// The text as a value, for the many places that want to hand one to a script.
 @inline
 pub fn Heap.text_value(mut heap: Heap, bytes: [u8]) -> Value { .Text(heap.text(bytes)) }
@@ -131,7 +134,7 @@ pub fn Heap.text_less(heap: Heap, a: TextId, b: TextId) -> bool {
     a != b && is_less(heap.text_bytes(a), heap.text_bytes(b))
 }
 
-pub fn is_less(a: [u8], b: [u8]) -> bool {
+priv fn is_less(a: [u8], b: [u8]) -> bool {
     let shorter = std.num.min(a.len(), b.len())
     for i in 0..shorter {
         if a[i] != b[i] { return a[i] < b[i] }

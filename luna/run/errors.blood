@@ -125,8 +125,9 @@ pub fn local_name(prototype: Prototype, at: u32, register: u16) -> Option<str> {
     .None
 }
 
-priv fn constant_name(prototype: Prototype, constant: u64, heap: Heap) -> str {
-    if prototype.constants[constant] is .Text(id) { std.text.from_utf8_lossy(heap.text_bytes(id)) } else { "?" }
+/// A constant that is the name of a global variable or a field.
+pub fn constant_name(prototype: Prototype, constant: u64, heap: Heap) -> str {
+    if prototype.constants[constant] is .Text(id) { heap.text_str(id) } else { "?" }
 }
 
 /// The last instruction before `end` that writes `register`. None if a jump may have gone over it, as in

@@ -137,8 +137,7 @@ priv fn State.set_index(mut state: State, object: Value, key: Value, value: Valu
             // `__newindex` is only for keys that the table doesn't have.
             if state.heap.get(id, key).is_nil() { handler = state.heap.metamethod(target, .NewIndex) }
             if handler.is_nil() {
-                if key.is_nil() { fail state.error("table index is nil") }
-                if !is_valid_key(key) { fail state.error("table index is NaN") }
+                state.check_key(key)?
                 state.heap.set(id, key, value)
                 return .Continue
             }

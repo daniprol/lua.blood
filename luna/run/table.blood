@@ -39,12 +39,14 @@ pub struct Table {
 @derive(Copy)
 pub struct Slot { pub key: Value, pub value: Value }
 
+priv const SLOT_BYTES: u64 = 2 * VALUE_BYTES
+
 /// Stands for "no table".
 pub const NO_TABLE: TableId = TableId { index: 0xffffffff }
 
 /// About how many bytes the table takes, to decide when to collect garbage.
 @inline
-pub fn Table.bytes(t: Table) -> u64 { TABLE_BYTES + t.list.cap() * 16 + t.slots.len() * 32 }
+pub fn Table.bytes(t: Table) -> u64 { TABLE_BYTES + t.list.cap() * VALUE_BYTES + t.slots.len() * SLOT_BYTES }
 
 /// `#t`
 @inline
@@ -203,10 +205,10 @@ priv fn Table.move_next_items(mut t: Table) {
 }
 
 /// Stays in the slot of a key that moved to the list. NaN isn't equal to anything, so no search ends here.
-const MOVED: Slot = Slot { key: .Number(0.0 / 0.0), value: .Nil }
+priv const MOVED: Slot = Slot { key: .Number(0.0 / 0.0), value: .Nil }
 
 /// Lists shorter than this are never checked for holes.
-const SPARSE_LIST: u64 = 64
+priv const SPARSE_LIST: u64 = 64
 
 priv fn Table.is_sparse(t: Table) -> bool {
     let used: u64 = 0
@@ -383,7 +385,7 @@ priv fn Table.position_after(t: Table, key: Value) -> Option<u64> {
 // ---- Keys ----
 
 /// What `list_position` answers for a number that can't be in a list.
-const NOT_IN_LIST: u64 = 0xffffffff
+priv const NOT_IN_LIST: u64 = 0xffffffff
 
 /// Where `t[n]` is in the list: 1.0 is at 0, 2.0 is at 1. Numbers such as 0, -1 and 2.5 give
 /// `NOT_IN_LIST`, which is past the end of any list.
@@ -395,10 +397,10 @@ priv fn list_position(n: f64) -> u64 {
 }
 
 /// Multiplying a key by a large odd number mixes every bit into the high half, which is the half that we use.
-const SPREAD: u64 = 0x9e3779b97f4a7c15
+priv const SPREAD: u64 = 0x9e3779b97f4a7c15
 
 /// No search has to walk this far, unless a script has chosen its keys to make that happen.
-const LONG_WALK: u64 = 1000
+priv const LONG_WALK: u64 = 1000
 
 @inline(always)
 priv fn hash_id(id: u32, spread: u64) -> u64 { id.to_u64().wrapping_mul(spread) >> 32 }

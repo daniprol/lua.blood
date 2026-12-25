@@ -19,7 +19,7 @@ fn assert_at_rest<World>(vm: Vm<World>) {
     assert state.thread.free == 0
     assert state.results.len() == 0
     assert state.results_start == 0
-    assert state.scratch.len() == 0
+    assert state.kept_alive.len() == 0
     assert state.current.index == 0
     assert vm.nesting == 0
 }

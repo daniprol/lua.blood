@@ -7,7 +7,8 @@
 ///     heap.set(id, .Number(1.0), .Bool(true))
 ///     heap.tables.items[id.index].list.len()        -- 1
 ///
-/// Nothing is freed until the garbage collector runs; see `collect.blood`.
+/// Nothing is freed until the garbage collector runs. An id is good until then; `collect.blood` says how to keep
+/// what it stands for.
 namespace luna
 
 pub struct Heap {
@@ -41,11 +42,15 @@ pub struct Heap {
 /// The heap may always grow to this size before the first collection.
 pub const FIRST_COLLECTION: u64 = 1 << 20
 
-// About how many bytes an object takes besides its contents.
+// About how many bytes things take. They needn't be exact: they only decide when to collect garbage, and when the
+// memory limit is reached.
+pub const VALUE_BYTES: u64 = 16
+priv const ID_BYTES: u64 = 4
+// And objects, besides their contents.
 pub const TEXT_BYTES: u64 = 48
 pub const TABLE_BYTES: u64 = 88
-pub const CLOSURE_BYTES: u64 = 40
-pub const NATIVE_BYTES: u64 = 56
+priv const CLOSURE_BYTES: u64 = 40
+priv const NATIVE_BYTES: u64 = 56
 pub const CELL_BYTES: u64 = 24
 pub const COROUTINE_BYTES: u64 = 256
 
@@ -57,6 +62,8 @@ pub struct Closure {
     pub globals: TableId
 }
 
+pub fn Closure.bytes(closure: Closure) -> u64 { CLOSURE_BYTES + closure.cells.len() * ID_BYTES }
+
 /// A function written in Blood.
 pub struct Native {
     /// For error messages: `insert`.
@@ -65,6 +72,8 @@ pub struct Native {
     /// Values that it keeps between calls. `string.gmatch` keeps its text and pattern here.
     pub kept: Vec<Value> = []
 }
+
+pub fn Native.bytes(native: Native) -> u64 { NATIVE_BYTES + native.kept.len() * VALUE_BYTES }
 
 @derive(Copy)
 pub enum NativeKind {
@@ -104,8 +113,9 @@ pub fn Heap.new_table(mut heap: Heap, items: u64 = 0, fields: u64 = 0) -> TableI
 }
 
 pub fn Heap.new_closure(mut heap: Heap, prototype: PrototypeId, move cells: Vec<CellId>, globals: TableId) -> FunctionId {
-    heap.bytes += CLOSURE_BYTES + cells.len() * 4
-    FunctionId { index: heap.functions.add(Closure { prototype, cells: move cells, globals }) }
+    let closure = Closure { prototype, cells: move cells, globals }
+    heap.bytes += closure.bytes()
+    FunctionId { index: heap.functions.add(move closure) }
 }
 
 /// Moves a variable from a register to the heap, so that it can outlive the call that made it:
@@ -120,19 +130,26 @@ pub fn Heap.new_cell(mut heap: Heap, value: Value) -> CellId {
 }
 
 pub fn Heap.new_native(mut heap: Heap, name: str, kind: NativeKind, move kept: Vec<Value>) -> Value {
-    heap.bytes += NATIVE_BYTES + kept.len() * 16
-    let name_id = heap.text(name)
-    .Native(NativeId { index: heap.natives.add(Native { name: name_id, kind, kept: move kept }) })
+    let native = Native { name: heap.text(name), kind, kept: move kept }
+    heap.bytes += native.bytes()
+    .Native(NativeId { index: heap.natives.add(move native) })
 }
 
 // ---- Using tables ----
+
+/// Counts the memory that a table has taken since it had `before` bytes. If it has shrunk, the next collection
+/// finds out.
+@inline
+priv fn Heap.count_growth(mut heap: Heap, table: TableId, before: u64) {
+    let now = heap.tables.items[table.index].bytes()
+    if now > before { heap.bytes += now - before }
+}
 
 /// `table[key] = value` without metatables. It also counts the memory. The key can't be nil or NaN.
 pub fn Heap.set(mut heap: Heap, table: TableId, key: Value, value: Value) {
     let before = heap.tables.items[table.index].bytes()
     heap.tables.items[table.index].set(key, value)
-    let after = heap.tables.items[table.index].bytes()
-    if after > before { heap.bytes += after - before }
+    heap.count_growth(table, before)
 }
 
 /// `table.name = value`, for names that the interpreter knows.
@@ -141,19 +158,18 @@ pub fn Heap.set_field(mut heap: Heap, table: TableId, name: str, value: Value) {
     heap.set(table, key, value)
 }
 
+/// Puts `value` at the end of a list; see `Table.append`.
 pub fn Heap.append(mut heap: Heap, table: TableId, value: Value) {
     let before = heap.tables.items[table.index].bytes()
     heap.tables.items[table.index].append(value)
-    let after = heap.tables.items[table.index].bytes()
-    if after > before { heap.bytes += after - before }
+    heap.count_growth(table, before)
 }
 
 /// Puts `value` in the middle of a list; see `Table.insert_item`.
 pub fn Heap.insert_item(mut heap: Heap, table: TableId, at: u64, value: Value) {
     let before = heap.tables.items[table.index].bytes()
     heap.tables.items[table.index].insert_item(at, value)
-    let after = heap.tables.items[table.index].bytes()
-    if after > before { heap.bytes += after - before }
+    heap.count_growth(table, before)
 }
 
 @inline
@@ -165,8 +181,8 @@ pub fn Heap.is_full(heap: Heap) -> bool { heap.bytes > heap.collect_at }
 
 // ---- Metatables ----
 
-/// Any number of types would do; this is how many `type_number` tells apart.
-const TYPES: u64 = 7
+/// How many types `type_number` tells apart.
+priv const TYPES: u64 = 7
 
 /// The place of a type in `type_metatables`.
 priv fn type_number(v: Value) -> u64 {

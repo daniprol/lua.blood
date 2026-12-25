@@ -39,7 +39,7 @@ test "a number splits in a fraction and a power of two" {
         (smallest, 0.5, -1073), (std.f64.INFINITY, std.f64.INFINITY, 0)
     ]
     for case in cases {
-        std.r#test.assert_eq("${case.0}", split_number(case.0), (case.1, case.2))
+        std.r#test.assert_eq("${case.0}", fraction_and_exponent(case.0), (case.1, case.2))
         // And back again.
         std.r#test.assert_eq("${case.0}", scale(case.1, case.2), case.0)
     }

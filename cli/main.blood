@@ -151,7 +151,7 @@ fn set_arg(mut vm: luna.Vm<()>, command: Command) fails { luna.Error } {
 fn set_path(mut vm: luna.Vm<()>) needs { std.sys.Env } fails { luna.Error } {
     let .Some(wanted) = std.sys.Env.var("LUA_PATH") else { return }
     let .Text(usual) = vm.state.package_field("path") else { return }
-    let usual_places = std.text.from_utf8_lossy(vm.state.heap.text_bytes(usual))
+    let usual_places = vm.state.heap.text_str(usual)
     vm.set_global("package.path", wanted.replace(";;", ";$usual_places;"))?
 }
 

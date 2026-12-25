@@ -27,7 +27,7 @@
 namespace luna_os
 
 /// The standard output is written in pieces of about this size.
-const OUTPUT_SIZE: u64 = 8192
+priv const OUTPUT_SIZE: u64 = 8192
 
 /// Gives scripts `io`, `os`, `dofile` and `loadfile`, and lets `require` find files.
 pub fn install<World>(mut vm: luna.Vm<World>) {
@@ -80,14 +80,14 @@ pub fn answer<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> needs { s
 /// What Lua functions answer if a file can't be used: nil, a message and the number of the error.
 ///
 ///     local file, message, number = io.open("nofile")   -- nil  nofile: No such file or directory  2
-fn give_failure<World>(mut vm: luna.Vm<World>, path: str, error: std.sys.IoError) fails { luna.Error } {
+priv fn give_failure<World>(mut vm: luna.Vm<World>, path: str, error: std.sys.IoError) fails { luna.Error } {
     let message = error.kind.message()
     vm.state.results.truncate(vm.state.results_start)
     vm.give((luna.Value.Nil, if path.is_empty() { message } else { "$path: $message" }, number_of(error.kind)))?
 }
 
 /// The numbers that Linux and macOS have for the common errors.
-fn number_of(kind: std.sys.IoKind) -> i32 {
+priv fn number_of(kind: std.sys.IoKind) -> i32 {
     match kind {
         .NotFound => 2
         .WouldBlock => 11

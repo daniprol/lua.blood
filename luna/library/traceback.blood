@@ -27,8 +27,8 @@ pub struct Level {
 
 /// A traceback shows the first and the last few levels, and `...` for the many that a deep recursion has
 /// in between.
-const FIRST_LEVELS: u64 = 12
-const LAST_LEVELS: u64 = 10
+priv const FIRST_LEVELS: u64 = 12
+priv const LAST_LEVELS: u64 = 10
 /// If there are fewer than this, it shows them all.
 pub const LEVELS_IN_TRACEBACK: u64 = FIRST_LEVELS + LAST_LEVELS + 2
 

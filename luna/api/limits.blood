@@ -40,7 +40,7 @@ pub struct Options {
 }
 
 /// How many steps the run loop gets at a time.
-const SLICE: u64 = 100_000
+priv const SLICE: u64 = 100_000
 
 /// Gives the run loop up to `wanted` steps of what is left. Answers false if nothing is left.
 priv fn grant_steps<World>(mut vm: Vm<World>, wanted: u64) -> bool {

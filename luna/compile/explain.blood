@@ -17,8 +17,8 @@ pub fn meaning(heap: Heap, prototypes: Pool<Prototype>, prototype: Prototype, at
         .LoadNil { first, count } => "${several(prototype, at + 1, first, count)} = nil"
         .LoadBool { to, value } => "${after(prototype, at, to)} = $value"
 
-        .GetGlobal { to, name } => "${after(prototype, at, to)} = global ${name_text(heap, prototype, name.to_u64())}"
-        .SetGlobal { name, from } => "global ${name_text(heap, prototype, name.to_u64())} = ${before(prototype, at, from)}"
+        .GetGlobal { to, name } => "${after(prototype, at, to)} = global ${constant_name(prototype, name.to_u64(), heap)}"
+        .SetGlobal { name, from } => "global ${constant_name(prototype, name.to_u64(), heap)} = ${before(prototype, at, from)}"
         .NewCell { register } => "${before(prototype, at, register)} moves to a new cell"
         .GetCell { to, cell } => "${after(prototype, at, to)} = ${before(prototype, at, cell)}, from its cell"
         .SetCell { cell, from } => "${before(prototype, at, cell)}, in its cell, = ${before(prototype, at, from)}"
@@ -166,16 +166,16 @@ priv fn after(prototype: Prototype, at: u64, register: u16) -> str { register_na
 
 /// The variable in a register while instruction `at` runs, or `r7` for register 7.
 pub fn register_name(prototype: Prototype, register: u16, at: u64) -> str {
-    for local in prototype.locals {
-        if local.register == register && local.from.to_u64() <= at && at < local.to.to_u64() { return local.name.clone() }
-    }
-    "r$register"
+    local_name(prototype, at.to_u32(), register) ?? "r$register"
 }
+
+/// So many registers get their names in one line of a listing. Of more it only says where they start and end.
+priv const MOST_REGISTERS_NAMED: u16 = 5
 
 /// `a, b, r3`, `r3 to r9` if there are many, or `r3 and up` if their number isn't known.
 priv fn several(prototype: Prototype, at: u64, first: u16, count: u16) -> str {
     if count == OPEN { return "${register_name(prototype, first, at)} and up" }
-    if count > 5 { return "r$first to r${first + count - 1}" }
+    if count > MOST_REGISTERS_NAMED { return "r$first to r${first + count - 1}" }
     let names: Vec<str> = [register_name(prototype, first + i, at) for i in 0..count]
     std.text.join(names, ", ")
 }
@@ -221,21 +221,14 @@ priv fn quoted(bytes: [u8]) -> str {
     out
 }
 
-/// The name of a global variable, without quotes.
-priv fn name_text(heap: Heap, prototype: Prototype, constant: u64) -> str {
-    if prototype.constants[constant] is .Text(id) { std.text.from_utf8_lossy(heap.text_bytes(id)) } else { "?" }
-}
-
 /// `.name`, or `["not a name"]`.
 priv fn field_text(heap: Heap, prototype: Prototype, constant: u16) -> str {
-    let name = name_text(heap, prototype, constant.to_u64())
+    let name = constant_name(prototype, constant.to_u64(), heap)
     if is_name(name) { ".$name" } else { "[${constant_text(heap, prototype, constant.to_u64())}]" }
 }
 
 priv fn is_name(text: [u8]) -> bool {
-    if text.is_empty() || std.text.is_ascii_digit(text[0]) { return false }
-    for byte in text {
-        if !(std.text.is_ascii_alnum(byte) || byte == '_') { return false }
-    }
+    if text.is_empty() || is_digit(text[0]) { return false }
+    for byte in text { if !is_name_byte(byte) { return false } }
     true
 }

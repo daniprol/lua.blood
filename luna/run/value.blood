@@ -54,6 +54,10 @@ pub struct Object {
     pub id: u32
 }
 
+/// Not the kind of any object of the host. For objects that scripts only compare or pass back, such as what
+/// `newproxy()` gives.
+pub const NO_KIND: u32 = 0xffffffff
+
 /// Why a script stopped. `value` is what `error(value)` was given, usually a text with a message.
 ///
 /// It is `Copy` on purpose: Blood only stores functions that can fail if their error holds no

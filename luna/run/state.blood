@@ -36,8 +36,9 @@ pub struct State {
     /// belongs to calls that aren't done yet.
     pub results: Vec<Value> = []
     pub results_start: u64 = 0
-    /// Values that a function of the library works on. They are here so that the garbage collector sees them.
-    pub scratch: Vec<Value> = []
+    /// Values that a function written in Blood still needs when it has called the script. They are here so that
+    /// the garbage collector sees them; its rule is at the top of `collect.blood`.
+    pub kept_alive: Vec<Value> = []
     /// How many bytes such functions keep in Blood while they call the script, such as the new text of `gsub`.
     /// The heap doesn't know about those, but they count for the memory limit.
     pub held: u64 = 0

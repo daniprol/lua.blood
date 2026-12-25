@@ -122,39 +122,3 @@ priv fn exact_product(digits: u64, exponent: i64) -> f64 {
     let first_step = exponent / 2
     digits.to_f64() * power_of_two(first_step) * power_of_two(exponent - first_step)
 }
-
-/// 2^exponent, for exponents from -1022 to 1023. An `f64` stores its exponent, plus 1023, in the
-/// bits from 52 on, and bits of zero below that mean 1.0.
-priv fn power_of_two(exponent: i64) -> f64 {
-    std.f64.from_bits((exponent + 1023).to_u64() << 52)
-}
-
-priv fn without_spaces(text: [u8]) -> [u8] {
-    let start: u64 = 0
-    let end = text.len()
-    while start < end && is_space(text[start]) { start += 1 }
-    while end > start && is_space(text[end - 1]) { end -= 1 }
-    text[start..end]
-}
-
-// ---- Kinds of characters ----
-//
-// Only ASCII counts, whatever language the computer is set to.
-
-pub fn is_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
-
-/// What can be in a name: a letter, a digit or `_`.
-pub fn is_name_byte(byte: u8) -> bool {
-    (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || byte == '_' || is_digit(byte)
-}
-
-/// A space, a tab, or one of the characters that end a line or a page: 9 to 13.
-pub fn is_space(byte: u8) -> bool { byte == ' ' || (byte >= 9 && byte <= 13) }
-
-/// The value of a hexadecimal digit: 10 for `a` and `A`.
-pub fn hexadecimal_value(byte: u8) -> Option<u8> {
-    if is_digit(byte) { return .Some(byte - '0') }
-    if byte >= 'a' && byte <= 'f' { return .Some(byte - 'a' + 10) }
-    if byte >= 'A' && byte <= 'F' { return .Some(byte - 'A' + 10) }
-    .None
-}
