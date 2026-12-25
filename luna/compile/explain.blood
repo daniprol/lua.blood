@@ -14,15 +14,11 @@ pub fn meaning(heap: Heap, prototypes: Pool<Prototype>, prototype: Prototype, at
     match prototype.code[at] {
         .Move { to, from } => "${after(prototype, at, to)} = ${before(prototype, at, from)}"
         .LoadConstant { to, constant } => "${after(prototype, at, to)} = ${constant_text(heap, prototype, constant.to_u64())}"
-        .LoadConstantWide { to, high, low } => {
-            let number = high.to_u64() * 65536 + low.to_u64()
-            "${after(prototype, at, to)} = ${constant_text(heap, prototype, number)}"
-        }
         .LoadNil { first, count } => "${several(prototype, at + 1, first, count)} = nil"
         .LoadBool { to, value } => "${after(prototype, at, to)} = $value"
 
-        .GetGlobal { to, name } => "${after(prototype, at, to)} = global ${name_text(heap, prototype, name)}"
-        .SetGlobal { name, from } => "global ${name_text(heap, prototype, name)} = ${before(prototype, at, from)}"
+        .GetGlobal { to, name } => "${after(prototype, at, to)} = global ${name_text(heap, prototype, name.to_u64())}"
+        .SetGlobal { name, from } => "global ${name_text(heap, prototype, name.to_u64())} = ${before(prototype, at, from)}"
         .NewCell { register } => "${before(prototype, at, register)} moves to a new cell"
         .GetCell { to, cell } => "${after(prototype, at, to)} = ${before(prototype, at, cell)}, from its cell"
         .SetCell { cell, from } => "${before(prototype, at, cell)}, in its cell, = ${before(prototype, at, from)}"
@@ -33,6 +29,11 @@ pub fn meaning(heap: Heap, prototypes: Pool<Prototype>, prototype: Prototype, at
         .SetList { table, count, batch } => list_meaning(prototype, at, table, count, batch.to_u64())
         .GetIndex { to, table, key } => "${after(prototype, at, to)} = ${before(prototype, at, table)}[${before(prototype, at, key)}]"
         .SetIndex { table, key, from } => "${before(prototype, at, table)}[${before(prototype, at, key)}] = ${before(prototype, at, from)}"
+        .GetItem { to, table, number } => "${after(prototype, at, to)} = ${before(prototype, at, table)}[$number]"
+        .SetItem { table, number, from } => "${before(prototype, at, table)}[$number] = ${before(prototype, at, from)}"
+        .SetIndexConstant { table, key, constant } => {
+            "${before(prototype, at, table)}[${before(prototype, at, key)}] = ${constant_text(heap, prototype, constant.to_u64())}"
+        }
         .GetField { to, table, name } => "${after(prototype, at, to)} = ${before(prototype, at, table)}${field_text(heap, prototype, name)}"
         .SetField { table, name, from } => "${before(prototype, at, table)}${field_text(heap, prototype, name)} = ${before(prototype, at, from)}"
         .GetMethod { to, object, name } => {
@@ -59,6 +60,7 @@ pub fn meaning(heap: Heap, prototypes: Pool<Prototype>, prototype: Prototype, at
 }
 
 priv fn operator_meaning(heap: Heap, prototype: Prototype, at: u64) -> str {
+    let target = prototype.code[at].target(at) ?? 0      // Not used for those that don't jump.
     match prototype.code[at] {
         .Add { to, left, right } => binary_meaning(prototype, at, to, left, "+", right)
         .Subtract { to, left, right } => binary_meaning(prototype, at, to, left, "-", right)
@@ -80,20 +82,20 @@ priv fn operator_meaning(heap: Heap, prototype: Prototype, at: u64) -> str {
             "${after(prototype, at, to)} = ${std.text.join(parts, " .. ")}"
         }
 
-        .JumpIfFalse { condition, target } => "go to $target unless ${before(prototype, at, condition)}"
-        .JumpIfTrue { condition, target } => "go to $target if ${before(prototype, at, condition)}"
-        .JumpUnlessLess { left, right, target } => "go to $target unless ${pair(prototype, at, left, "<", right)}"
-        .JumpUnlessLessEqual { left, right, target } => "go to $target unless ${pair(prototype, at, left, "<=", right)}"
-        .JumpUnlessEqual { left, right, target } => "go to $target unless ${pair(prototype, at, left, "==", right)}"
-        .JumpIfLess { left, right, target } => "go to $target if ${pair(prototype, at, left, "<", right)}"
-        .JumpIfLessEqual { left, right, target } => "go to $target if ${pair(prototype, at, left, "<=", right)}"
-        .JumpIfEqual { left, right, target } => "go to $target if ${pair(prototype, at, left, "==", right)}"
-        .JumpUnlessLessConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, "<", constant)}"
-        .JumpUnlessLessEqualConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, "<=", constant)}"
-        .JumpUnlessGreaterConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, ">", constant)}"
-        .JumpUnlessGreaterEqualConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, ">=", constant)}"
-        .JumpUnlessEqualConstant { left, constant, target } => "go to $target unless ${pair_constant(heap, prototype, at, left, "==", constant)}"
-        .JumpIfEqualConstant { left, constant, target } => "go to $target if ${pair_constant(heap, prototype, at, left, "==", constant)}"
+        .JumpIfFalse { condition, .. } => "go to $target unless ${before(prototype, at, condition)}"
+        .JumpIfTrue { condition, .. } => "go to $target if ${before(prototype, at, condition)}"
+        .JumpUnlessLess { left, right, .. } => "go to $target unless ${pair(prototype, at, left, "<", right)}"
+        .JumpUnlessLessEqual { left, right, .. } => "go to $target unless ${pair(prototype, at, left, "<=", right)}"
+        .JumpUnlessEqual { left, right, .. } => "go to $target unless ${pair(prototype, at, left, "==", right)}"
+        .JumpIfLess { left, right, .. } => "go to $target if ${pair(prototype, at, left, "<", right)}"
+        .JumpIfLessEqual { left, right, .. } => "go to $target if ${pair(prototype, at, left, "<=", right)}"
+        .JumpIfEqual { left, right, .. } => "go to $target if ${pair(prototype, at, left, "==", right)}"
+        .JumpUnlessLessConstant { left, constant, .. } => "go to $target unless ${pair_constant(heap, prototype, at, left, "<", constant)}"
+        .JumpUnlessLessEqualConstant { left, constant, .. } => "go to $target unless ${pair_constant(heap, prototype, at, left, "<=", constant)}"
+        .JumpUnlessGreaterConstant { left, constant, .. } => "go to $target unless ${pair_constant(heap, prototype, at, left, ">", constant)}"
+        .JumpUnlessGreaterEqualConstant { left, constant, .. } => "go to $target unless ${pair_constant(heap, prototype, at, left, ">=", constant)}"
+        .JumpUnlessEqualConstant { left, constant, .. } => "go to $target unless ${pair_constant(heap, prototype, at, left, "==", constant)}"
+        .JumpIfEqualConstant { left, constant, .. } => "go to $target if ${pair_constant(heap, prototype, at, left, "==", constant)}"
         _ => ""
     }
 }
@@ -149,8 +151,8 @@ priv fn list_meaning(prototype: Prototype, at: u64, table: u16, count: u16, batc
 }
 
 /// `function add`, or `function at line 7` if it has no name.
-priv fn closure_text(prototypes: Pool<Prototype>, prototype: Prototype, function: u16) -> str {
-    let inner: view Prototype = prototypes.items[prototype.functions[function].index]
+priv fn closure_text(prototypes: Pool<Prototype>, prototype: Prototype, function: Wide) -> str {
+    let inner: view Prototype = prototypes.items[prototype.functions[function.to_u64()].index]
     if inner.name == "" { "function at line ${inner.line}" } else { "function ${inner.name}" }
 }
 
@@ -220,13 +222,13 @@ priv fn quoted(bytes: [u8]) -> str {
 }
 
 /// The name of a global variable, without quotes.
-priv fn name_text(heap: Heap, prototype: Prototype, constant: u16) -> str {
+priv fn name_text(heap: Heap, prototype: Prototype, constant: u64) -> str {
     if prototype.constants[constant] is .Text(id) { std.text.from_utf8_lossy(heap.text_bytes(id)) } else { "?" }
 }
 
 /// `.name`, or `["not a name"]`.
 priv fn field_text(heap: Heap, prototype: Prototype, constant: u16) -> str {
-    let name = name_text(heap, prototype, constant)
+    let name = name_text(heap, prototype, constant.to_u64())
     if is_name(name) { ".$name" } else { "[${constant_text(heap, prototype, constant.to_u64())}]" }
 }
 

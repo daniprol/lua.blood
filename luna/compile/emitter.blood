@@ -36,10 +36,15 @@ priv struct Emitter {
     pub labels: Map<u32, u64> = Map.new()
     /// Where the last stretch of code without a break started; see `break_up_long_code`.
     pub stretch: u64 = 0
+    /// Jumps that go further than their `skip` can count.
+    pub far_jumps: Vec<FarJump> = []
 }
 
 @derive(Copy)
 priv struct PendingGoto { pub at: u64, pub label: LabelId }
+
+@derive(Copy)
+priv struct FarJump { pub at: u64, pub target: u64 }
 
 pub fn Emitter.new(function: FunctionBody, chunk: str) -> Emitter {
     Emitter { prototype: Prototype {
@@ -71,8 +76,9 @@ pub fn Compiler.here(compiler: Compiler) -> u64 { compiler.current.prototype.cod
 
 // ---- Jumps ----
 
-/// Stands in for a target that isn't known yet.
-pub const UNKNOWN: u16 = 0
+/// Stand in for a target or a skip that isn't known yet.
+pub const UNKNOWN: Wide = Wide.from(0)
+pub const UNKNOWN_SKIP: u16 = 0
 
 /// Emits a jump and adds it to `jumps`, for `land` to fill in its target later.
 pub fn Compiler.jump(mut compiler: Compiler, instruction: Instruction, line: u32, mut jumps: Vec<u64>) {
@@ -81,72 +87,94 @@ pub fn Compiler.jump(mut compiler: Compiler, instruction: Instruction, line: u32
 }
 
 /// Makes all of `jumps` go to the next instruction.
-pub fn Compiler.land(mut compiler: Compiler, jumps: Vec<u64>) fails { SyntaxError } {
+pub fn Compiler.land(mut compiler: Compiler, jumps: Vec<u64>) {
     let here = compiler.here()
-    for at in jumps { compiler.set_target(at, here)? }
+    for at in jumps { compiler.set_target(at, here) }
 }
 
 /// Makes the `break`s that were added since there were `outer` of them go to the next instruction.
-pub fn Compiler.land_breaks(mut compiler: Compiler, outer: u64) fails { SyntaxError } {
+pub fn Compiler.land_breaks(mut compiler: Compiler, outer: u64) {
     let here = compiler.here()
     let position = compiler.current.breaks.len()
     while position > outer {
         position -= 1
-        compiler.set_target(compiler.current.breaks[position], here)?
+        compiler.set_target(compiler.current.breaks[position], here)
     }
     compiler.current.breaks.truncate(outer)
 }
 
-/// The target of a jump as an operand. `line` is the line of the jump.
-pub fn Compiler.target(compiler: Compiler, target: u64, line: u32) -> u16 fails { SyntaxError } {
-    if target > std.u16.MAX.to_u64() { fail compiler.mistake(line, "control structure too long") }
-    target.to_u16()
+/// Makes the jump at `at` go to `target`. Blood can't change one operand inside an enum, so this makes
+/// a new instruction.
+priv fn Compiler.set_target(mut compiler: Compiler, at: u64, target: u64) {
+    let jump = compiler.current.prototype.code[at]
+    let wide = Wide.from(target)
+    compiler.current.prototype.code[at] = match jump {
+        .Jump { .. } => .Jump { target: wide }
+        .JumpBack { .. } => .JumpBack { target: wide }
+        .JumpIfFalse { condition, .. } => .JumpIfFalse { condition, target: wide }
+        .JumpIfTrue { condition, .. } => .JumpIfTrue { condition, target: wide }
+        .ForStart { base, .. } => .ForStart { base, target: wide }
+        _ => {
+            // The others compare something. They never go back.
+            let skip = target - at - 1
+            if skip > std.u16.MAX.to_u64() {
+                compiler.current.far_jumps.push(FarJump { at, target })
+                return
+            }
+            jump.with_skip(skip.to_u16())
+        }
+    }
 }
 
-pub fn Compiler.set_target(mut compiler: Compiler, at: u64, target: u64) fails { SyntaxError } {
-    let line = compiler.current.prototype.lines[at]
-    let known = compiler.target(target, line)?
-    let jump = compiler.current.prototype.code[at]
-    compiler.current.prototype.code[at] = jump.with_target(known)
+priv fn Instruction.with_skip(jump: Instruction, skip: u16) -> Instruction {
+    match jump {
+        .JumpUnlessLess { left, right, .. } => .JumpUnlessLess { left, right, skip }
+        .JumpUnlessLessEqual { left, right, .. } => .JumpUnlessLessEqual { left, right, skip }
+        .JumpUnlessEqual { left, right, .. } => .JumpUnlessEqual { left, right, skip }
+        .JumpIfLess { left, right, .. } => .JumpIfLess { left, right, skip }
+        .JumpIfLessEqual { left, right, .. } => .JumpIfLessEqual { left, right, skip }
+        .JumpIfEqual { left, right, .. } => .JumpIfEqual { left, right, skip }
+        .JumpUnlessLessConstant { left, constant, .. } => .JumpUnlessLessConstant { left, constant, skip }
+        .JumpUnlessLessEqualConstant { left, constant, .. } => .JumpUnlessLessEqualConstant { left, constant, skip }
+        .JumpUnlessGreaterConstant { left, constant, .. } => .JumpUnlessGreaterConstant { left, constant, skip }
+        .JumpUnlessGreaterEqualConstant { left, constant, .. } => .JumpUnlessGreaterEqualConstant { left, constant, skip }
+        .JumpUnlessEqualConstant { left, constant, .. } => .JumpUnlessEqualConstant { left, constant, skip }
+        .JumpIfEqualConstant { left, constant, .. } => .JumpIfEqualConstant { left, constant, skip }
+        _ => jump
+    }
 }
 
 /// `goto` may jump forward to a label that wasn't seen yet. So all of them get their targets at the
 /// end of the function.
-pub fn Compiler.resolve_gotos(mut compiler: Compiler) fails { SyntaxError } {
+pub fn Compiler.resolve_gotos(mut compiler: Compiler) {
     let gotos = std.mem.replace(mut compiler.current.gotos, [])
     for goto in gotos {
         // The parser has checked that the label exists.
         let target = compiler.current.labels.get_cloned(goto.label.index) ?? goto.at + 1
         // A jump back can make a loop, and each turn of a loop has to count as a step.
         if target <= goto.at { compiler.current.prototype.code[goto.at] = .JumpBack { target: UNKNOWN } }
-        compiler.set_target(goto.at, target)?
+        compiler.set_target(goto.at, target)
     }
 }
 
-/// The same jump with another target. Blood can't change one operand inside an enum, so this makes a
-/// new instruction.
-pub fn Instruction.with_target(instruction: Instruction, target: u16) -> Instruction {
-    match instruction {
-        .Jump { .. } => .Jump { target }
-        .JumpBack { .. } => .JumpBack { target }
-        .JumpIfFalse { condition, .. } => .JumpIfFalse { condition, target }
-        .JumpIfTrue { condition, .. } => .JumpIfTrue { condition, target }
-        .JumpUnlessLess { left, right, .. } => .JumpUnlessLess { left, right, target }
-        .JumpUnlessLessEqual { left, right, .. } => .JumpUnlessLessEqual { left, right, target }
-        .JumpUnlessEqual { left, right, .. } => .JumpUnlessEqual { left, right, target }
-        .JumpIfLess { left, right, .. } => .JumpIfLess { left, right, target }
-        .JumpIfLessEqual { left, right, .. } => .JumpIfLessEqual { left, right, target }
-        .JumpIfEqual { left, right, .. } => .JumpIfEqual { left, right, target }
-        .JumpUnlessLessConstant { left, constant, .. } => .JumpUnlessLessConstant { left, constant, target }
-        .JumpUnlessLessEqualConstant { left, constant, .. } => .JumpUnlessLessEqualConstant { left, constant, target }
-        .JumpUnlessGreaterConstant { left, constant, .. } => .JumpUnlessGreaterConstant { left, constant, target }
-        .JumpUnlessGreaterEqualConstant { left, constant, .. } => .JumpUnlessGreaterEqualConstant { left, constant, target }
-        .JumpUnlessEqualConstant { left, constant, .. } => .JumpUnlessEqualConstant { left, constant, target }
-        .JumpIfEqualConstant { left, constant, .. } => .JumpIfEqualConstant { left, constant, target }
-        .ForStart { base, .. } => .ForStart { base, target }
-        .ForNext { base, .. } => .ForNext { base, target }
-        .ForCheck { base, .. } => .ForCheck { base, target }
-        _ => instruction
+/// A comparison that jumps further than its `skip` can count, over a huge table for example, moves to
+/// the end of the function. There it only has to skip a plain jump, and that can go anywhere:
+///
+///        10  Jump             target 90000                was JumpUnlessLess left a, right b, to 80000
+///        11  ...              the code for a < b
+///     80000  ...              the code after it
+///     90000  JumpUnlessLess   left a, right b, skip 1     the first one after the function's `Return`
+///     90001  Jump             target 11
+///     90002  Jump             target 80000
+pub fn Compiler.move_far_jumps(mut compiler: Compiler) {
+    let far_jumps = std.mem.replace(mut compiler.current.far_jumps, [])
+    for far in far_jumps {
+        let line = compiler.current.prototype.lines[far.at]
+        let comparison = compiler.current.prototype.code[far.at]
+        compiler.current.prototype.code[far.at] = .Jump { target: Wide.from(compiler.here()) }
+        compiler.emit(comparison.with_skip(1), line)
+        compiler.emit(.Jump { target: Wide.from(far.at + 1) }, line)
+        compiler.emit(.Jump { target: Wide.from(far.target) }, line)
     }
 }
 
@@ -157,8 +185,8 @@ const LONG_STRETCH: u64 = 1000
 /// code gets a `JumpBack` now and then, which only goes on with the next instruction: it's there to count.
 pub fn Compiler.break_up_long_code(mut compiler: Compiler, line: u32) {
     let next = compiler.here() + 1
-    if next - compiler.current.stretch <= LONG_STRETCH || next > std.u16.MAX.to_u64() { return }
-    compiler.emit(.JumpBack { target: next.to_u16() }, line)
+    if next - compiler.current.stretch <= LONG_STRETCH { return }
+    compiler.emit(.JumpBack { target: Wide.from(next) }, line)
     compiler.current.stretch = next
 }
 
@@ -198,10 +226,7 @@ pub fn Compiler.small_constant(mut compiler: Compiler, value: Value) -> Option<u
 }
 
 /// The constant with the name of a global variable.
-pub fn Compiler.global_name(mut compiler: Compiler, name: str) -> u16 fails { SyntaxError } {
+pub fn Compiler.global_name(mut compiler: Compiler, name: str) -> Wide {
     let value = compiler.text(name)
-    let .Some(number) = compiler.small_constant(value) else {
-        fail compiler.mistake(compiler.line, "function has too many constants")
-    }
-    number
+    Wide.from(compiler.constant(value))
 }

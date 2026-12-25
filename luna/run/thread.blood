@@ -58,8 +58,9 @@ pub enum FrameKind {
 pub enum Then {
     /// Put them in the caller's registers from `first` on. `count` may be `OPEN`.
     Store { first: u16, count: u16 }
-    /// It was a metamethod for a comparison. The caller jumps to `target` if the answer is `expected`.
-    Branch { expected: bool, target: u16 }
+    /// It was a metamethod for a comparison. If the answer is `expected`, the caller skips the next `skip`
+    /// instructions.
+    Branch { expected: bool, skip: u16 }
     /// It was `__concat` for the last two of several values. Put the result in their place and join the
     /// `count` values that are left.
     Concat { count: u16 }

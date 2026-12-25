@@ -2,7 +2,7 @@
 ///
 ///     if a < b and c then f() end
 ///
-///     0  JumpUnlessLess   left a, right b, target 5       a < b is false: skip the body
+///     0  JumpUnlessLess   left a, right b, skip 4         a < b is false: skip the body
 ///     1  JumpIfFalse      condition c, target 5           c is false: skip the body
 ///     2  ...              the body
 ///     5  ...
@@ -37,7 +37,7 @@ pub fn Compiler.jump_when(mut compiler: Compiler, expression: Expression, when: 
                 let skips: Vec<u64> = []
                 for i in 0..last { compiler.jump_when(parts[i], !when, mut skips)? }
                 compiler.jump_when(parts[last], when, mut jumps)?
-                compiler.land(skips)?
+                compiler.land(skips)
             }
         }
         _ => {
@@ -118,12 +118,12 @@ priv fn Compiler.jump_on_equal(mut compiler: Compiler, a: Operand, b: Operand, w
     }
     let left = compiler.in_register(a, line)?
     if b is .Constant(value) && compiler.small_constant(value) is .Some(constant) {
-        let jump: Instruction = if when { .JumpIfEqualConstant { left, constant, target: UNKNOWN } } else { .JumpUnlessEqualConstant { left, constant, target: UNKNOWN } }
+        let jump: Instruction = if when { .JumpIfEqualConstant { left, constant, skip: UNKNOWN_SKIP } } else { .JumpUnlessEqualConstant { left, constant, skip: UNKNOWN_SKIP } }
         compiler.jump(jump, line, mut jumps)
         return
     }
     let right = compiler.in_register(b, line)?
-    let jump: Instruction = if when { .JumpIfEqual { left, right, target: UNKNOWN } } else { .JumpUnlessEqual { left, right, target: UNKNOWN } }
+    let jump: Instruction = if when { .JumpIfEqual { left, right, skip: UNKNOWN_SKIP } } else { .JumpUnlessEqual { left, right, skip: UNKNOWN_SKIP } }
     compiler.jump(jump, line, mut jumps)
 }
 
@@ -137,7 +137,7 @@ priv fn Compiler.jump_on_order(mut compiler: Compiler, operator: BinaryOperator,
         if when {
             compiler.jump(jump, line, mut hop)
             compiler.jump(.Jump { target: UNKNOWN }, line, mut jumps)
-            compiler.land(hop)?
+            compiler.land(hop)
         } else {
             compiler.jump(jump, line, mut jumps)
         }
@@ -149,19 +149,19 @@ priv fn Compiler.jump_on_order(mut compiler: Compiler, operator: BinaryOperator,
     let (left, right) = if is_swapped { (second, first) } else { (first, second) }
     let is_strict = operator == .Less || operator == .Greater
     compiler.jump(match (is_strict, when) {
-        (true, true) => .JumpIfLess { left, right, target: UNKNOWN }
-        (true, false) => .JumpUnlessLess { left, right, target: UNKNOWN }
-        (false, true) => .JumpIfLessEqual { left, right, target: UNKNOWN }
-        (false, false) => .JumpUnlessLessEqual { left, right, target: UNKNOWN }
+        (true, true) => .JumpIfLess { left, right, skip: UNKNOWN_SKIP }
+        (true, false) => .JumpUnlessLess { left, right, skip: UNKNOWN_SKIP }
+        (false, true) => .JumpIfLessEqual { left, right, skip: UNKNOWN_SKIP }
+        (false, false) => .JumpUnlessLessEqual { left, right, skip: UNKNOWN_SKIP }
     }, line, mut jumps)
 }
 
 priv fn unless_constant(operator: BinaryOperator, left: u16, constant: u16) -> Instruction {
     match operator {
-        .LessEqual => .JumpUnlessLessEqualConstant { left, constant, target: UNKNOWN }
-        .Greater => .JumpUnlessGreaterConstant { left, constant, target: UNKNOWN }
-        .GreaterEqual => .JumpUnlessGreaterEqualConstant { left, constant, target: UNKNOWN }
-        _ => .JumpUnlessLessConstant { left, constant, target: UNKNOWN }
+        .LessEqual => .JumpUnlessLessEqualConstant { left, constant, skip: UNKNOWN_SKIP }
+        .Greater => .JumpUnlessGreaterConstant { left, constant, skip: UNKNOWN_SKIP }
+        .GreaterEqual => .JumpUnlessGreaterEqualConstant { left, constant, skip: UNKNOWN_SKIP }
+        _ => .JumpUnlessLessConstant { left, constant, skip: UNKNOWN_SKIP }
     }
 }
 
@@ -191,17 +191,17 @@ pub fn needs_jumps(expression: Expression) -> bool {
 
 /// to = true, or false for everything in `jumps`:
 ///
-///     0  JumpUnlessLess   left a, right b, target 3      a jump of the caller
+///     0  JumpUnlessLess   left a, right b, skip 2        a jump of the caller
 ///     1  LoadBool         to x, true
 ///     2  Jump             target 4
 ///     3  LoadBool         to x, false
-pub fn Compiler.true_unless(mut compiler: Compiler, jumps: Vec<u64>, to: u16, line: u32) fails { SyntaxError } {
+pub fn Compiler.true_unless(mut compiler: Compiler, jumps: Vec<u64>, to: u16, line: u32) {
     let done: Vec<u64> = []
     compiler.emit(.LoadBool { to, value: true }, line)
     compiler.jump(.Jump { target: UNKNOWN }, line, mut done)
-    compiler.land(jumps)?
+    compiler.land(jumps)
     compiler.emit(.LoadBool { to, value: false }, line)
-    compiler.land(done)?
+    compiler.land(done)
 }
 
 /// to = a or b, and the same for `and`:
@@ -218,7 +218,7 @@ pub fn Compiler.logical(mut compiler: Compiler, expression: Expression, to: u16)
     let last = parts.len() - 1
     for i in 0..last { compiler.store_when(parts[i], decides(expression), to, mut done)? }
     compiler.expression(parts[last], to)?
-    compiler.land(done)?
+    compiler.land(done)
 }
 
 /// If the truth of `expression` is `when`, puts its value in `to` and goes to `done`. If not, goes on
@@ -252,7 +252,7 @@ priv fn Compiler.store_when(mut compiler: Compiler, expression: Expression, when
         }
         _ => compiler.store_value_when(part, when, to, mut done)?
     }
-    compiler.land(skips)?
+    compiler.land(skips)
     compiler.current.free = before
 }
 
@@ -280,5 +280,5 @@ priv fn Compiler.store_value_when(mut compiler: Compiler, expression: Expression
     compiler.jump_on_value(.Register(from), !when, line, mut skips)?
     compiler.emit(.Move { to, from }, line)
     compiler.jump(.Jump { target: UNKNOWN }, line, mut done)
-    compiler.land(skips)?
+    compiler.land(skips)
 }

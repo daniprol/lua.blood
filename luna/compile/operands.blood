@@ -50,13 +50,8 @@ pub fn Compiler.load(mut compiler: Compiler, operand: Operand, to: u16, line: u3
         .Constant(.Nil) => compiler.emit(.LoadNil { first: to, count: 1 }, line)
         .Constant(.Bool(value)) => compiler.emit(.LoadBool { to, value }, line)
         .Constant(value) => {
-            let number = compiler.constant(value)
-            if number <= std.u16.MAX.to_u64() {
-                compiler.emit(.LoadConstant { to, constant: number.to_u16() }, line)
-            } else {
-                let high = (number / 65536).to_u16()
-                compiler.emit(.LoadConstantWide { to, high, low: (number % 65536).to_u16() }, line)
-            }
+            let constant = Wide.from(compiler.constant(value))
+            compiler.emit(.LoadConstant { to, constant }, line)
         }
     }
 }

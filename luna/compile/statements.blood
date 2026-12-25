@@ -87,10 +87,10 @@ priv fn Compiler.if_statement(mut compiler: Compiler, branches: Vec<Branch>, oth
         if !is_last && !ends_with_jump(branches[i].body) {
             compiler.jump(.Jump { target: UNKNOWN }, branches[i].body.end_line, mut done)
         }
-        compiler.land(next)?
+        compiler.land(next)
     }
     compiler.block(otherwise)?
-    compiler.land(done)?
+    compiler.land(done)
 }
 
 priv fn is_break(block: Block) -> bool {

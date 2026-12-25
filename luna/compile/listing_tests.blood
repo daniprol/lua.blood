@@ -43,7 +43,7 @@ priv const LISTING: str = """
                 2  Move                    to 3, from 0                              r3 = list
                 3  Call                    function 2, arguments 1, results 3        r2, r3, r4 = r2(r3)
                 4  Jump                    target 7                                  go to 7
-         4    > 5  JumpIfEqualConstant     left 6, constant 2, target 7              go to 7 if item == ""
+         4    > 5  JumpIfEqualConstant     left 6, constant 2, skip 1                go to 7 if item == ""
                 6  AddConstant             to 1, left 1, constant 3                  n = n + 1
          3    > 7  ForCall                 base 2, count 2                           _, item = r2(r3, r4)
                 8  ForCheck                base 2, target 5                          go back to 5 unless _ is nil

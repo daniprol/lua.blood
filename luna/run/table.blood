@@ -62,6 +62,14 @@ pub fn Table.get(t: Table, key: Value) -> Value {
     t.get_from_slots(key)
 }
 
+/// `t[1]`, `t[2]` and so on, for a number that the compiler knew already. It's at least 1.
+@inline
+pub fn Table.item(t: Table, number: u16) -> Value {
+    let i = number.to_u64() - 1
+    if i < t.list.len() { return t.list[i] }
+    t.get_from_slots(.Number(number.to_f64()))
+}
+
 /// `t.name`. The most common lookup of all, so it has its own loop, which only compares ids.
 @inline
 pub fn Table.get_text(t: Table, name: TextId) -> Value {
@@ -95,6 +103,17 @@ pub fn Table.replace(mut t: Table, key: Value, value: Value) -> bool {
             t.list[i] = value
             return true
         }
+    }
+    false
+}
+
+/// The same for `t[1] = value`, see `item`.
+@inline
+pub fn Table.replace_item(mut t: Table, number: u16, value: Value) -> bool {
+    let i = number.to_u64() - 1
+    if i < t.list.len() && !t.list[i].is_nil() && !value.is_nil() {
+        t.list[i] = value
+        return true
     }
     false
 }

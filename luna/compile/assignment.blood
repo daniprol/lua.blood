@@ -12,7 +12,7 @@ priv enum Place {
     Cell(u16)
     /// A variable of a function around this one.
     Captured(u16)
-    Global(u16)
+    Global(Wide)
     Index { table: Operand, key: Operand }
 }
 
@@ -58,7 +58,7 @@ priv fn Compiler.place(mut compiler: Compiler, target: Expression) -> Place fail
             let variable: view Variable = compiler.variables[id.index]
             if variable.is_captured { .Cell(variable.register) } else { .Register(variable.register) }
         }
-        .Global(name) => .Global(compiler.global_name(name)?)
+        .Global(name) => .Global(compiler.global_name(name))
         .Index { object, key } => .Index { table: compiler.operand(object)?, key: compiler.operand(key)? }
         // The parser lets nothing else through.
         _ => .Register(compiler.take(1)?)
@@ -120,7 +120,16 @@ pub fn Compiler.set_index(mut compiler: Compiler, object: Operand, index: Operan
         compiler.emit(.SetField { table, name, from }, line)
         return
     }
+    if item_number(index) is .Some(number) {
+        let from = compiler.in_register(value, line)?
+        compiler.emit(.SetItem { table, number, from }, line)
+        return
+    }
     let key = compiler.in_register(index, line)?
+    if value is .Constant(known) && compiler.small_constant(known) is .Some(constant) {
+        compiler.emit(.SetIndexConstant { table, key, constant }, line)
+        return
+    }
     let from = compiler.in_register(value, line)?
     compiler.emit(.SetIndex { table, key, from }, line)
 }
