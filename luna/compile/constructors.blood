@@ -10,14 +10,13 @@
 namespace luna
 
 pub fn Compiler.table(mut compiler: Compiler, items: Vec<TableItem>, to: u16, line: u32) fails { SyntaxError } {
-    let list = list_length(items)
     if items.is_empty() {
-        compiler.emit(.NewTable { to, list }, line)
+        compiler.emit(.NewTable { to, items: 0, fields: 0 }, line)
         return
     }
     // The items come after the table, so it has to be on top.
     let table = if compiler.is_scratch(to) { to } else { compiler.take(1)? }
-    compiler.emit(.NewTable { to: table, list }, line)
+    compiler.emit(room_for(table, items), line)
     let first = compiler.current.free
     let batch: u64 = 0
     for i in 0..items.len() {
@@ -44,14 +43,15 @@ pub fn Compiler.table(mut compiler: Compiler, items: Vec<TableItem>, to: u16, li
     compiler.load(.Register(table), to, line)
 }
 
-/// How many items the list will have, for `NewTable`. An open last item isn't counted.
-priv fn list_length(items: Vec<TableItem>) -> u16 {
-    let count: u64 = 0
+/// The instruction that makes a table with room for these items. An open last item isn't counted.
+priv fn room_for(to: u16, items: Vec<TableItem>) -> Instruction {
+    let (positional, keyed): (u64, u64) = (0, 0)
     for item in items {
-        if item is .Positional(_) { count += 1 }
+        if item is .Positional(_) { positional += 1 } else { keyed += 1 }
     }
-    if count > 0 && items[items.len() - 1] is .Positional(last) && is_open(last) { count -= 1 }
-    std.num.min(count, std.u16.MAX.to_u64()).to_u16()
+    if items[items.len() - 1] is .Positional(last) && is_open(last) { positional -= 1 }
+    let most = std.u16.MAX.to_u64()
+    .NewTable { to, items: std.num.min(positional, most).to_u16(), fields: std.num.min(keyed, most).to_u16() }
 }
 
 priv fn Compiler.keyed_item(mut compiler: Compiler, table: u16, key_side: Expression, value_side: Expression) fails { SyntaxError } {

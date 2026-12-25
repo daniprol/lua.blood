@@ -1,0 +1,11 @@
+namespace bench_pkg_lua
+
+/// `pkg_lua file.lua`: runs the file and prints its output.
+pub fn main(args: [str]) needs { std.sys.Fs, std.sys.Stdio } fails { lua.Error, std.sys.IoError } {
+    let source = std.sys.Fs.read_text(args[0])?
+    // Its limits are meant for small scripts, and a benchmark isn't one.
+    let limits = lua.Limits { max_steps: 100_000_000_000 }
+    let vm = lua.Vm.with_limits(limits)?
+    let _ = vm.eval(source)?
+    for line in vm.take_output() { std.sys.Stdio.write_out(line)? }
+}

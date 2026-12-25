@@ -3,7 +3,7 @@
 /// The heap owns all texts, tables and functions. The rest of the interpreter passes ids around and
 /// asks the heap for the real thing:
 ///
-///     let id = heap.new_table(0)
+///     let id = heap.new_table()
 ///     heap.set(id, .Number(1.0), .Bool(true))
 ///     heap.tables.items[id.index].list.len()        -- 1
 ///
@@ -96,8 +96,9 @@ pub fn from_seed(seed: u64, purpose: str) -> u64 { std.crypto.siphash13(seed, 0,
 
 // ---- Making objects ----
 
-pub fn Heap.new_table(mut heap: Heap, room: u64) -> TableId {
-    let table = Table.with_room(room, heap.secret)
+/// A new table. `items` and `fields` say how much it will hold, if that's known; see `Table.with_room`.
+pub fn Heap.new_table(mut heap: Heap, items: u64 = 0, fields: u64 = 0) -> TableId {
+    let table = Table.with_room(items, fields, heap.secret)
     heap.bytes += table.bytes()
     TableId { index: heap.tables.add(move table) }
 }

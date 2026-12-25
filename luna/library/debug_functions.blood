@@ -188,7 +188,7 @@ priv fn State.give_info(mut state: State) fails { Error } {
         if i >= levels.len() { return state.give(.Nil) }
     }
 
-    let info = state.heap.new_table(0)
+    let info = state.heap.new_table()
     for option in options {
         match option {
             'S' => state.add_source_info(info, levels[i].function)
@@ -254,7 +254,7 @@ priv fn State.add_variable_info(mut state: State, info: TableId, function: Value
 /// `activelines`: a table with `true` for each line that has instructions.
 priv fn State.add_active_lines(mut state: State, info: TableId, function: Value) {
     let .Function(id) = function else { return }
-    let lines = state.heap.new_table(0)
+    let lines = state.heap.new_table()
     let prototype = state.heap.functions.items[id.index].prototype.index
     state.count_work(state.prototypes.items[prototype].code.len())
     for i in 0..state.prototypes.items[prototype].code.len() {

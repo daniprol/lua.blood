@@ -121,7 +121,7 @@ test "numbers that are equal are the same key" {
 }
 
 test "keys that were chosen to clash don't make a table slow" {
-    let table = Table.with_room(0, 0x5bd1e9955bd1e995)
+    let table = Table.with_room(0, 0, 0x5bd1e9955bd1e995)
     let keys: Vec<Value> = []
     let n: f64 = 0.5
     // All of these want one of the first two slots of a table with 4096.

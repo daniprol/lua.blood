@@ -48,7 +48,7 @@ pub fn State.library_table(mut state: State, name: str) -> TableId {
     if name.is_empty() { return state.globals }
     let key = state.heap.text_value(name)
     if state.heap.get(state.globals, key) is .Table(id) { return id }
-    let table = state.heap.new_table(0)
+    let table = state.heap.new_table()
     state.heap.set(state.globals, key, .Table(table))
     state.heap.set(state.loaded_modules(), key, .Table(table))
     table

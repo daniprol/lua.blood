@@ -16,8 +16,8 @@ namespace luna
 /// Makes a kind of object, such as `Enemy`. The answer goes in `luna.Object.kind`.
 pub fn Vm.new_kind<World>(mut vm: Vm<World>, name: str) -> u32 {
     // In Lua, what a value can do is in its metatable. `__index` says where to look for `orc.hurt`.
-    let metatable = vm.state.heap.new_table(0)
-    let methods = vm.state.heap.new_table(0)
+    let metatable = vm.state.heap.new_table()
+    let methods = vm.state.heap.new_table()
     vm.state.heap.set_field(metatable, "__index", .Table(methods))
     let label = vm.state.heap.text_value(name)
     vm.state.heap.set_field(metatable, "__name", label)

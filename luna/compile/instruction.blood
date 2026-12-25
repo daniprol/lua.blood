@@ -49,8 +49,8 @@ pub enum Instruction {
 
     // ---- Tables ----
 
-    /// to = {}, with room for `list` items.
-    NewTable { to: u16, list: u16 }
+    /// to = {}, with room for `items` without a key and `fields` with one.
+    NewTable { to: u16, items: u16, fields: u16 }
     /// Puts the `count` registers after `table` in it, at the keys `batch * ITEMS_PER_BATCH + 1` and up.
     /// `count` may be `OPEN`.
     SetList { table: u16, count: u16, batch: u16 }

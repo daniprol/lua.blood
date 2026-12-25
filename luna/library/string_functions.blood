@@ -30,7 +30,7 @@ pub fn State.install_string(mut state: State) {
     state.heap.set_field(library, "gfind", state.heap.get(library, gmatch))
 
     // All texts share one metatable, whose `__index` is the library. That's why `text:upper()` works.
-    let metatable = state.heap.new_table(0)
+    let metatable = state.heap.new_table()
     state.heap.set_field(metatable, "__index", .Table(library))
     state.heap.set_metatable(.Text(Event.Index.name()), metatable)
 }

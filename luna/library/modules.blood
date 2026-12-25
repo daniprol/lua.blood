@@ -38,9 +38,9 @@ pub fn State.install_modules(mut state: State) {
     let loaded = state.loaded_modules()
     state.heap.set_field(package, "loaded", .Table(loaded))
     state.heap.set_field(loaded, "_G", .Table(state.globals))
-    let preload = state.heap.new_table(0)
+    let preload = state.heap.new_table()
     state.heap.set_field(package, "preload", .Table(preload))
-    let loaders = state.heap.new_table(0)
+    let loaders = state.heap.new_table()
     state.heap.set_field(package, "loaders", .Table(loaders))
     state.add_module_loader(state.heap.new_native("find_preloaded", .Builtin(.Module(.FindPreloaded)), []))
     for (name, text) in [("path", DEFAULT_PATH), ("cpath", ""), ("config", PATH_SIGNS)] {
@@ -74,7 +74,7 @@ pub fn State.add_module_loader(mut state: State, loader: Value) {
 pub fn State.loaded_modules(mut state: State) -> TableId {
     let key = state.heap.text_value(LOADED)
     if state.heap.get(state.registry, key) is .Table(id) { return id }
-    let loaded = state.heap.new_table(0)
+    let loaded = state.heap.new_table()
     state.heap.set(state.registry, key, .Table(loaded))
     loaded
 }
@@ -109,7 +109,7 @@ pub fn ModuleFunction.run(function: ModuleFunction, mut state: State) fails { Er
             let table = state.table(1)?
             let metatable = state.heap.metatable_of(.Table(table))
             if metatable == NO_TABLE {
-                metatable = state.heap.new_table(0)
+                metatable = state.heap.new_table()
                 state.heap.set_metatable(.Table(table), metatable)
             }
             state.heap.set(metatable, .Text(Event.Index.name()), .Table(state.globals))
@@ -210,7 +210,7 @@ priv fn State.module_table(mut state: State, name: TextId) -> TableId fails { Er
         match state.heap.get(table, key) {
             .Table(id) => table = id
             .Nil => {
-                let new = state.heap.new_table(0)
+                let new = state.heap.new_table()
                 state.heap.set(table, key, .Table(new))
                 table = new
             }

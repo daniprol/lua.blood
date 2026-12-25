@@ -146,7 +146,7 @@ priv fn set_path<World>(mut vm: Vm<World>, name: str, value: Value) {
     for i in 0..parts.len() - 1 {
         let key = vm.state.heap.text_value(parts[i])
         if vm.state.heap.get(table, key) is .Table(id) { table = id; continue }
-        let new = vm.state.heap.new_table(0)
+        let new = vm.state.heap.new_table()
         vm.state.heap.set(table, key, .Table(new))
         table = new
     }

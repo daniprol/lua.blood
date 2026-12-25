@@ -154,7 +154,7 @@ impl<T: FromLua> FromLua for Vec<T> {
 
 impl<T: ToLua> ToLua for Map<str, T> {
     fn to_lua(x: Map<str, T>, mut heap: Heap) -> Value fails { Wrong } {
-        let table = heap.new_table(0)
+        let table = heap.new_table()
         let (names, items) = (x.keys_view(), x.values_view())
         for i in 0..names.len() { put_field(mut heap, table, names[i], items[i])? }
         .Table(table)
@@ -190,7 +190,7 @@ priv fn read_item<T: FromLua>(v: Value, heap: Heap, i: u64) -> T from {} fails {
 
 // ---- What the code from `derive.blood` calls, once for each field ----
 
-pub fn new_record(mut heap: Heap) -> TableId { heap.new_table(0) }
+pub fn new_record(mut heap: Heap) -> TableId { heap.new_table() }
 
 pub fn put_field<T: ToLua>(mut heap: Heap, table: TableId, name: str, x: T) -> () fails { Wrong } {
     let value = try { ToLua.to_lua(x, mut heap)? } catch { Wrong { text } => fail Wrong { text: "field '$name': $text" } }

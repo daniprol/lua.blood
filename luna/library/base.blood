@@ -312,7 +312,7 @@ priv fn State.new_proxy(mut state: State) fails { Error } {
     let kind: u32 = match state.argument(1) {
         .Nil | .Bool(false) => NO_KIND
         .Bool(true) => {
-            let metatable = state.heap.new_table(0)
+            let metatable = state.heap.new_table()
             state.heap.kind_metatables.push(metatable)
             let new = (state.heap.kind_metatables.len() - 1).to_u32()
             state.heap.proxy_kinds.push(new)

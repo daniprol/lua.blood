@@ -90,9 +90,9 @@ pub fn State.new(seed: u64, max_frames: u64, max_bytes: u64) -> State {
     let heap = Heap.new(seed)
     let main = heap.new_coroutine(.Nil, false)
     heap.coroutines.items[main.index].status = .Running
-    let globals = heap.new_table(0)
-    let registry = heap.new_table(0)
-    let pins = heap.new_table(0)
+    let globals = heap.new_table()
+    let registry = heap.new_table()
+    let pins = heap.new_table()
     let nobody = NativeCall { native: NativeId { index: 0 }, first: 0, count: 0, then: .Discard }
     State {
         heap, thread: Thread.new(), current: main, globals, registry, pins, call: nobody

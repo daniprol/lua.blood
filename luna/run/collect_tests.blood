@@ -83,9 +83,9 @@ test "a weak table forgets what nobody else has" {
 
 test "values in Blood's hands are safe in scratch" {
     let vm = Vm.new(())
-    let kept = vm.state.heap.new_table(0)
+    let kept = vm.state.heap.new_table()
     vm.state.scratch.push(.Table(kept))
-    let lost = vm.state.heap.new_table(0)
+    let lost = vm.state.heap.new_table()
     vm.state.collect()
     assert vm.state.heap.tables.marks[kept.index] == .White
     assert vm.state.heap.tables.marks[lost.index] == .Free

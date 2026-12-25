@@ -110,8 +110,8 @@ priv fn State.execute(mut state: State) -> Step fails { Error } {
 
                 // ---- Tables ----
 
-                .NewTable { to, list } => {
-                    registers[to] = .Table(state.heap.new_table(list.to_u64()))
+                .NewTable { to, items, fields } => {
+                    registers[to] = .Table(state.heap.new_table(items.to_u64(), fields.to_u64()))
                     if !state.heap.is_full() { continue }
                     state.thread.frames[here].next = pc.to_u32()
                     break
@@ -223,6 +223,10 @@ priv fn State.execute(mut state: State) -> Step fails { Error } {
                 .Length { to, from } => {
                     if registers[from] is .Table(id) && state.heap.tables.items[id.index].metatable == NO_TABLE {
                         registers[to] = .Number(state.heap.tables.items[id.index].length().to_f64())
+                        continue
+                    }
+                    if registers[from] is .Text(id) {
+                        registers[to] = .Number(state.heap.text_bytes(id).len().to_f64())
                         continue
                     }
                 }
