@@ -248,7 +248,7 @@ priv fn Vm.load_script<World>(mut vm: Vm<World>) fails { Error } {
     }
     let globals = if vm.state.argument(4).is_nil() { vm.state.globals } else { vm.state.table(4)? }
     let name = if vm.state.argument(2).is_nil() { vm.state.heap.text(default_name) } else { vm.state.text(2)? }
-    vm.state.give_loaded(vm.state.text(1)?, name, globals)
+    vm.state.give_loaded(vm.state.text(1)?, name, globals)?
 }
 
 /// Calls the function in argument 1 until it gives nil or an empty text, and joins the pieces.

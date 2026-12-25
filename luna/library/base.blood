@@ -53,7 +53,7 @@ pub fn BaseFunction.run(function: BaseFunction, mut state: State) fails { Error 
         .LoadString => {
             let source = state.text(1)?
             let name = if state.argument(2).is_nil() { source } else { state.text(2)? }
-            state.give_loaded(source, name, state.globals)
+            state.give_loaded(source, name, state.globals)?
         }
         .Next => {
             let table = state.table(1)?
@@ -287,7 +287,7 @@ priv fn State.set_environment(mut state: State) fails { Error } {
 // ---- Loading ----
 
 /// Compiles a text and gives the function, or nil and a message.
-pub fn State.give_loaded(mut state: State, source: TextId, name: TextId, globals: TableId) {
+pub fn State.give_loaded(mut state: State, source: TextId, name: TextId, globals: TableId) fails { Error } {
     // Clones, because compiling adds texts to the heap that `source` is in.
     let bytes = state.heap.text_bytes(source).to_vec()
     let label = std.text.from_utf8_lossy(state.heap.text_bytes(name))
@@ -299,6 +299,7 @@ pub fn State.give_loaded(mut state: State, source: TextId, name: TextId, globals
             state.give(function)
         }
         .Err(error) => {
+            if error.is_limit { fail error }
             state.give(.Nil)
             state.give(error.value)
         }

@@ -84,6 +84,18 @@ test "dofile and loadfile" {
 /// As the core makes it, but without its loader for modules that the program adds.
 const PACKAGE: str = "package = { loaded = {}, loaders = { function(name) if name == 'inside' then return function() return 'from inside' end end return '\\n\\tnot inside' end } }"
 
+test "a file without an end doesn't fill the memory" {
+    provide { std.sys.Host } {
+        let vm = luna.Vm.with_options((), luna.Options { limits: luna.Limits { memory: 1_000_000 } })
+        install(mut vm)
+        for script in ["loadfile('/dev/zero')", "io.open('/dev/zero'):read('*a')", "io.open('/dev/zero'):read('*l')", "io.open('/dev/zero'):read(1e9)"] {
+            let result = try vm.run_with(script, "a.lua") { mut vm => answer(mut vm) }
+            let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
+            std.r#test.assert_eq(script, vm.explain(error), "not enough memory")
+        }
+    }
+}
+
 test "require finds files" {
     provide { std.sys.Host } {
         let folder = std.r#test.TempDir.with_prefix("luna")?

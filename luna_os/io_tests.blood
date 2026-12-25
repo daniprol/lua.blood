@@ -155,6 +155,23 @@ test "what is written stays in order, and arrives before input is asked for" {
     }
 }
 
+// Neither what a script does to the registry, nor what it puts in `package`, may stop the program.
+test "a script can't take away what io and require need" {
+    provide { std.sys.Host } { check_scripts([
+        "local f = io.open(dir .. '/d.txt', 'w') f:write('one\\n') f:close()
+        debug.getregistry()['luna_os.next_line'] = math.floor
+        pcall(io.lines, dir .. '/d.txt')
+        for key in pairs(debug.getregistry()) do debug.getregistry()[key] = nil end
+        collectgarbage()
+        pcall(io.lines, dir .. '/d.txt')
+        assert(io.open(dir .. '/d.txt'):read() == 'one')"
+        "debug.setmetatable(io.stdout, nil)
+        assert(not pcall(string.rep, io.stdout, 1))"
+        "package.preload.odd = function() package.loaded, package.loaders = {}, {} collectgarbage() local t = {} return 5 end
+        assert(require('odd') == 5)"
+    ])? }
+}
+
 test "file objects survive garbage collection" {
     provide { std.sys.Host } {
         let folder = std.r#test.TempDir.with_prefix("luna")?

@@ -44,6 +44,25 @@ fn new_cave() -> Vm<Cave> {
     vm
 }
 
+// With the `debug` library a script gets at things that others never see.
+test "a script can't take away what the program needs" {
+    let vm = new_cave()
+    let scripts: Vec<str> = [
+        // The function in the pin has to survive this.
+        "on_hit(function(hp) seen = hp end) for k in pairs(debug.getregistry()) do debug.getregistry()[k] = nil end collectgarbage()"
+        "spawn(50):hurt(10) assert(seen == 40)"
+        // Without a metatable, an orc has no name and no methods any more.
+        "a = spawn(50) debug.setmetatable(a, nil) local ok, problem = pcall(function() a:hurt(1) end) assert(not ok and problem:find('userdata'))"
+        "a = spawn(50) local ok, problem = pcall(hurt or tostring) assert(not ok)"
+    ]
+    for script in scripts {
+        vm.run(script, script)?
+        assert vm.state.audit() == 0
+    }
+    // The program can go on too.
+    vm.method(vm.world.orc, "shout") { mut vm => try { vm.give("Argh!")? } }
+}
+
 test "objects have methods and operators" {
     let vm = new_cave()
     vm.run("

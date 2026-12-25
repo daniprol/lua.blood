@@ -38,16 +38,28 @@ fn field_of<World>(vm: luna.Vm<World>, table: luna.TableId, name: str) -> luna.V
 /// Reads and compiles a script. The failure is the message.
 fn load_script<World>(mut vm: luna.Vm<World>, path: Option<str>) -> luna.Value needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
     let source = std.bytes.Bytes.new()
-    let done = match path {
-        .Some(name) => try std.sys.Fs.read_into(name, mut source)
-        .None => try { while std.sys.Stdio.read_in(mut source)? > 0 {} }
-    }
-    if done is .Err(error) {
-        let message = "cannot open ${path ?? "stdin"}: ${error.kind.message()}"
-        fail luna.Error { value: vm.state.heap.text_value(message) }
+    match (try read_all(path, vm.state.max_bytes, mut source)) {
+        .Ok(_) => vm.state.check_room(source.len())?
+        .Err(error) => {
+            let message = "cannot open ${path ?? "stdin"}: ${error.kind.message()}"
+            fail luna.Error { value: vm.state.heap.text_value(message) }
+        }
     }
     let chunk = if path is .Some(name) { "@$name" } else { "=stdin" }
     vm.load(without_first_line(source), chunk)?
+}
+
+/// Reads a whole file. Some never end, such as `/dev/zero`, so this stops soon after `most` bytes.
+fn read_all(path: Option<str>, most: u64, mut source: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let .Some(name) = path else {
+        while source.len() <= most && std.sys.Stdio.read_in(mut source)? > 0 {}
+        return
+    }
+    let stream = open_stream(name, "r")?
+    let done = try { while !stream.is_at_end && stream.input.len() <= most { fill(mut stream)? } }
+    source = std.mem.replace(mut stream.input, std.bytes.Bytes.new())
+    close_stream(mut stream)?
+    done?
 }
 
 /// Leaves out a first line such as `#!/usr/bin/env luna`. Its end stays, so that line numbers are right.
@@ -61,7 +73,10 @@ fn load_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } 
     let path: Option<str> = vm.arg(1)?
     match (try load_script(mut vm, path)) {
         .Ok(main) => vm.give(main)?
-        .Err(error) => vm.give((luna.Value.Nil, error.value))?
+        .Err(error) => {
+            if error.is_limit { fail error }
+            vm.give((luna.Value.Nil, error.value))?
+        }
     }
 }
 
@@ -145,10 +160,13 @@ fn search_files<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio
     let places = ""
     for pattern in vm.explain(luna.Error { value: path }).split(";") {
         if pattern.is_empty() { continue }
+        vm.state.check_room(places.len() + pattern.len() * (1 + name.len()))?
         let file = pattern.replace("?", name.replace(".", "/"))
+        vm.state.count_work(file.len())
         if !(std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => false }) { places.push("\n\tno file '$file'"); continue }
         match (try load_script(mut vm, .Some(file.clone()))) {
             .Ok(main) => vm.give(main)?
+            .Err(error) if error.is_limit => fail error
             .Err(error) => fail vm.fault("error loading module '$name' from file '$file':\n\t${vm.explain(error)}")
         }
         return

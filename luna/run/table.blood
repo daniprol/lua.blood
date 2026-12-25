@@ -168,16 +168,23 @@ pub fn Table.remove_item(mut t: Table, at: u64) -> Value {
     value
 }
 
-/// Moves the items that come right after the list from the hash part to the list.
+/// Moves the items that come right after the list from the hash part to the list. Not even their keys stay behind.
+/// Or else, if the list gets shorter again during a loop with `next`, such a key would seem to be a place in the
+/// hash part that the loop has reached.
 priv fn Table.move_next_items(mut t: Table) {
     if t.keys == 0 { return }
     loop {
         let at = t.find_slot(.Number((t.list.len() + 1).to_f64()))
-        if t.slots[at].value.is_nil() { return }
-        t.list.push(t.slots[at].value)
-        t.slots[at].value = .Nil
+        let slot = t.slots[at]
+        if slot.key.is_nil() { return }
+        t.slots[at] = MOVED
+        if slot.value.is_nil() { return }
+        t.list.push(slot.value)
     }
 }
+
+/// Stays in the slot of a key that moved to the list. NaN isn't equal to anything, so no search ends here.
+const MOVED: Slot = Slot { key: .Number(0.0 / 0.0), value: .Nil }
 
 /// Lists shorter than this are never checked for holes.
 const SPARSE_LIST: u64 = 64

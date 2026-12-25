@@ -1,0 +1,31 @@
+/// That a pool uses its places again.
+namespace luna
+
+test "the place of a freed object is used again" {
+    let pool: Pool<str> = Pool {}
+    let orc = pool.add("orc")
+    let elf = pool.add("elf")
+    let gnome = pool.add("gnome")
+    assert pool.count() == 3
+
+    pool.release(orc.to_u64(), "")
+    pool.release(gnome.to_u64(), "")
+    assert pool.count() == 1
+    assert pool.marks[orc] == .Free && pool.marks[elf] == .White
+
+    // The last one that was freed comes first. The list only grows when no place is free.
+    assert pool.add("ghost") == gnome
+    assert pool.add("troll") == orc
+    assert pool.add("dwarf").to_u64() == 3
+    assert pool.items == ["troll", "elf", "ghost", "dwarf"]
+}
+
+test "keep tells what a collection has reached" {
+    let pool: Pool<str> = Pool {}
+    let orc = pool.add("orc").to_u64()
+    let elf = pool.add("elf").to_u64()
+    pool.marks[orc] = .Black
+    assert pool.keep(orc) && !pool.keep(elf)
+    // The orc is ready for the next collection, which didn't reach it yet.
+    assert pool.marks[orc] == .White && !pool.keep(orc)
+}

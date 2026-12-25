@@ -122,7 +122,7 @@ priv fn enter<World>(mut vm: Vm<World>, begin: Begin, arguments: [Value]) -> Ste
     }
     match step {
         .Ok(step) => step
-        .Err(error) => vm.state.unwind(error)?
+        .Err(error) => vm.state.unwind(error, .Discard)?
     }
 }
 
@@ -137,7 +137,7 @@ priv fn drive<World>(mut vm: Vm<World>, first: Step, may_pause: bool, host: (mut
             .CallHost => step = vm.call_host(host)?
             .OutOfSteps => {
                 if may_pause && vm.state.steps_left > 0 { return false }
-                step = if grant_steps(mut vm, SLICE) { .Continue } else { vm.state.unwind(vm.state.too_many_steps())? }
+                step = if grant_steps(mut vm, SLICE) { .Continue } else { vm.state.unwind(vm.state.too_many_steps(), .Discard)? }
             }
         }
     }
@@ -171,7 +171,7 @@ priv fn Vm.call_host<World>(mut vm: Vm<World>, host: (mut Vm<World>) -> Result<(
     vm.state.scratch.truncate(scratch)
     match next {
         .Ok(step) => step
-        .Err(error) => vm.state.unwind(error)?
+        .Err(error) => vm.state.unwind(error, call.then)?
     }
 }
 

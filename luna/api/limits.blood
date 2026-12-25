@@ -4,7 +4,8 @@
 ///     let vm = luna.Vm.with_options((), luna.Options { limits })
 ///     vm.run("while true do end", "endless.lua")?      // fails: endless.lua:1: too many steps
 ///
-/// Steps are counted where a script could go on forever: at each call and at each turn of a loop. The run
+/// Steps are counted where a script could go on forever: at each call and at each turn of a loop. Long work of
+/// library functions, such as a search in a long text, counts as many steps at once; see `work.blood`. The run
 /// loop counts one number down (`State.steps`) and stops at zero, which costs it next to nothing. It
 /// never gets the whole budget. It gets a slice, and here is where it comes for the next one.
 namespace luna
@@ -15,7 +16,8 @@ namespace luna
 /// `depth` or `nesting` is an ordinary "stack overflow", which `pcall` can catch, as in real Lua.
 @derive(Copy)
 pub struct Limits {
-    /// Calls and loop turns, for each call from Blood such as `Vm.run`, `Vm.call` or `Vm.resume`.
+    /// Calls and loop turns, or as much other work. Each call from Blood, such as `Vm.run`, `Vm.call` or `Vm.resume`,
+    /// may do this many.
     pub steps: u64 = std.u64.MAX
     /// Bytes that the values of the script may take, roughly. The default is 1 GB.
     pub memory: u64 = 1_073_741_824

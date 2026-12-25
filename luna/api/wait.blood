@@ -111,7 +111,7 @@ pub fn Vm.go_on_with<World>(mut vm: Vm<World>, steps: u64, host: (mut Vm<World>)
 pub fn Vm.abandon<World>(mut vm: Vm<World>) {
     if !vm.is_paused || vm.nesting > 0 { return }
     // An error that nobody can catch already does all that is needed.
-    let step = try vm.state.unwind(Error { value: .Nil, is_limit: true })
+    let step = try vm.state.unwind(Error { value: .Nil, is_limit: true }, .Discard)
     if step.is_err() { vm.end_parts() }
 }
 

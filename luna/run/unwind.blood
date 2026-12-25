@@ -9,10 +9,11 @@
 ///     frames:   main | xpcall | f | g | handler
 namespace luna
 
-/// Goes on after an error. If there's nobody to catch it, it fails with the same error.
-pub fn State.unwind(mut state: State, failure: Error) -> Step fails { Error } {
+/// Goes on after an error. If there's nobody to catch it, it fails with the same error. `then` is what the
+/// function that failed was called for, if it's one of Blood, which has no frame. Otherwise it's `.Discard`.
+pub fn State.unwind(mut state: State, failure: Error, then: Then) -> Step fails { Error } {
     let error = failure
-    let handler_failed = false
+    let handler_failed = then is .Handled
     // Results that were on their way are of no use now.
     state.results.truncate(state.results_start)
     state.trace_error()
@@ -55,7 +56,7 @@ pub fn State.unwind(mut state: State, failure: Error) -> Step fails { Error } {
             state.results.push(error.value)
             return state.finish(then)?
         }
-        handler_failed = false
+        handler_failed = then is .Handled
         if error.value is .Text(message) && !error.is_limit {
             // As in Lua 5.1, the message gets the place of the call of `wrap`'s function in front.
             error.value = .Text(state.with_position(state.heap.text_bytes(message).to_vec()))

@@ -24,7 +24,7 @@ pub fn State.run(mut state: State) -> Step fails { Error } {
         let result = try state.execute_or_collect()
         let step = match result {
             .Ok(step) => step
-            .Err(error) => state.unwind(error)?
+            .Err(error) => state.unwind(error, .Discard)?
         }
         if step != .Continue { return step }
     }

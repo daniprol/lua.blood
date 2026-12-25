@@ -1,0 +1,74 @@
+/// Errors on their way through `pcall`, `xpcall` and coroutines. `check_scripts` compares what a script prints.
+namespace luna
+
+test "an error stops at the nearest pcall" {
+    check_scripts([
+        ("print(pcall(function() print(pcall(error, 'inner', 0)) error('outer', 0) end))", "false\tinner\nfalse\touter")
+        // What pcall gives back can be any value, and any number of results.
+        ("print(select('#', pcall(error)), select(2, pcall(error, nil)), select('#', pcall(function() return 1, nil, nil end)))", "2\tnil\t4")
+        ("local t = {} print(select(2, pcall(error, t)) == t)", "true")
+        // The function that caught it goes on with its variables as they were.
+        ("""
+        local a, b = 1, 2
+        for i = 1, 3 do local ok = pcall(function(...) a = a + i error({ ... }) end, a, b) end
+        print(a, b)
+        """, "7\t2")
+        // The error comes from a metamethod, in the middle of an expression.
+        ("""
+        local bad = setmetatable({}, { __add = function() error("no sum", 0) end })
+        print(pcall(function() return 1 .. (bad + 1) .. 2 end))
+        print("x" .. tostring(pcall(function() return bad + 1 end)))
+        """, "false\tno sum\nxfalse")
+    ])
+}
+
+test "an error goes from a coroutine to who resumed it" {
+    check_scripts([
+        ("print(coroutine.resume(coroutine.create(function() error('dead', 0) end)))", "false\tdead")
+        ("""
+        local inner = coroutine.wrap(function() error("deep", 0) end)
+        local outer = coroutine.create(function() print(pcall(inner)) inner() end)
+        print(coroutine.resume(outer))
+        print(coroutine.status(outer))
+        """, "false\tdeep\nfalse\tscript:2: cannot resume dead coroutine\ndead")
+        // A pcall in a coroutine still works after the coroutine has waited inside of it.
+        ("""
+        local co = coroutine.wrap(function() print(pcall(function() coroutine.yield(1) error("late", 0) end)) return 2 end)
+        print(co())
+        print(co())
+        """, "1\nfalse\tlate\n2")
+    ])
+}
+
+test "a message handler that fails ends the search" {
+    // Each function here fails when it gets a message: one of Lua, two of the library, one that can call Lua
+    // back, and a coroutine. None of them may be asked again about its own error.
+    let handlers: Vec<str> = [
+        "function(m) error(m) end", "error", "setmetatable", "table.sort", "table.foreach"
+        "coroutine.wrap(function() error('x') end)", "coroutine.wrap(table.sort)", "function(m) return nil + 1 end"
+    ]
+    for handler in handlers {
+        for function in ["error", "string.rep", "table.sort", "function() return {} < 1 end"] {
+            check_scripts([("print(xpcall($function, $handler))", "false\terror in error handling")])
+        }
+    }
+    check_scripts([
+        ("print(xpcall(table.sort, function(m) return 'handled: ' .. m end))",
+            "false\thandled: bad argument #1 to 'sort' (table expected, got no value)")
+        // The handler has a pcall of its own.
+        ("print(xpcall(error, function(m) return pcall(table.sort) end))", "false\tfalse")
+    ])
+}
+
+test "after an error nothing is left behind" {
+    let vm = Vm.new(())
+    for script in [
+        "error('x')", "({}).a.b = 1", "table.sort({ 3, 2, 1 }, function() error('x') end)"
+        "coroutine.wrap(function() table.sort({ 3, 2, 1 }, function() error('x') end) end)()"
+        "local function f() return 1 + f() end f()", "xpcall(error, function() while true do error('x') end end) error('x')"
+    ] {
+        assert (try vm.run(script, "a.lua")).is_err()
+        assert_at_rest(vm)
+        assert vm.state.control_depth == 0 && vm.state.held == 0
+    }
+}
