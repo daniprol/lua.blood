@@ -42,7 +42,9 @@ pub fn Vm.call_values<World>(mut vm: Vm<World>, function: Value, arguments: [Val
 }
 
 /// The same, with a block for functions from `allow`.
-pub fn Vm.call_values_with<World>(mut vm: Vm<World>, function: Value, arguments: [Value], host: (mut Vm<World>) -> Result<(), Error>) -> u64 fails { Error } {
+pub fn Vm.call_values_with<World>(
+    mut vm: Vm<World>, function: Value, arguments: [Value], host: (mut Vm<World>) -> Result<(), Error>
+) -> u64 fails { Error } {
     nest(mut vm, .Function(function), arguments, true, host)?
 }
 
@@ -135,7 +137,9 @@ priv fn enter<World>(mut vm: Vm<World>, begin: Begin, arguments: [Value]) -> Ste
 
 /// Runs the loop until the innermost call from Blood is done, and does for it what it can't do itself.
 /// Answers false if a script from `Vm.start` has used up its part of the steps.
-priv fn drive<World>(mut vm: Vm<World>, first: Step, may_pause: bool, host: (mut Vm<World>) -> Result<(), Error>) -> bool fails { Error } {
+priv fn drive<World>(
+    mut vm: Vm<World>, first: Step, may_pause: bool, host: (mut Vm<World>) -> Result<(), Error>
+) -> bool fails { Error } {
     let step = first
     loop {
         match step {

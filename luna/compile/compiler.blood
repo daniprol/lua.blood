@@ -48,7 +48,9 @@ priv struct Variable {
 }
 
 /// Compiles a script and stores its functions in `prototypes`. The answer is the main function.
-pub fn compile(tree: Tree, chunk: str, mut heap: Heap, mut prototypes: Pool<Prototype>) -> PrototypeId fails { SyntaxError } {
+pub fn compile(
+    tree: Tree, chunk: str, mut heap: Heap, mut prototypes: Pool<Prototype>
+) -> PrototypeId fails { SyntaxError } {
     let variables: Vec<Variable> = []
     for local in tree.locals {
         variables.push(Variable { name: local.name.clone(), is_captured: local.is_captured })
@@ -98,7 +100,9 @@ priv fn Compiler.function_body(mut compiler: Compiler, function: FunctionBody) f
 }
 
 /// Puts everything in the heap, with the ids that it has there.
-priv fn move_to_heap(move finished: Vec<Prototype>, all_texts: [Vec<u8>], mut heap: Heap, mut prototypes: Pool<Prototype>) -> PrototypeId {
+priv fn move_to_heap(
+    move finished: Vec<Prototype>, all_texts: [Vec<u8>], mut heap: Heap, mut prototypes: Pool<Prototype>
+) -> PrototypeId {
     let texts: Vec<TextId> = []
     for bytes in all_texts { texts.push(heap.text(bytes)) }
 

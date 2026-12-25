@@ -76,7 +76,9 @@ priv fn inside_parentheses(expression: Expression) -> Option<view Expression> {
 }
 
 /// One step of `value`: computes `expression`, of which the left side was computed already.
-priv fn Compiler.one_expression(mut compiler: Compiler, expression: Expression, left: Operand, to: u16) -> Operand fails { SyntaxError } {
+priv fn Compiler.one_expression(
+    mut compiler: Compiler, expression: Expression, left: Operand, to: u16
+) -> Operand fails { SyntaxError } {
     let line = expression.line
     compiler.break_up_long_code(line)
     match expression.kind {
@@ -125,7 +127,9 @@ priv fn Compiler.variable(mut compiler: Compiler, id: LocalId, to: u16, line: u3
 }
 
 /// to = object[index]
-pub fn Compiler.get_index(mut compiler: Compiler, to: u16, object: Operand, index: Operand, line: u32) fails { SyntaxError } {
+pub fn Compiler.get_index(
+    mut compiler: Compiler, to: u16, object: Operand, index: Operand, line: u32
+) fails { SyntaxError } {
     if compiler.field_name(index) is .Some(name) {
         let table = compiler.in_register(object, line)?
         compiler.emit(.GetField { to, table, name }, line)
@@ -157,7 +161,9 @@ pub fn item_number(key: Operand) -> Option<u16> {
 
 // ---- Operators ----
 
-priv fn Compiler.unary(mut compiler: Compiler, operator: UnaryOperator, inner: Expression, to: u16, line: u32) -> Operand fails { SyntaxError } {
+priv fn Compiler.unary(
+    mut compiler: Compiler, operator: UnaryOperator, inner: Expression, to: u16, line: u32
+) -> Operand fails { SyntaxError } {
     if operator == .Not && needs_jumps(inner) {
         let jumps: Vec<u64> = []
         compiler.jump_when(inner, true, mut jumps)?
@@ -179,7 +185,10 @@ priv fn Compiler.unary(mut compiler: Compiler, operator: UnaryOperator, inner: E
     .Register(to)
 }
 
-priv fn Compiler.binary(mut compiler: Compiler, expression: Expression, operator: BinaryOperator, left: Operand, right_side: Expression, to: u16) -> Operand fails { SyntaxError } {
+priv fn Compiler.binary(
+    mut compiler: Compiler, expression: Expression, operator: BinaryOperator, left: Operand,
+    right_side: Expression, to: u16
+) -> Operand fails { SyntaxError } {
     if operator == .Concat {
         compiler.concat(expression, to)?
         return .Register(to)

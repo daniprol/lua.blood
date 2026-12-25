@@ -20,8 +20,7 @@ pub fn State.install_table(mut state: State) {
     ]
     for (name, function) in move functions { state.install("table", name, .Builtin(.Table(function))) }
     // Lua 5.2 moved `unpack` to here. It's the same function.
-    let unpack = state.heap.text_value("unpack")
-    state.heap.set_field(state.library_table("table"), "unpack", state.heap.get(state.globals, unpack))
+    state.heap.set_field(state.library_table("table"), "unpack", state.heap.get_field(state.globals, "unpack"))
 }
 
 pub fn TableFunction.run(function: TableFunction, mut state: State) fails { Error } {

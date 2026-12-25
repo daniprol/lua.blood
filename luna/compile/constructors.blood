@@ -54,7 +54,9 @@ priv fn room_for(to: u16, items: Vec<TableItem>) -> Instruction {
     .NewTable { to, items: std.num.min(positional, most).to_u16(), fields: std.num.min(keyed, most).to_u16() }
 }
 
-priv fn Compiler.keyed_item(mut compiler: Compiler, table: u16, key_side: Expression, value_side: Expression) fails { SyntaxError } {
+priv fn Compiler.keyed_item(
+    mut compiler: Compiler, table: u16, key_side: Expression, value_side: Expression
+) fails { SyntaxError } {
     let before = compiler.current.free
     let line = key_side.line
     let key = compiler.operand(key_side)?

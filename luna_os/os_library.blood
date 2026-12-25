@@ -25,6 +25,9 @@ priv fn install_os<World>(mut vm: luna.Vm<World>) {
     } }
 }
 
+/// Where the registry keeps the code from `os.exit`, until `exit_code` takes it.
+priv const EXIT_CODE: str = "luna_os.exit_code"
+
 /// `os.exit(code)` is an error that no `pcall` can catch. So everything ends as it should, and it's up to the
 /// program whether it really exits; see `exit_code`.
 priv fn exit<World>(mut vm: luna.Vm<World>) -> luna.Error {
@@ -35,7 +38,7 @@ priv fn exit<World>(mut vm: luna.Vm<World>) -> luna.Error {
     }
     // Like the system, keep the last 8 bits.
     let last_bits = (code.to_i64() & 255).to_f64()
-    vm.state.heap.set_field(vm.state.registry, "luna_os.exit_code", .Number(last_bits))
+    vm.state.heap.set_field(vm.state.registry, EXIT_CODE, .Number(last_bits))
     luna.Error { value: vm.state.heap.text_value("the script called os.exit"), is_limit: true }
 }
 
@@ -43,8 +46,10 @@ priv fn exit<World>(mut vm: luna.Vm<World>) -> luna.Error {
 ///
 ///     try { vm.run_with(..)? } catch { e => match luna_os.exit_code(mut vm) { .Some(code) => .., .None => .. } }
 pub fn exit_code<World>(mut vm: luna.Vm<World>) -> Option<u8> {
-    let code: Option<u8> = luna.read_field(luna.Value.Table(vm.state.registry), vm.state.heap, "luna_os.exit_code") catch { luna.Wrong { .. } => .None }
-    vm.state.heap.set_field(vm.state.registry, "luna_os.exit_code", .Nil)
+    // A script can write anything into the registry (`debug.getregistry`), so what isn't a code counts as none.
+    let registry: luna.Value = .Table(vm.state.registry)
+    let code: Option<u8> = luna.read_field(registry, vm.state.heap, EXIT_CODE) catch { luna.Wrong { .. } => .None }
+    vm.state.heap.set_field(vm.state.registry, EXIT_CODE, .Nil)
     code
 }
 
@@ -63,7 +68,9 @@ priv fn rename<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs } fails { luna.
 }
 
 /// Makes a new, empty file, and answers its name.
-priv fn make_temporary_file<World>(mut vm: luna.Vm<World>) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+priv fn make_temporary_file<World>(mut vm: luna.Vm<World>) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { luna.Error }
+{
     let folder = std.sys.Env.var("TMPDIR") ?? "/tmp"
     for attempt in 0..100 {
         // The time makes a good guess. `.CreateNew` refuses if some other program was faster.
@@ -88,13 +95,17 @@ priv fn time<World>(mut vm: luna.Vm<World>) needs { std.sys.Clock } fails { luna
         return
     }
     let table = vm.state.table(1)?
-    let (day, month, year) = (date_field(mut vm, table, "day", .None)?, date_field(mut vm, table, "month", .None)?, date_field(mut vm, table, "year", .None)?)
-    let (hour, minute, second) = (date_field(mut vm, table, "hour", .Some(12))?, date_field(mut vm, table, "min", .Some(0))?, date_field(mut vm, table, "sec", .Some(0))?)
+    let day = date_field(mut vm, table, "day", .None)?
+    let month = date_field(mut vm, table, "month", .None)?
+    let year = date_field(mut vm, table, "year", .None)?
+    let hour = date_field(mut vm, table, "hour", .Some(12))?
+    let minute = date_field(mut vm, table, "min", .Some(0))?
+    let second = date_field(mut vm, table, "sec", .Some(0))?
     let seconds = seconds_of(year, month, day) + hour * 3600 + minute * 60 + second
     if std.num.max(seconds, -seconds) > FARTHEST.to_i64() { vm.give(luna.Value.Nil)?; return }
     // The table has local time. `isdst` says which one, and `os.date("!*t")` puts false there. Without it, what to
     // subtract depends on the time that we're looking for, so guess once.
-    let is_summer: Option<bool> = luna.read_field(luna.Value.Table(table), vm.state.heap, "isdst") catch { luna.Wrong { .. } => .None }
+    let is_summer: Option<bool> = match vm.state.heap.get_field(table, "isdst") { .Bool(b) => .Some(b), _ => .None }
     let answer = match is_summer {
         .Some(true) => seconds - summer_offset(seconds)
         .Some(false) => seconds - winter_offset(seconds)
@@ -104,9 +115,12 @@ priv fn time<World>(mut vm: luna.Vm<World>) needs { std.sys.Clock } fails { luna
 }
 
 /// A field of the table for `os.time`. The limits are far beyond any date, and keep the sums from overflowing.
-priv fn date_field<World>(mut vm: luna.Vm<World>, table: luna.TableId, name: str, fallback: Option<i64>) -> i64 fails { luna.Error } {
-    let key = vm.state.heap.text_value(name)
-    if vm.state.heap.to_number(vm.state.heap.get(table, key)) is .Some(n) { return std.num.clamp(n.to_i64(), -100_000_000_000, 100_000_000_000) }
+priv fn date_field<World>(
+    mut vm: luna.Vm<World>, table: luna.TableId, name: str, fallback: Option<i64>
+) -> i64 fails { luna.Error } {
+    if vm.state.heap.to_number(vm.state.heap.get_field(table, name)) is .Some(n) {
+        return std.num.clamp(n.to_i64(), -100_000_000_000, 100_000_000_000)
+    }
     if fallback is .Some(n) { n } else { fail vm.fault("field '$name' missing in date table") }
 }
 
@@ -134,7 +148,8 @@ priv fn give_moment<World>(mut vm: luna.Vm<World>, moment: Moment) fails { luna.
         ("sec", moment.second), ("wday", moment.weekday + 1), ("yday", moment.day_of_year + 1)
     ] { fields.insert(name.clone(), value) }
     vm.give(fields)?
-    if vm.state.result(0) is .Table(table) { vm.state.heap.set_field(table, "isdst", .Bool(moment.zone is .Local { is_summer_time: true, .. })) }
+    let is_summer_time = moment.zone is .Local { is_summer_time: true, .. }
+    if vm.state.result(0) is .Table(table) { vm.state.heap.set_field(table, "isdst", .Bool(is_summer_time)) }
 }
 
 priv const NANOSECONDS: i64 = 1_000_000_000

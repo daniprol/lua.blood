@@ -34,7 +34,9 @@ pub const LEVELS_IN_TRACEBACK: u64 = FIRST_LEVELS + LAST_LEVELS + 2
 
 /// Lists the levels of a thread, innermost first. After `wanted` levels it skips to the last few, so that this
 /// stays fast in a deep recursion. `running` is the library function that runs now, or nil.
-pub fn find_levels(thread: Thread, running: Value, heap: Heap, prototypes: Pool<Prototype>, wanted: u64, mut levels: Vec<Level>) {
+pub fn find_levels(
+    thread: Thread, running: Value, heap: Heap, prototypes: Pool<Prototype>, wanted: u64, mut levels: Vec<Level>
+) {
     if !running.is_nil() { levels.push(Level { function: running }) }
     let count = thread.frames.len()
     let i = count

@@ -41,7 +41,9 @@ struct Command {
     options: Vec<str> = []
 }
 
-pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+pub fn main() -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } fails { std.sys.IoError }
+{
     let words = std.os.args_bytes()
     let command = Command {}
     let i: u64 = 0
@@ -87,7 +89,9 @@ fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
 // ---- Running ----
 
 /// Runs everything that the command asks for, and answers the exit code.
-fn run_command(move command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random } {
+fn run_command(move command: Command) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random }
+{
     let vm = luna.Vm.with_options((), luna.Options { seed: random_seed(), limits: luna.Limits { memory: MEMORY } })
     luna_os.install(mut vm)
     // Somebody who watches wants to see each line at once. A file or a pipe wants large pieces.
@@ -115,7 +119,7 @@ fn run_command(move command: Command) -> u8 needs { std.sys.Fs, std.sys.Stdio, s
         if command.is_interactive { std.sys.Stdio.write_out(VERSION)?; run_repl(mut vm)? } else { 0 }
     } catch {
         luna.Error { value, is_limit } => report(mut vm, luna.Error { value, is_limit })
-        std.sys.IoError { kind, path: file } => { std.sys.Stdio.eprintln("luna: cannot open $file: ${kind.message()}"); 1 }
+        std.sys.IoError { kind, path: file } => report_no_file(file, kind.message())
     }
 }
 
@@ -165,17 +169,24 @@ fn report(mut vm: luna.Vm<()>, error: luna.Error) -> u8 needs { std.sys.Stdio } 
     1
 }
 
+/// The same for a file that can't be read.
+fn report_no_file(file: str, reason: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("luna: cannot open $file: $reason")
+    1
+}
+
 /// `luna --listing script.lua`
 fn show_listing(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
     let vm = luna.Vm.new(())
     try {
         let main = vm.load(luna_os.without_first_line(read_file(path)?), "@$path")?
         let .Function(id) = main else { return 1 }
-        std.sys.Stdio.write_out(luna.listing(vm.state.heap, vm.state.prototypes, vm.state.heap.functions.items[id.index].prototype))?
+        let prototype = vm.state.heap.functions.items[id.index].prototype
+        std.sys.Stdio.write_out(luna.listing(vm.state.heap, vm.state.prototypes, prototype))?
         0
     } catch {
         luna.Error { value, is_limit } => report(mut vm, luna.Error { value, is_limit })
-        std.sys.IoError { kind, path: file } => { std.sys.Stdio.eprintln("luna: cannot open $file: ${kind.message()}"); 1 }
+        std.sys.IoError { kind, path: file } => report_no_file(file, kind.message())
     }
 }
 

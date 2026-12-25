@@ -24,8 +24,7 @@ pub fn State.install_control(mut state: State) {
     state.install("coroutine", "resume", .Control(.Resume))
     state.install("coroutine", "yield", .Control(.Yield))
     // `pairs(t)` answers `next`, which is there already. `ipairs(t)` answers one that goes from 1 to 2 to 3.
-    let name = state.heap.text_value("next")
-    let next = state.heap.get(state.globals, name)
+    let next = state.heap.get_field(state.globals, "next")
     let next_index = state.heap.new_native("ipairs_next", .Builtin(.Base(.NextIndex)), [])
     for (name, control, iterator) in [("pairs", Control.Pairs, next), ("ipairs", Control.Ipairs, next_index)] {
         let function = state.heap.new_native(name, .Control(control), [iterator])
@@ -86,9 +85,8 @@ priv fn State.start_iterating(mut state: State, event: Event, start: Value, then
 /// if it can't do the work itself.
 pub fn State.install_shortcut(mut state: State, library: str, name: str, control: Control) {
     let table = state.library_table(library)
-    let key = state.heap.text_value(name)
-    let shortcut = state.heap.new_native(name, .Control(control), [state.heap.get(table, key)])
-    state.heap.set(table, key, shortcut)
+    let shortcut = state.heap.new_native(name, .Control(control), [state.heap.get_field(table, name)])
+    state.heap.set_field(table, name, shortcut)
 }
 
 /// Calls the function that a shortcut keeps, with the same arguments. They are on the stack already.

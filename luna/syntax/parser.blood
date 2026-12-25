@@ -92,7 +92,7 @@ pub fn Parser.expect(mut parser: Parser, kind: TokenKind) fails { SyntaxError } 
     parser.advance()?
 }
 
-pub fn Parser.check_is(parser: Parser, kind: TokenKind) fails { SyntaxError } {
+priv fn Parser.check_is(parser: Parser, kind: TokenKind) fails { SyntaxError } {
     if parser.token.kind != kind { fail parser.error("'${kind.spelling()}' expected") }
 }
 

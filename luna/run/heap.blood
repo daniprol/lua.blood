@@ -152,6 +152,12 @@ pub fn Heap.set(mut heap: Heap, table: TableId, key: Value, value: Value) {
     heap.count_growth(table, before)
 }
 
+/// `table.name` without metatables, or nil.
+pub fn Heap.get_field(heap: Heap, table: TableId, name: str) -> Value {
+    // If there is no such text yet, it can't be a key either.
+    if heap.find_text(name) is .Some(key) { heap.get(table, .Text(key)) } else { .Nil }
+}
+
 /// `table.name = value`, for names that the interpreter knows.
 pub fn Heap.set_field(mut heap: Heap, table: TableId, name: str, value: Value) {
     let key: Value = .Text(heap.text(name))

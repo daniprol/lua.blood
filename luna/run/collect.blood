@@ -347,7 +347,9 @@ pub fn State.audit(state: State) -> u64 {
         for cell in closure.cells { wrong += heap.count_freed([.Cell(cell)]) }
         if state.prototypes.marks[closure.prototype.index] == .Free { wrong += 1 }
     }
-    for i in 0..heap.natives.items.len() { wrong += heap.count_freed(heap.natives.items[i].kept) + heap.count_freed([.Text(heap.natives.items[i].name)]) }
+    for i in 0..heap.natives.items.len() {
+        wrong += heap.count_freed(heap.natives.items[i].kept) + heap.count_freed([.Text(heap.natives.items[i].name)])
+    }
     for i in 0..heap.coroutines.items.len() {
         wrong += heap.count_freed([heap.coroutines.items[i].start]) + heap.count_freed_in(heap.coroutines.items[i].thread)
     }

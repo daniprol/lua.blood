@@ -26,8 +26,7 @@ pub fn State.install_string(mut state: State) {
     for (name, function) in move functions { state.install("string", name, .Builtin(.String(function))) }
     let library = state.library_table("string")
     // The name that `gmatch` had in Lua 5.0.
-    let gmatch = state.heap.text_value("gmatch")
-    state.heap.set_field(library, "gfind", state.heap.get(library, gmatch))
+    state.heap.set_field(library, "gfind", state.heap.get_field(library, "gmatch"))
 
     // All texts share one metatable, whose `__index` is the library. That's why `text:upper()` works.
     let metatable = state.heap.new_table()

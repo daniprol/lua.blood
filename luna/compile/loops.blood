@@ -70,7 +70,9 @@ pub fn Compiler.numeric_for(mut compiler: Compiler, variable: LocalId, body: Blo
 ///     1  ...        the body
 ///     8  ForCall    base 2, count 2        k, v = f(state, control)
 ///     9  ForCheck   base 2, target 1       k isn't nil: go to 1
-pub fn Compiler.generic_for(mut compiler: Compiler, variables: Vec<LocalId>, values: Vec<Expression>, body: Block, line: u32) fails { SyntaxError } {
+pub fn Compiler.generic_for(
+    mut compiler: Compiler, variables: Vec<LocalId>, values: Vec<Expression>, body: Block, line: u32
+) fails { SyntaxError } {
     let outer = compiler.current.breaks.len()
     let scope = compiler.open_scope()
     let base = compiler.current.free.to_u16()

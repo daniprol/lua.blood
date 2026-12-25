@@ -1,4 +1,5 @@
-/// The items of a pattern that stand for one byte: `a`, `.`, `%d` or `[%w_]`. And the repeats after them, such as `*`.
+/// The items of a pattern that stand for one byte: `a`, `.`, `%d` or `[%w_]`. And the repeats after them,
+/// such as `*`.
 ///
 /// `pattern.blood` reads an item once with `read_single` and then compares it with many bytes. Nothing of a pattern
 /// is stored between two searches: reading it again is quick, and mistakes are found when the matcher gets there.

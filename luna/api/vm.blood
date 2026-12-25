@@ -107,7 +107,9 @@ pub fn Vm.allow<World>(mut vm: Vm<World>, name: str) {
 pub fn Vm.new_allowed<World>(mut vm: Vm<World>, name: str) -> Value { new_native(mut vm, name, .Nil, .Allowed) }
 
 /// `kind` is an object of the kind that it's a method of, or nil.
-priv fn new_member<World>(mut vm: Vm<World>, name: str, kind: Value, function: fn(mut Vm<World>) -> Result<(), Error>) -> Value {
+priv fn new_member<World>(
+    mut vm: Vm<World>, name: str, kind: Value, function: fn(mut Vm<World>) -> Result<(), Error>
+) -> Value {
     vm.functions.push(function.clone())
     new_native(mut vm, name, kind, .Registered((vm.functions.len() - 1).to_u32()))
 }
@@ -147,10 +149,9 @@ priv fn set_path<World>(mut vm: Vm<World>, name: str, value: Value) {
     let table = vm.state.globals
     let parts = name.split(".")
     for i in 0..parts.len() - 1 {
-        let key = vm.state.heap.text_value(parts[i])
-        if vm.state.heap.get(table, key) is .Table(id) { table = id; continue }
+        if vm.state.heap.get_field(table, parts[i]) is .Table(id) { table = id; continue }
         let new = vm.state.heap.new_table()
-        vm.state.heap.set(table, key, .Table(new))
+        vm.state.heap.set_field(table, parts[i], .Table(new))
         table = new
     }
     vm.state.heap.set_field(table, parts[parts.len() - 1], value)

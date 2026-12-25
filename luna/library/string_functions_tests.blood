@@ -1,5 +1,6 @@
-/// Tests for the `string` library, as a script sees it. The expected output comes from real Lua 5.1, unless a test says
-/// otherwise. `pattern_tests.blood` and `format_number_tests.blood` test the details of patterns and numbers.
+/// Tests for the `string` library, as a script sees it. The expected output comes from real Lua 5.1, unless a
+/// test says otherwise. `pattern_tests.blood` and `format_number_tests.blood` test the details of patterns and
+/// numbers.
 namespace luna
 
 test "positions count from 1, and from the end if they are negative" {

@@ -95,7 +95,7 @@ pub fn State.register(state: State, number: u16) -> Value {
     state.thread.stack[state.thread.frame().base.to_u64() + number.to_u64()]
 }
 
-pub fn State.set_register(mut state: State, number: u16, value: Value) {
+priv fn State.set_register(mut state: State, number: u16, value: Value) {
     let at = state.thread.frame().base.to_u64() + number.to_u64()
     state.thread.stack[at] = value
 }
@@ -129,7 +129,9 @@ priv fn State.get_index(mut state: State, object: Value, key: Value, source: Opt
 }
 
 /// object[key] = value
-priv fn State.set_index(mut state: State, object: Value, key: Value, value: Value, source: Option<u16>) -> Step fails { Error } {
+priv fn State.set_index(
+    mut state: State, object: Value, key: Value, value: Value, source: Option<u16>
+) -> Step fails { Error } {
     let target = object
     for turn in 0..MAX_CHAIN_OF_TABLES {
         let handler: Value = .Nil
@@ -191,7 +193,9 @@ pub fn Heap.to_number(heap: Heap, v: Value) -> Option<f64> {
     }
 }
 
-priv fn State.arithmetic(mut state: State, event: Event, to: u16, left: u16, y: Value, right: Option<u16>) -> Step fails { Error } {
+priv fn State.arithmetic(
+    mut state: State, event: Event, to: u16, left: u16, y: Value, right: Option<u16>
+) -> Step fails { Error } {
     let x = state.register(left)
     let a = state.to_number(x)
     let b = state.to_number(y)

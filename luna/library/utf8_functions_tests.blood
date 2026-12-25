@@ -1,4 +1,5 @@
-/// Tests for the `utf8` library. The expected output follows the manual and the source of Lua 5.3, which `utf8` comes from.
+/// Tests for the `utf8` library. The expected output follows the manual and the source of Lua 5.3,
+/// which `utf8` comes from.
 namespace luna
 
 test "char and codepoint turn numbers into characters and back" {

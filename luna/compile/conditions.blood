@@ -16,7 +16,9 @@ namespace luna
 
 /// Emits code that goes to `jumps` if the truth of `expression` is `when`, and goes on with the next
 /// instruction if not.
-pub fn Compiler.jump_when(mut compiler: Compiler, expression: Expression, when: bool, mut jumps: Vec<u64>) fails { SyntaxError } {
+pub fn Compiler.jump_when(
+    mut compiler: Compiler, expression: Expression, when: bool, mut jumps: Vec<u64>
+) fails { SyntaxError } {
     let condition = without_parentheses(expression)
     let before = compiler.current.free
     match condition.kind {
@@ -49,14 +51,20 @@ pub fn Compiler.jump_when(mut compiler: Compiler, expression: Expression, when: 
 }
 
 /// Jumps if `value` counts as true, or if it doesn't, for `when` = false.
-priv fn Compiler.jump_on_value(mut compiler: Compiler, value: Operand, when: bool, line: u32, mut jumps: Vec<u64>) fails { SyntaxError } {
+priv fn Compiler.jump_on_value(
+    mut compiler: Compiler, value: Operand, when: bool, line: u32, mut jumps: Vec<u64>
+) fails { SyntaxError } {
     if value is .Constant(constant) {
         // Known already: always jump, or never. So `while true do` has no test.
         if constant.is_true() == when { compiler.jump(.Jump { target: UNKNOWN }, line, mut jumps) }
         return
     }
     let condition = compiler.in_register(value, line)?
-    let jump: Instruction = if when { .JumpIfTrue { condition, target: UNKNOWN } } else { .JumpIfFalse { condition, target: UNKNOWN } }
+    let jump: Instruction = if when {
+        .JumpIfTrue { condition, target: UNKNOWN }
+    } else {
+        .JumpIfFalse { condition, target: UNKNOWN }
+    }
     compiler.jump(jump, line, mut jumps)
 }
 
@@ -99,7 +107,10 @@ pub fn is_comparison(operator: BinaryOperator) -> bool {
 }
 
 /// Jumps if `a operator b` is `when`.
-pub fn Compiler.jump_on_comparison(mut compiler: Compiler, operator: BinaryOperator, a: Operand, b: Operand, when: bool, line: u32, mut jumps: Vec<u64>) fails { SyntaxError } {
+pub fn Compiler.jump_on_comparison(
+    mut compiler: Compiler, operator: BinaryOperator, a: Operand, b: Operand, when: bool, line: u32,
+    mut jumps: Vec<u64>
+) fails { SyntaxError } {
     if operator == .Equal { return compiler.jump_on_equal(a, b, when, line, mut jumps)? }
     if operator == .NotEqual { return compiler.jump_on_equal(a, b, !when, line, mut jumps)? }
 
@@ -112,23 +123,36 @@ pub fn Compiler.jump_on_comparison(mut compiler: Compiler, operator: BinaryOpera
     compiler.jump_on_order(operator, a, b, when, line, mut jumps)?
 }
 
-priv fn Compiler.jump_on_equal(mut compiler: Compiler, a: Operand, b: Operand, when: bool, line: u32, mut jumps: Vec<u64>) fails { SyntaxError } {
+priv fn Compiler.jump_on_equal(
+    mut compiler: Compiler, a: Operand, b: Operand, when: bool, line: u32, mut jumps: Vec<u64>
+) fails { SyntaxError } {
     if a is .Constant(_) && !(b is .Constant(_)) {
         return compiler.jump_on_equal(b, a, when, line, mut jumps)?
     }
     let left = compiler.in_register(a, line)?
     if b is .Constant(value) && compiler.small_constant(value) is .Some(constant) {
-        let jump: Instruction = if when { .JumpIfEqualConstant { left, constant, skip: UNKNOWN_SKIP } } else { .JumpUnlessEqualConstant { left, constant, skip: UNKNOWN_SKIP } }
+        let jump: Instruction = if when {
+            .JumpIfEqualConstant { left, constant, skip: UNKNOWN_SKIP }
+        } else {
+            .JumpUnlessEqualConstant { left, constant, skip: UNKNOWN_SKIP }
+        }
         compiler.jump(jump, line, mut jumps)
         return
     }
     let right = compiler.in_register(b, line)?
-    let jump: Instruction = if when { .JumpIfEqual { left, right, skip: UNKNOWN_SKIP } } else { .JumpUnlessEqual { left, right, skip: UNKNOWN_SKIP } }
+    let jump: Instruction = if when {
+        .JumpIfEqual { left, right, skip: UNKNOWN_SKIP }
+    } else {
+        .JumpUnlessEqual { left, right, skip: UNKNOWN_SKIP }
+    }
     compiler.jump(jump, line, mut jumps)
 }
 
 /// `operator` is one of < <= > >=.
-priv fn Compiler.jump_on_order(mut compiler: Compiler, operator: BinaryOperator, a: Operand, b: Operand, when: bool, line: u32, mut jumps: Vec<u64>) fails { SyntaxError } {
+priv fn Compiler.jump_on_order(
+    mut compiler: Compiler, operator: BinaryOperator, a: Operand, b: Operand, when: bool, line: u32,
+    mut jumps: Vec<u64>
+) fails { SyntaxError } {
     let first = compiler.in_register(a, line)?
     if b is .Constant(.Number(number)) && compiler.small_constant(.Number(number)) is .Some(constant) {
         // There is only an "unless" for these. To jump when it does hold, it hops over a plain jump.
@@ -223,7 +247,9 @@ pub fn Compiler.logical(mut compiler: Compiler, expression: Expression, to: u16)
 
 /// If the truth of `expression` is `when`, puts its value in `to` and goes to `done`. If not, goes on
 /// with the next instruction, and `to` has whatever value.
-priv fn Compiler.store_when(mut compiler: Compiler, expression: Expression, when: bool, to: u16, mut done: Vec<u64>) fails { SyntaxError } {
+priv fn Compiler.store_when(
+    mut compiler: Compiler, expression: Expression, when: bool, to: u16, mut done: Vec<u64>
+) fails { SyntaxError } {
     let part = without_parentheses(expression)
     let before = compiler.current.free
     let skips: Vec<u64> = []
@@ -257,7 +283,9 @@ priv fn Compiler.store_when(mut compiler: Compiler, expression: Expression, when
 }
 
 /// `store_when` for what isn't a condition itself.
-priv fn Compiler.store_value_when(mut compiler: Compiler, expression: Expression, when: bool, to: u16, mut done: Vec<u64>) fails { SyntaxError } {
+priv fn Compiler.store_value_when(
+    mut compiler: Compiler, expression: Expression, when: bool, to: u16, mut done: Vec<u64>
+) fails { SyntaxError } {
     let line = expression.line
     let is_scratch = compiler.is_scratch(to)
     let value = if is_scratch { compiler.value(expression, to)? } else { compiler.operand(expression)? }

@@ -92,7 +92,9 @@ priv fn Compiler.function_or_object(mut compiler: Compiler, call: Expression, to
 
 /// Emits a call of which the function or object, `left`, was computed already. `base` is the topmost
 /// scratch register. The results start there.
-pub fn Compiler.call_with(mut compiler: Compiler, call: Expression, left: Operand, base: u16, results: u16) fails { SyntaxError } {
+pub fn Compiler.call_with(
+    mut compiler: Compiler, call: Expression, left: Operand, base: u16, results: u16
+) fails { SyntaxError } {
     let arguments = compiler.arguments(call, left, base)?
     // The results may need more registers than the arguments did.
     let end = base.to_u64() + if results == OPEN { 0 } else { results.to_u64() }

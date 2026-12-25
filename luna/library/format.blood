@@ -60,7 +60,9 @@ pub fn State.format(mut state: State) -> Option<u64> fails { Error } {
 }
 
 /// `%s`
-priv fn State.push_shown_in_form(mut state: State, mut out: std.bytes.Bytes, spec: FormatSpec, value: Value) fails { Error } {
+priv fn State.push_shown_in_form(
+    mut state: State, mut out: std.bytes.Bytes, spec: FormatSpec, value: Value
+) fails { Error } {
     if value is .Text(id) {
         state.check_room(out.len() + state.heap.text_bytes(id).len())?
         push_formatted_text(mut out, spec, state.heap.text_bytes(id))

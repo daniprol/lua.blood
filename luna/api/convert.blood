@@ -64,7 +64,9 @@ impl ToLua for str { fn to_lua(x: str, mut heap: Heap) -> Value fails { Wrong } 
 impl FromLua for str {
     fn from_lua(v: Value, heap: Heap) -> str fails { Wrong } {
         let .Text(id) = v else { fail wrong("string", v) }
-        try { std.text.from_utf8_slice(heap.text_bytes(id))? } catch { std.Malformed { at } => fail Wrong { text: "valid UTF-8 expected, but byte ${at + 1} isn't" } }
+        try { std.text.from_utf8_slice(heap.text_bytes(id))? } catch {
+            std.Malformed { at } => fail Wrong { text: "valid UTF-8 expected, but byte ${at + 1} isn't" }
+        }
     }
 }
 
@@ -80,15 +82,21 @@ impl FromLua for std.bytes.Bytes {
 
 impl ToLua for Object { fn to_lua(x: Object, mut heap: Heap) -> Value fails { Wrong } { .Object(x) } }
 impl FromLua for Object {
-    fn from_lua(v: Value, heap: Heap) -> Object fails { Wrong } { if v is .Object(object) { object } else { fail wrong("userdata", v) } }
+    fn from_lua(v: Value, heap: Heap) -> Object fails { Wrong } {
+        if v is .Object(object) { object } else { fail wrong("userdata", v) }
+    }
 }
 
 /// `nil` or a missing field is `.None`.
 impl<T: ToLua> ToLua for Option<T> {
-    fn to_lua(x: Option<T>, mut heap: Heap) -> Value fails { Wrong } { if x is .Some(y) { ToLua.to_lua(y, mut heap)? } else { .Nil } }
+    fn to_lua(x: Option<T>, mut heap: Heap) -> Value fails { Wrong } {
+        if x is .Some(y) { ToLua.to_lua(y, mut heap)? } else { .Nil }
+    }
 }
 impl<T: FromLua> FromLua for Option<T> {
-    fn from_lua(v: Value, heap: Heap) -> Option<T> fails { Wrong } { if v is .Nil { .None } else { .Some(FromLua.from_lua(v, heap)?) } }
+    fn from_lua(v: Value, heap: Heap) -> Option<T> fails { Wrong } {
+        if v is .Nil { .None } else { .Some(FromLua.from_lua(v, heap)?) }
+    }
 }
 
 // ---- Whole numbers ----
@@ -97,7 +105,9 @@ impl<T: FromLua> FromLua for Option<T> {
 priv fn whole(v: Value, least: f64, most: f64) -> f64 fails { Wrong } {
     let .Number(n) = v else { fail wrong("number", v) }
     // NaN fails the last test, because it isn't equal to itself.
-    if n < least || n > most || std.f64.trunc(n) != n { fail Wrong { text: "whole number from ${least.to_i64()} to ${most.to_i64()} expected, got $n" } }
+    if n < least || n > most || std.f64.trunc(n) != n {
+        fail Wrong { text: "whole number from ${least.to_i64()} to ${most.to_i64()} expected, got $n" }
+    }
     n
 }
 
@@ -105,7 +115,9 @@ priv fn whole(v: Value, least: f64, most: f64) -> f64 fails { Wrong } {
 /// 2^53, and the id 9007199254740993 must not become ..992. `size` is the number without its sign.
 priv fn check_exact(size: u64) fails { Wrong } {
     // Compared as whole numbers: as an `f64`, the number would be changed already.
-    if size > LAST_EXACT_WHOLE.to_u64() { fail Wrong { text: "a number beyond 2^53 doesn't fit in a Lua number; pass it as a text" } }
+    if size > LAST_EXACT_WHOLE.to_u64() {
+        fail Wrong { text: "a number beyond 2^53 doesn't fit in a Lua number; pass it as a text" }
+    }
 }
 
 impl ToLua for u8 { fn to_lua(x: u8, mut heap: Heap) -> Value fails { Wrong } { .Number(x.to_f64()) } }
@@ -171,8 +183,12 @@ impl<T: FromLua> FromLua for Map<str, T> {
             let .Some(slot) = heap.tables.items[table.index].next(key, mut steps) else { break }
             if slot.key.is_nil() { break }
             key = slot.key
-            let name: str = try { FromLua.from_lua(key, heap)? } catch { Wrong { text } => fail Wrong { text: "a key of the table: $text" } }
-            let item: T = try { FromLua.from_lua(slot.value, heap)? } catch { Wrong { text } => fail Wrong { text: "field '$name': $text" } }
+            let name: str = try { FromLua.from_lua(key, heap)? } catch {
+                Wrong { text } => fail Wrong { text: "a key of the table: $text" }
+            }
+            let item: T = try { FromLua.from_lua(slot.value, heap)? } catch {
+                Wrong { text } => fail Wrong { text: "field '$name': $text" }
+            }
             out.insert(name, item)
         }
         out
@@ -197,6 +213,7 @@ pub fn put_field<T: ToLua>(mut heap: Heap, table: TableId, name: str, x: T) -> (
 
 pub fn read_field<T: FromLua>(v: Value, heap: Heap, name: str) -> T from {} fails { Wrong } {
     let .Table(table) = v else { fail wrong("table", v) }
-    let field: Value = if heap.find_text(name) is .Some(key) { heap.get(table, .Text(key)) } else { .Nil }
-    try { FromLua.from_lua(field, heap)? } catch { Wrong { text } => fail Wrong { text: "field '$name': $text" } }
+    try { FromLua.from_lua(heap.get_field(table, name), heap)? } catch {
+        Wrong { text } => fail Wrong { text: "field '$name': $text" }
+    }
 }

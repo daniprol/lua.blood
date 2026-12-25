@@ -123,7 +123,11 @@ priv fn push_part(mut out: std.bytes.Bytes, letter: u8, m: Moment) -> bool {
         'Y' => out.push_i64(m.year)
         'z' => push_offset(mut out, m.zone.offset())
         // Blood doesn't know the names of time zones, only their distance from UTC.
-        'Z' => if m.zone == .Utc { out.push_str("GMT") } else if m.zone.offset() == 0 { out.push_str("UTC") } else { push_offset(mut out, m.zone.offset()) }
+        'Z' => {
+            if m.zone == .Utc { out.push_str("GMT") }
+            else if m.zone.offset() == 0 { out.push_str("UTC") }
+            else { push_offset(mut out, m.zone.offset()) }
+        }
         '%' => out.push_byte('%')
         _ => return false
     }

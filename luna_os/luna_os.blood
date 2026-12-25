@@ -38,7 +38,9 @@ pub fn install<World>(mut vm: luna.Vm<World>) {
 }
 
 /// Does the call of one of our functions. For the block of `run_with`, `call_with` and so on.
-pub fn answer<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+pub fn answer<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env }
+{
     close_lost_files(mut vm)
     try {
         let name = vm.called()

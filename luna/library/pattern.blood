@@ -95,8 +95,8 @@ pub fn Captures.value_count(captures: Captures) -> u64 { if captures.count == 0 
 /// Whether `pattern` has to match at the start of the text, as `^%d+` does.
 pub fn is_anchored(pattern: [u8]) -> bool { !pattern.is_empty() && pattern[0] == '^' }
 
-/// The first match at `start` or later, for `string.find` and `string.match`. It fills `captures`. A `^` at the start of the
-/// pattern ties it to `start`.
+/// The first match at `start` or later, for `string.find` and `string.match`. It fills `captures`. A `^` at the
+/// start of the pattern ties it to `start`.
 pub fn find_pattern(
     text: [u8], pattern: [u8], start: u64, mut captures: Captures,
 ) -> Option<PatternMatch> fails { PatternError } {
@@ -110,7 +110,9 @@ pub fn find_pattern(
 ///
 /// A match can be empty, as for `x*` in "abc". So that the loop ends, go on at `match.end` after a match with
 /// bytes in it, and one byte further after an empty one.
-pub fn find_next(text: [u8], pattern: [u8], start: u64, mut captures: Captures) -> Option<PatternMatch> fails { PatternError } {
+pub fn find_next(
+    text: [u8], pattern: [u8], start: u64, mut captures: Captures
+) -> Option<PatternMatch> fails { PatternError } {
     let first = first_single(pattern)
     let position = start
     while position <= text.len() {
@@ -321,7 +323,9 @@ priv fn close_capture(
 }
 
 /// `%1` to `%9`: the text of that capture has to come again. Answers where it ends.
-priv fn match_same_again(text: [u8], position: u64, digit: u8, mut captures: Captures) -> Option<u64> fails { PatternError } {
+priv fn match_same_again(
+    text: [u8], position: u64, digit: u8, mut captures: Captures
+) -> Option<u64> fails { PatternError } {
     // `%0` means something only in the replacement text of `gsub`.
     if digit == '0' || (digit - '1').to_u64() >= captures.count { fail PatternError { message: "invalid capture index" } }
     match captures.items[digit - '1'] {
@@ -339,7 +343,9 @@ priv fn match_same_again(text: [u8], position: u64, digit: u8, mut captures: Cap
 // ---- The items %b and %f ----
 
 /// `%bxy`, with x at `pattern[at]`: from an x to the y that closes it. Answers where it ends.
-priv fn match_balanced(text: [u8], pattern: [u8], position: u64, at: u64, mut captures: Captures) -> Option<u64> fails { PatternError } {
+priv fn match_balanced(
+    text: [u8], pattern: [u8], position: u64, at: u64, mut captures: Captures
+) -> Option<u64> fails { PatternError } {
     if at + 1 >= pattern.len() { fail PatternError { message: "unbalanced pattern" } }
     let opening = pattern[at]
     let closing = pattern[at + 1]
@@ -361,7 +367,9 @@ priv fn match_balanced(text: [u8], pattern: [u8], position: u64, at: u64, mut ca
 /// `%f[set]`, the frontier, with `[` at `pattern[at]`: the byte before `position` is outside the set and the
 /// one after it is inside. Takes no bytes, so this answers where the pattern goes on. Both ends of the
 /// text count as a zero byte.
-priv fn match_frontier(text: [u8], pattern: [u8], position: u64, at: u64, mut captures: Captures) -> Option<u64> fails { PatternError } {
+priv fn match_frontier(
+    text: [u8], pattern: [u8], position: u64, at: u64, mut captures: Captures
+) -> Option<u64> fails { PatternError } {
     if at >= pattern.len() || pattern[at] != '[' { fail PatternError { message: "missing '[' after '%f' in pattern" } }
     let (set, after) = read_single(pattern, at)?
     captures.spend(set.work())?

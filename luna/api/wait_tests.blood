@@ -107,6 +107,27 @@ test "a script runs in parts, and other calls may come in between" {
     assert_at_rest(vm)
 }
 
+test "coroutines and scripts in parts can call the functions from `allow`" {
+    let vm = with_wait()
+    vm.allow("double")
+    vm.run("function guard() print(double(1)) wait(2) print(double(3)) end", "ai.lua")?
+    let guard = vm.spawn("guard")?
+    assert vm.resume_with(guard, (), give_double)? == .Yielded(.Number(2.0))
+    assert vm.resume_with(guard, (), give_double)? == .Done(.Nil)
+    vm.start("print(double(4)) for i = 1, 100 do end print(double(5))", "long.lua")?
+    while !vm.go_on_with(20, give_double)? {}
+    std.r#test.assert_eq("output", vm.take_output(), "2\n6\n8\n10\n")
+    assert_at_rest(vm)
+}
+
+/// Answers `double(x)` for the test above.
+fn give_double(mut vm: Vm<Counter>) -> Result<(), Error> {
+    try {
+        let x: f64 = vm.arg(1)?
+        vm.give(x * 2.0)?
+    }
+}
+
 test "a script in parts can be abandoned anywhere" {
     let vm = with_wait()
     let scripts: Vec<str> = [

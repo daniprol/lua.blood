@@ -78,7 +78,9 @@ impl<A: ToLua, B: ToLua, C: ToLua> ToLua for (A, B, C) {
     }
 }
 impl<A: FromLua, B: FromLua, C: FromLua> FromLua for (A, B, C) {
-    fn from_lua(v: Value, heap: Heap) -> (A, B, C) fails { Wrong } { (read_item(v, heap, 1)?, read_item(v, heap, 2)?, read_item(v, heap, 3)?) }
+    fn from_lua(v: Value, heap: Heap) -> (A, B, C) fails { Wrong } {
+        (read_item(v, heap, 1)?, read_item(v, heap, 2)?, read_item(v, heap, 3)?)
+    }
     fn from_values(values: [Value], heap: Heap) -> (A, B, C) fails { Wrong } {
         (read_value(values, heap, 1)?, read_value(values, heap, 2)?, read_value(values, heap, 3)?)
     }
@@ -98,9 +100,14 @@ impl<A: ToLua, B: ToLua, C: ToLua, D: ToLua> ToLua for (A, B, C, D) {
     }
 }
 impl<A: FromLua, B: FromLua, C: FromLua, D: FromLua> FromLua for (A, B, C, D) {
-    fn from_lua(v: Value, heap: Heap) -> (A, B, C, D) fails { Wrong } { (read_item(v, heap, 1)?, read_item(v, heap, 2)?, read_item(v, heap, 3)?, read_item(v, heap, 4)?) }
+    fn from_lua(v: Value, heap: Heap) -> (A, B, C, D) fails { Wrong } {
+        (read_item(v, heap, 1)?, read_item(v, heap, 2)?, read_item(v, heap, 3)?, read_item(v, heap, 4)?)
+    }
     fn from_values(values: [Value], heap: Heap) -> (A, B, C, D) fails { Wrong } {
-        (read_value(values, heap, 1)?, read_value(values, heap, 2)?, read_value(values, heap, 3)?, read_value(values, heap, 4)?)
+        (
+            read_value(values, heap, 1)?, read_value(values, heap, 2)?, read_value(values, heap, 3)?,
+            read_value(values, heap, 4)?
+        )
     }
 }
 
@@ -119,9 +126,17 @@ impl<A: ToLua, B: ToLua, C: ToLua, D: ToLua, E: ToLua> ToLua for (A, B, C, D, E)
     }
 }
 impl<A: FromLua, B: FromLua, C: FromLua, D: FromLua, E: FromLua> FromLua for (A, B, C, D, E) {
-    fn from_lua(v: Value, heap: Heap) -> (A, B, C, D, E) fails { Wrong } { (read_item(v, heap, 1)?, read_item(v, heap, 2)?, read_item(v, heap, 3)?, read_item(v, heap, 4)?, read_item(v, heap, 5)?) }
+    fn from_lua(v: Value, heap: Heap) -> (A, B, C, D, E) fails { Wrong } {
+        (
+            read_item(v, heap, 1)?, read_item(v, heap, 2)?, read_item(v, heap, 3)?,
+            read_item(v, heap, 4)?, read_item(v, heap, 5)?
+        )
+    }
     fn from_values(values: [Value], heap: Heap) -> (A, B, C, D, E) fails { Wrong } {
-        (read_value(values, heap, 1)?, read_value(values, heap, 2)?, read_value(values, heap, 3)?, read_value(values, heap, 4)?, read_value(values, heap, 5)?)
+        (
+            read_value(values, heap, 1)?, read_value(values, heap, 2)?, read_value(values, heap, 3)?,
+            read_value(values, heap, 4)?, read_value(values, heap, 5)?
+        )
     }
 }
 

@@ -104,7 +104,9 @@ priv fn binary_meaning(prototype: Prototype, at: u64, to: u16, left: u16, operat
     "${after(prototype, at, to)} = ${pair(prototype, at, left, operator, right)}"
 }
 
-priv fn constant_meaning(heap: Heap, prototype: Prototype, at: u64, to: u16, left: u16, operator: str, constant: u16) -> str {
+priv fn constant_meaning(
+    heap: Heap, prototype: Prototype, at: u64, to: u16, left: u16, operator: str, constant: u16
+) -> str {
     "${after(prototype, at, to)} = ${pair_constant(heap, prototype, at, left, operator, constant)}"
 }
 

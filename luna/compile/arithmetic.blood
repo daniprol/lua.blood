@@ -2,7 +2,9 @@
 namespace luna
 
 /// to = a operator b. The answer is a constant if both sides are.
-pub fn Compiler.arithmetic(mut compiler: Compiler, operator: BinaryOperator, a: Operand, b: Operand, to: u16, line: u32) -> Operand fails { SyntaxError } {
+pub fn Compiler.arithmetic(
+    mut compiler: Compiler, operator: BinaryOperator, a: Operand, b: Operand, to: u16, line: u32
+) -> Operand fails { SyntaxError } {
     if a is .Constant(.Number(x)) && b is .Constant(.Number(y)) {
         if fold(operator, x, y) is .Some(result) { return .Constant(.Number(result)) }
     }

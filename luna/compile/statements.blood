@@ -53,7 +53,9 @@ priv fn Compiler.statement(mut compiler: Compiler, statement: Statement) fails {
 }
 
 /// `local function f`. The variable exists before the function does, so that `f` can call itself.
-priv fn Compiler.local_function(mut compiler: Compiler, name: LocalId, function: FunctionBody, line: u32) fails { SyntaxError } {
+priv fn Compiler.local_function(
+    mut compiler: Compiler, name: LocalId, function: FunctionBody, line: u32
+) fails { SyntaxError } {
     let register = compiler.take(1)?
     if !compiler.variables[name.index].is_captured {
         compiler.declare_one(name, register, line)

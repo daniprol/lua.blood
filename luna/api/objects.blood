@@ -45,10 +45,7 @@ pub fn Vm.allow_method<World>(mut vm: Vm<World>, kind: u32, name: str) {
 priv fn Vm.add_member<World>(mut vm: Vm<World>, kind: u32, name: str, value: Value) {
     let table = vm.state.heap.metatable_of(.Object(Object { kind, id: 0 }))
     if table == NO_TABLE { return }
-    if !name.starts_with("__") {
-        let index = vm.state.heap.text_value("__index")
-        if vm.state.heap.get(table, index) is .Table(methods) { table = methods }
-    }
+    if !name.starts_with("__") && vm.state.heap.get_field(table, "__index") is .Table(methods) { table = methods }
     vm.state.heap.set_field(table, name, value)
 }
 

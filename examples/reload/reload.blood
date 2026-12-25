@@ -11,7 +11,9 @@ namespace examples.reload
 const PATH: str = "examples/reload/counter.lua"
 
 /// Runs the script if it has changed since the last time. Answers whether it did.
-fn reload_if_changed(mut vm: luna.Vm<()>, mut last: Vec<u8>) -> bool needs { std.sys.Fs } fails { std.sys.IoError, luna.Error } {
+fn reload_if_changed(mut vm: luna.Vm<()>, mut last: Vec<u8>) -> bool
+    needs { std.sys.Fs } fails { std.sys.IoError, luna.Error }
+{
     let source = std.sys.Fs.read(PATH)?
     if source == last { return false }
     last = source.clone()

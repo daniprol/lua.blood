@@ -43,11 +43,10 @@ pub fn State.install(mut state: State, library: str, name: str, kind: NativeKind
 /// The table of a library, such as `math`. It is made if it isn't there yet, and then `require` finds it too.
 pub fn State.library_table(mut state: State, name: str) -> TableId {
     if name.is_empty() { return state.globals }
-    let key = state.heap.text_value(name)
-    if state.heap.get(state.globals, key) is .Table(id) { return id }
+    if state.heap.get_field(state.globals, name) is .Table(id) { return id }
     let table = state.heap.new_table()
-    state.heap.set(state.globals, key, .Table(table))
-    state.heap.set(state.loaded_modules(), key, .Table(table))
+    state.heap.set_field(state.globals, name, .Table(table))
+    state.heap.set_field(state.loaded_modules(), name, .Table(table))
     table
 }
 

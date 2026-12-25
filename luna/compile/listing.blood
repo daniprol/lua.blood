@@ -59,7 +59,8 @@ priv fn title(prototype: Prototype) -> str {
     if prototype.takes_varargs { parameters.push("...") }
     let list = std.text.join(parameters, ", ")
     let name = if prototype.name == "" { "" } else { " ${prototype.name}" }
-    let lines = if prototype.line == prototype.end_line { "line ${prototype.line}" } else { "lines ${prototype.line} to ${prototype.end_line}" }
+    let (first, last) = (prototype.line, prototype.end_line)
+    let lines = if first == last { "line $first" } else { "lines $first to $last" }
     "function$name($list), $lines of ${prototype.chunk}"
 }
 

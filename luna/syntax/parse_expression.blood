@@ -261,7 +261,9 @@ priv fn parse_arguments(mut parser: Parser) -> Vec<Expression> fails { SyntaxErr
 /// Reads a function from its `(` to its `end`. `line` is the line of the word `function`.
 ///
 /// `is_method` is for `function enemy:hurt(amount)`, which has a hidden first parameter `self`.
-priv fn parse_function(mut parser: Parser, move name: str, line: u32, is_method: bool) -> FunctionBody fails { SyntaxError } {
+priv fn parse_function(
+    mut parser: Parser, move name: str, line: u32, is_method: bool
+) -> FunctionBody fails { SyntaxError } {
     parser.scopes.open_function(line)
     let parameters: Vec<LocalId> = []
     if is_method { parameters.push(parser.scopes.declare("self")) }

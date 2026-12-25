@@ -4,6 +4,9 @@
 /// touch the file, it calls `vm.ask_host()`, and `answer` calls one of the functions with `needs`.
 namespace luna_os
 
+/// Where the registry keeps the function that `io.lines` makes copies of.
+priv const NEXT_LINE: str = "luna_os.next_line"
+
 priv fn install_io<World>(mut vm: luna.Vm<World>) {
     let library = vm.state.library_table("io")
     let file = vm.new_kind("FILE*")
@@ -43,7 +46,7 @@ priv fn install_io<World>(mut vm: luna.Vm<World>) {
 
     // `lines` answers a function that remembers its file. This is the pattern for that function.
     let next_line = vm.new_function("io.next_line") { mut vm => next_line(mut vm) }
-    vm.state.heap.set_field(vm.state.registry, "luna_os.next_line", next_line)
+    vm.state.heap.set_field(vm.state.registry, NEXT_LINE, next_line)
     vm.register("io.lines") { mut vm => try {
         if vm.arg_count() > 0 && !vm.state.argument(1).is_nil() { vm.ask_host(); return .Ok(()) }
         give_lines(mut vm, vm.streams.input, false, 2)?
@@ -70,7 +73,9 @@ priv fn give_file<World>(mut vm: luna.Vm<World>, id: u32) fails { luna.Error } {
 priv fn type_of_file<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> {
     try {
         let answer: Option<str> = match vm.state.any(1)? {
-            .Object(object) if object.kind == vm.streams.kind => .Some(if vm.streams.list[object.id].is_open { "file" } else { "closed file" })
+            .Object(object) if object.kind == vm.streams.kind => {
+                .Some(if vm.streams.list[object.id].is_open { "file" } else { "closed file" })
+            }
             _ => .None
         }
         vm.give(answer)?
@@ -90,7 +95,9 @@ priv fn open_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Std
 }
 
 /// `io.tmpfile()`: a file that is gone when it's closed.
-priv fn open_temporary_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+priv fn open_temporary_file<World>(mut vm: luna.Vm<World>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error }
+{
     let path = make_temporary_file(mut vm)?
     match (try open_for_script(mut vm, path, "w+")) {
         .Ok(stream) => {
@@ -110,7 +117,9 @@ priv fn add_stream<World>(mut vm: luna.Vm<World>, move stream: luna.Stream) -> u
 }
 
 /// Opens the file whose name is argument 1. If that fails, it's an error for the script, and not a nil.
-priv fn open_or_fail<World>(mut vm: luna.Vm<World>, mode: str) -> u32 needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn open_or_fail<World>(mut vm: luna.Vm<World>, mode: str) -> u32
+    needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error }
+{
     let path: str = vm.arg(1)?
     match (try open_for_script(mut vm, path, mode)) {
         .Ok(stream) => add_stream(mut vm, move stream)
@@ -128,13 +137,17 @@ priv fn default_file<World>(mut vm: luna.Vm<World>, current: u32) fails { luna.E
     }
 }
 
-priv fn open_default<World>(mut vm: luna.Vm<World>, is_input: bool) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn open_default<World>(mut vm: luna.Vm<World>, is_input: bool)
+    needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error }
+{
     let id = open_or_fail(mut vm, if is_input { "r" } else { "w" })?
     set_default(mut vm, id, is_input)?
 }
 
 /// Many scripts leave closing files to the garbage collector. If there are too many open files, let it run now.
-priv fn open_for_script<World>(mut vm: luna.Vm<World>, path: str, mode: str) -> luna.Stream needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn open_for_script<World>(mut vm: luna.Vm<World>, path: str, mode: str) -> luna.Stream
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
     match (try open_stream(path, mode)) {
         .Ok(stream) => return move stream
         .Err(error) => if number_of(error.kind) != std.os.EMFILE { fail error }
@@ -218,7 +231,9 @@ priv fn read_from_buffer<World>(mut vm: luna.Vm<World>, id: u32, formats: [luna.
 }
 
 /// The same with the file at hand.
-priv fn read_from_file<World>(mut vm: luna.Vm<World>, id: u32, formats: [luna.ReadFormat]) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn read_from_file<World>(mut vm: luna.Vm<World>, id: u32, formats: [luna.ReadFormat])
+    needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error }
+{
     if !vm.streams.list[id].can_read { give_bad_descriptor(mut vm)?; return }
     // Whoever is asked for input should see the question first.
     if id == luna.STDIN { flush_all(mut vm)? }
@@ -234,7 +249,9 @@ priv fn give_bad_descriptor<World>(mut vm: luna.Vm<World>) fails { luna.Error } 
 
 /// The next line of the standard input, for the program itself. It shares the buffer with `io.read`, so
 /// neither takes away what belongs to the other. `.None` is the end.
-pub fn read_line<World>(mut vm: luna.Vm<World>) -> Option<str> needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+pub fn read_line<World>(mut vm: luna.Vm<World>) -> Option<str>
+    needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError }
+{
     loop {
         match vm.streams.list[luna.STDIN].read(.Line { keeps_end: false }) {
             .Text { from, to } => return .Some(std.text.from_utf8_lossy(vm.streams.list[luna.STDIN].input.view_of()[from..to]))
@@ -253,7 +270,7 @@ priv fn give_lines<World>(mut vm: luna.Vm<World>, id: u32, closes: bool, first: 
     let _ = formats_of(mut vm, first)?
     let kept: Vec<luna.Value> = [.Object(luna.Object { kind: vm.streams.kind, id }), .Bool(closes)]
     for i in first..=vm.arg_count() { kept.push(vm.state.argument(i)) }
-    let pattern: luna.Value = luna.read_field(luna.Value.Table(vm.state.registry), vm.state.heap, "luna_os.next_line") catch { luna.Wrong { .. } => .Nil }
+    let pattern = vm.state.heap.get_field(vm.state.registry, NEXT_LINE)
     vm.give(vm.bind(pattern, kept))?
 }
 
@@ -350,7 +367,11 @@ priv fn flush<World>(mut vm: luna.Vm<World>) fails { luna.Error } {
 
 /// Writes the buffer to the file. The script has got its `true` already, but if this fails that was wrong.
 priv fn write_to_file<World>(mut vm: luna.Vm<World>, id: u32) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
-    let done = if id == luna.STDOUT { try std.sys.Stdio.write_out(vm.take_output_bytes()) } else { try empty(mut vm.streams.list[id]) }
+    let done = if id == luna.STDOUT {
+        try std.sys.Stdio.write_out(vm.take_output_bytes())
+    } else {
+        try empty(mut vm.streams.list[id])
+    }
     if done is .Err(error) { give_failure(mut vm, "", error)? }
 }
 
@@ -394,13 +415,16 @@ priv fn seek_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Std
 /// The number of the error for going to a position in a pipe.
 priv const ILLEGAL_SEEK: i32 = 29
 
-priv fn seek(mut stream: luna.Stream, from: str, offset: i64) -> u64 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn seek(mut stream: luna.Stream, from: str, offset: i64) -> u64
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
     if !stream.is_regular { fail std.sys.io_of(ILLEGAL_SEEK, "") }
     empty(mut stream)?
     let base: u64 = match from {
         "set" => 0
         "end" => size_of(stream)?
-        _ => if stream.appends && stream.unread() == 0 && !stream.can_read { size_of(stream)? } else { stream.position - stream.unread() }
+        _ if stream.appends && stream.unread() == 0 && !stream.can_read => size_of(stream)?
+        _ => stream.position - stream.unread()
     }
     // Both numbers are at most 2^53 here, so this can't overflow.
     let position = std.num.min(base, 1u64 << 53).to_i64() + offset

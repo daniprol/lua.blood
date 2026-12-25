@@ -18,7 +18,9 @@ priv fn install_modules<World>(mut vm: luna.Vm<World>) {
 // ---- dofile and loadfile ----
 
 /// Reads and compiles a script. The failure is the message.
-priv fn load_script<World>(mut vm: luna.Vm<World>, path: Option<str>) -> luna.Value needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn load_script<World>(mut vm: luna.Vm<World>, path: Option<str>) -> luna.Value
+    needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error }
+{
     let source = std.bytes.Bytes.new()
     match (try read_all(path, vm.state.max_bytes, mut source)) {
         .Ok(_) => vm.state.check_room(source.len())?
@@ -32,7 +34,9 @@ priv fn load_script<World>(mut vm: luna.Vm<World>, path: Option<str>) -> luna.Va
 }
 
 /// Reads a whole file. Some never end, such as `/dev/zero`, so this stops soon after `most` bytes.
-priv fn read_all(path: Option<str>, most: u64, mut source: std.bytes.Bytes) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn read_all(path: Option<str>, most: u64, mut source: std.bytes.Bytes)
+    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+{
     let .Some(name) = path else {
         while source.len() <= most && std.sys.Stdio.read_in(mut source)? > 0 {}
         return
@@ -72,7 +76,9 @@ priv fn do_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio
 // ---- require ----
 
 /// `require(name)`: the one of the core, with our block. So a module may use `io` while it's loading.
-priv fn require<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+priv fn require<World>(mut vm: luna.Vm<World>)
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error }
+{
     vm.require_with { mut vm => answer(mut vm) }?
 }
 

@@ -45,7 +45,9 @@ pub fn Vm.run<World>(mut vm: Vm<World>, source: [u8], name: str) fails { Error }
 }
 
 /// Runs a script, and does the calls of functions from `allow` in the block; see the top of this file.
-pub fn Vm.run_with<World>(mut vm: Vm<World>, source: [u8], name: str, host: (mut Vm<World>) -> Result<(), Error>) fails { Error } {
+pub fn Vm.run_with<World>(
+    mut vm: Vm<World>, source: [u8], name: str, host: (mut Vm<World>) -> Result<(), Error>
+) fails { Error } {
     let main = vm.load(source, name)?
     let from = vm.call_values_with(main, [], host)?
     vm.state.results.truncate(from)
@@ -124,15 +126,16 @@ pub fn Vm.call_with<T: FromLua, Args: ToLua, World>(
 }
 
 /// Like `call`, for a function that you have as a value: a script passed it, or it was in a table.
-pub fn Vm.call_value<T: FromLua, Args: ToLua, World>(mut vm: Vm<World>, function: Value, args: Args) -> T from {} fails { Error } {
+pub fn Vm.call_value<T: FromLua, Args: ToLua, World>(
+    mut vm: Vm<World>, function: Value, args: Args
+) -> T from {} fails { Error } {
     let given = vm.values_of(args)?
     let from = vm.call_values(function, given)?
     vm.take_results(from)?
 }
 
 priv fn function_named<World>(mut vm: Vm<World>, name: str) -> Value fails { Error } {
-    let key = vm.state.heap.text_value(name)
-    let function = vm.state.heap.get(vm.state.globals, key)
+    let function = vm.state.heap.get_field(vm.state.globals, name)
     if function.is_nil() { fail vm.fault("there is no function '$name'") }
     function
 }
@@ -158,8 +161,7 @@ priv fn Vm.take_results<T: FromLua, World>(mut vm: Vm<World>, from: u64) -> T fr
 
 /// A global variable of the scripts. A `T` of `luna.Value` takes anything, and an `Option` may be nil.
 pub fn Vm.global<T: FromLua, World>(mut vm: Vm<World>, name: str) -> T from {} fails { Error } {
-    let key = vm.state.heap.text_value(name)
-    let value = vm.state.heap.get(vm.state.globals, key)
+    let value = vm.state.heap.get_field(vm.state.globals, name)
     let converted: Result<T, Wrong> = try FromLua.from_lua(value, vm.state.heap)
     match move converted {
         .Ok(x) => x
@@ -169,6 +171,8 @@ pub fn Vm.global<T: FromLua, World>(mut vm: Vm<World>, name: str) -> T from {} f
 
 /// Sets a global variable. `name` may have libraries in it, as in `game.version`.
 pub fn Vm.set_global<T: ToLua, World>(mut vm: Vm<World>, name: str, x: T) fails { Error } {
-    let value = try { ToLua.to_lua(x, mut vm.state.heap)? } catch { Wrong { text } => fail vm.fault("bad global '$name' ($text)") }
+    let value = try { ToLua.to_lua(x, mut vm.state.heap)? } catch {
+        Wrong { text } => fail vm.fault("bad global '$name' ($text)")
+    }
     set_path(mut vm, name, value)
 }

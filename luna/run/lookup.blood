@@ -66,7 +66,7 @@ pub fn Heap.set_new(mut heap: Heap, table: TableId, key: Value, value: Value) ->
 
 /// nil and NaN can't be keys.
 @inline
-pub fn is_valid_key(key: Value) -> bool {
+priv fn is_valid_key(key: Value) -> bool {
     match key {
         .Nil => false
         .Number(n) => n == n      // NaN is the only number that isn't equal to itself

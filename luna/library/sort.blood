@@ -63,7 +63,7 @@ priv const FIRST_PIECE: u64 = 8
 ///
 /// `less` is a closure: a piece of code that the caller hands over. `fails E` means that it may fail with any
 /// kind of error `E`, and that this function then stops and fails with the same.
-pub fn merge_sort(mut items: Vec<Value>, less: |Value, Value| -> bool fails E) fails E {
+priv fn merge_sort(mut items: Vec<Value>, less: |Value, Value| -> bool fails E) fails E {
     let length = items.len()
     let start: u64 = 0
     while start < length {
