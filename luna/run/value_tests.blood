@@ -1,4 +1,4 @@
-/// How much room the two most common things in an interpreter take.
+/// Tests for `value.blood`: how much room values take, and which of them are equal.
 namespace luna
 
 // Registers, tables and constants are full of values, and all code is instructions. If one of these grows, for

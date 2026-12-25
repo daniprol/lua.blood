@@ -1,4 +1,4 @@
-/// `push_number` against the output of `print` in real Lua 5.1.
+/// Tests for `push_number`, against the output of `print` in real Lua 5.1.
 namespace luna
 
 priv fn number_text(x: f64) -> str {

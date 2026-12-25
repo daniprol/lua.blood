@@ -1,4 +1,4 @@
-/// Which Lua this is: 5.1, with what LuaJIT and later versions added without breaking old scripts.
+/// Tests for which Lua this is: 5.1, with what LuaJIT and later versions added without breaking old scripts.
 namespace luna
 
 /// Each case is a script and what it returns. A script that doesn't compile gives the message.

@@ -48,7 +48,8 @@ pub fn State.install_modules(mut state: State) {
         let value = state.heap.text_value(text)
         state.heap.set_field(package, name, value)
     }
-    state.install("package", [("seeall", .Builtin(.Module(.SeeAll))), ("loadlib", .Builtin(.Module(.LoadLib)))])
+    state.install("package", "seeall", .Builtin(.Module(.SeeAll)))
+    state.install("package", "loadlib", .Builtin(.Module(.LoadLib)))
 }
 
 pub fn Vm.install_modules<World>(mut vm: Vm<World>) {

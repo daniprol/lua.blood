@@ -1,29 +1,6 @@
-/// The library `string`, as a script sees it. The expected output comes from real Lua 5.1, unless a test says
+/// Tests for the `string` library, as a script sees it. The expected output comes from real Lua 5.1, unless a test says
 /// otherwise. `pattern_tests.blood` and `format_number_tests.blood` test the details of patterns and numbers.
 namespace luna
-
-/// Runs a script and answers what it printed. If it failed, the error message comes last.
-pub fn printed_by(source: str) -> str {
-    let vm = Vm.new(())
-    match (try vm.run(source, "=t")) {
-        .Ok(_) => {}
-        .Err(error) => vm.state.output.push_str("error: ${vm.explain(error)}")
-    }
-    std.mem.replace(mut vm.state.output, std.bytes.Bytes.new()).into_str_lossy()
-}
-
-/// Each case is an expression and what `print` shows for it.
-pub fn check_expressions(cases: Vec<(str, str)>) needs { std.r#test.Asserts } {
-    for case in cases { std.r#test.assert_eq(case.0, printed_by("print(${case.0})"), "${case.1}\n") }
-}
-
-/// Each case is a call that fails, and its message without the place in front.
-pub fn check_errors(cases: Vec<(str, str)>) needs { std.r#test.Asserts } {
-    for case in cases {
-        let expected = "false\tt:1: ${case.1}\n"
-        std.r#test.assert_eq(case.0, printed_by("print(pcall(function() return ${case.0}, nil end))"), expected)
-    }
-}
 
 test "positions count from 1, and from the end if they are negative" {
     check_expressions([
@@ -57,7 +34,7 @@ test "a position far beyond the text is cut down to its end" {
     ])
 }
 
-test "simple functions on texts" {
+test "len, upper, reverse and the like give what Lua 5.1 gives" {
     check_expressions([
         ("('abc'):len(), #'a\\0b', (''):len()", "3\t3\t0")
         ("('aBc1 \\228'):upper() == 'ABC1 \\228'", "true")
@@ -78,7 +55,7 @@ test "rep takes a separator, as in LuaJIT" {
     ])
 }
 
-test "find and match" {
+test "find gives positions, and match gives texts" {
     check_expressions([
         ("('hello'):find('l')", "3\t3")
         ("('hello'):find('l', 4)", "4\t4")
@@ -100,17 +77,17 @@ test "find and match" {
 }
 
 test "gmatch goes through all matches" {
-    std.r#test.assert_eq("words", printed_by("for w in ('one two  three'):gmatch('%a+') do print(w) end"), "one\ntwo\nthree\n")
-    std.r#test.assert_eq("pairs", printed_by("for k, v in ('a=1, b=2'):gmatch('(%w+)=(%w+)') do print(k, v) end"), "a\t1\nb\t2\n")
-    std.r#test.assert_eq("empty matches", printed_by("for p in ('abc'):gmatch('()x*') do print(p) end"), "1\n2\n3\n4\n")
+    std.r#test.assert_eq("words", script_output("for w in ('one two  three'):gmatch('%a+') do print(w) end"), "one\ntwo\nthree\n")
+    std.r#test.assert_eq("pairs", script_output("for k, v in ('a=1, b=2'):gmatch('(%w+)=(%w+)') do print(k, v) end"), "a\t1\nb\t2\n")
+    std.r#test.assert_eq("empty matches", script_output("for p in ('abc'):gmatch('()x*') do print(p) end"), "1\n2\n3\n4\n")
     // Here `^` is a byte like any other.
-    std.r#test.assert_eq("no anchor", printed_by("for w in ('^a^a'):gmatch('^a') do print(w) end"), "^a\n^a\n")
-    std.r#test.assert_eq("two at once", printed_by(
+    std.r#test.assert_eq("no anchor", script_output("for w in ('^a^a'):gmatch('^a') do print(w) end"), "^a\n^a\n")
+    std.r#test.assert_eq("two at once", script_output(
         "local a, b = ('12'):gmatch('%d'), ('xy'):gmatch('%a') print(a(), b(), a(), b(), a(), b())"), "1\tx\t2\ty\tnil\n")
     check_expressions([("string.gfind == string.gmatch", "true")])
 }
 
-test "gsub with a text" {
+test "gsub replaces matches by a text with captures in it" {
     check_expressions([
         ("('hello'):gsub('l', 'L')", "heLLo\t2")
         ("('hello'):gsub('l', 'L', 1)", "heLlo\t1")
@@ -129,7 +106,7 @@ test "gsub with a text" {
     ])
 }
 
-test "gsub with a table or a function" {
+test "gsub can ask a table or a function for the new text" {
     check_expressions([
         ("('$$a $$b $$c'):gsub('%$$(%w)', { a = 1, b = 'two', c = false })", "1 two $$c\t3")
         ("('abc'):gsub('%w', setmetatable({}, { __index = function(t, k) return k .. k end }))", "aabbcc\t3")
@@ -141,7 +118,7 @@ test "gsub with a table or a function" {
     ])
 }
 
-test "format" {
+test "format fills in values" {
     check_expressions([
         ("('%d %s'):format(3.7, 'x')", "3 x")
         ("('%d'):format('10')", "10")
@@ -194,7 +171,7 @@ test "wrong arguments give the messages of Lua 5.1" {
 
 test "a function that never ends calling back is an error, not a crash" {
     check_expressions([
-        ("select(2, pcall(function() local function f() return (('x'):gsub('x', f)) end return f() end))", "t:1: stack overflow (Blood and Lua call each other too deep)")
+        ("select(2, pcall(function() local function f() return (('x'):gsub('x', f)) end return f() end))", "script:1: stack overflow (Blood and Lua call each other too deep)")
     ])
-    std.r#test.assert_eq("memory", printed_by("print(pcall(string.rep, 'x', 1e300))"), "false\tstring length overflow\n")
+    std.r#test.assert_eq("memory", script_output("print(pcall(string.rep, 'x', 1e300))"), "false\tstring length overflow\n")
 }

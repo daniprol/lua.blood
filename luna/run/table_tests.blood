@@ -1,5 +1,5 @@
-/// Tables, next to the simplest table that anybody could write: a list of pairs that is searched from the start.
-/// Random changes go to both, and they have to agree all the time.
+/// Tests for `table.blood`. They compare a table with the simplest table that anybody could write: a list of pairs
+/// that is searched from the start. Random changes go to both, and they have to agree all the time.
 namespace luna
 
 /// The simple table. Slow, but surely right.

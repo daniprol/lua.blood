@@ -1,4 +1,4 @@
-/// Reading from a buffer, whole and in pieces.
+/// Tests for `stream.blood`: reading from a buffer that is filled at once or in pieces.
 namespace luna
 
 /// Reads with each format in turn. `pieces` arrive one at a time, whenever the buffer hasn't enough.
@@ -29,7 +29,7 @@ fn read_all(pieces: Vec<str>, formats: Vec<ReadFormat>) -> Vec<str> {
 const LINE: ReadFormat = ReadFormat.Line { keeps_end: false }
 const WHOLE_LINE: ReadFormat = ReadFormat.Line { keeps_end: true }
 
-test "every format, however the bytes arrive" {
+test "every format reads the same, however the bytes arrive" {
     let cases: Vec<(str, Vec<ReadFormat>, str)> = [
         ("one\ntwo\n\nlast", [LINE, LINE, LINE, LINE, LINE], "one|two||last|nil")
         ("one\ntwo", [WHOLE_LINE, WHOLE_LINE, WHOLE_LINE], "one\n|two|nil")
@@ -49,7 +49,7 @@ test "every format, however the bytes arrive" {
     }
 }
 
-test "names of formats" {
+test "a format may have a star in front or not" {
     assert read_format("*n") is .Some(.Number) && read_format("*all") is .Some(.All) && read_format("l") is .Some(.Line { keeps_end: false })
     assert read_format("") is .None && read_format("*") is .None && read_format("*x") is .None
 }

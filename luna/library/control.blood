@@ -18,9 +18,11 @@ pub enum Control {
 }
 
 pub fn State.install_control(mut state: State) {
-    state.install("", [
-        ("pcall", .Control(.Pcall)), ("xpcall", .Control(.Xpcall)), ("tostring", .Control(.ToString))
-    ])
+    state.install("", "pcall", .Control(.Pcall))
+    state.install("", "xpcall", .Control(.Xpcall))
+    state.install("", "tostring", .Control(.ToString))
+    state.install("coroutine", "resume", .Control(.Resume))
+    state.install("coroutine", "yield", .Control(.Yield))
     // `pairs(t)` answers `next`, which is there already. `ipairs(t)` answers one that goes from 1 to 2 to 3.
     let name = state.heap.text_value("next")
     let next = state.heap.get(state.globals, name)
@@ -29,7 +31,6 @@ pub fn State.install_control(mut state: State) {
         let function = state.heap.new_native(name, .Control(control), [iterator])
         state.heap.set_field(state.globals, name, function)
     }
-    state.install("coroutine", [("resume", .Control(.Resume)), ("yield", .Control(.Yield))])
 }
 
 pub fn Control.run(control: Control, mut state: State) -> Step fails { Error } {

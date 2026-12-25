@@ -14,11 +14,11 @@ namespace luna
 pub enum TableFunction { Concat, Getn, Insert, Maxn, Move, Pack, Remove }
 
 pub fn State.install_table(mut state: State) {
-    state.install("table", [
-        ("concat", .Builtin(.Table(.Concat))), ("getn", .Builtin(.Table(.Getn))), ("insert", .Builtin(.Table(.Insert)))
-        ("maxn", .Builtin(.Table(.Maxn))), ("move", .Builtin(.Table(.Move))), ("pack", .Builtin(.Table(.Pack)))
-        ("remove", .Builtin(.Table(.Remove)))
-    ])
+    let functions: Vec<(str, TableFunction)> = [
+        ("concat", .Concat), ("getn", .Getn), ("insert", .Insert), ("maxn", .Maxn), ("move", .Move)
+        ("pack", .Pack), ("remove", .Remove)
+    ]
+    for (name, function) in move functions { state.install("table", name, .Builtin(.Table(function))) }
     // Lua 5.2 moved `unpack` to here. It's the same function.
     let unpack = state.heap.text_value("unpack")
     state.heap.set_field(state.library_table("table"), "unpack", state.heap.get(state.globals, unpack))

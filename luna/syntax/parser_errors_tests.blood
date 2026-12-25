@@ -14,7 +14,7 @@ priv fn check_messages(cases: [(str, str)]) needs { std.test.Asserts } {
     for case in cases { std.r#test.assert_eq(case.0, outcome_of(case.0), case.1) }
 }
 
-test "wrong expressions" {
+test "a mistake in an expression gives the message of Lua 5.1" {
     check_messages([
         ("x = }", "t:1: unexpected symbol near '}'")
         ("x = a + * b", "t:1: unexpected symbol near '*'")
@@ -44,7 +44,7 @@ test "wrong expressions" {
     ])
 }
 
-test "wrong statements" {
+test "a mistake in a statement gives the message of Lua 5.1" {
     check_messages([
         ("(a) = 1", "t:1: syntax error near '='")
         ("(a)", "t:1: syntax error near '<eof>'")
@@ -82,7 +82,7 @@ test "wrong statements" {
     ])
 }
 
-test "wrong labels" {
+test "a goto needs one label that it may jump to" {
     check_messages([
         ("goto a", "t:1: undefined label 'a'")
         ("do ::a:: end goto a", "t:1: undefined label 'a'")

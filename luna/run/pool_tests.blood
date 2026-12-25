@@ -1,4 +1,4 @@
-/// That a pool uses its places again.
+/// Tests for `pool.blood`: it uses its places again.
 namespace luna
 
 test "the place of a freed object is used again" {

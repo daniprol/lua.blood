@@ -21,10 +21,10 @@ pub enum Utf8Function {
 }
 
 pub fn State.install_utf8(mut state: State) {
-    state.install("utf8", [
-        ("char", .Builtin(.Utf8(.Char))), ("codepoint", .Builtin(.Utf8(.Codepoint)))
-        ("len", .Builtin(.Utf8(.Len))), ("offset", .Builtin(.Utf8(.Offset)))
-    ])
+    let functions: Vec<(str, Utf8Function)> = [
+        ("char", .Char), ("codepoint", .Codepoint), ("len", .Len), ("offset", .Offset)
+    ]
+    for (name, function) in move functions { state.install("utf8", name, .Builtin(.Utf8(function))) }
     let library = state.library_table("utf8")
     let next = state.heap.new_native("next_code", .Builtin(.Utf8(.NextCode)), [])
     state.heap.set_field(library, "codes", state.heap.new_native("codes", .Builtin(.Utf8(.Codes)), [next]))

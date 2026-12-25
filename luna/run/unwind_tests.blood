@@ -1,4 +1,4 @@
-/// Errors on their way through `pcall`, `xpcall` and coroutines. `check_scripts` compares what a script prints.
+/// Tests for errors on their way through `pcall`, `xpcall` and coroutines. `check_scripts` compares what a script prints.
 namespace luna
 
 test "an error stops at the nearest pcall" {

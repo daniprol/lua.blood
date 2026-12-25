@@ -12,11 +12,11 @@ namespace luna
 pub enum CoroutineFunction { Create, Wrap, Status, Running, IsYieldable }
 
 pub fn State.install_coroutine(mut state: State) {
-    state.install("coroutine", [
-        ("create", .Builtin(.Coroutine(.Create))), ("wrap", .Builtin(.Coroutine(.Wrap)))
-        ("status", .Builtin(.Coroutine(.Status))), ("running", .Builtin(.Coroutine(.Running)))
-        ("isyieldable", .Builtin(.Coroutine(.IsYieldable)))
-    ])
+    let functions: Vec<(str, CoroutineFunction)> = [
+        ("create", .Create), ("wrap", .Wrap), ("status", .Status), ("running", .Running)
+        ("isyieldable", .IsYieldable)
+    ]
+    for (name, function) in move functions { state.install("coroutine", name, .Builtin(.Coroutine(function))) }
 }
 
 pub fn CoroutineFunction.run(function: CoroutineFunction, mut state: State) fails { Error } {

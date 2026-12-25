@@ -1,4 +1,4 @@
-/// Lua patterns. The expected answers come from `string.find` in real Lua 5.1.
+/// Tests for patterns. The expected answers come from `string.find` in real Lua 5.1.
 namespace luna
 
 /// The answer of `string.find` as text: start, end, `<captured text>` and `@captured position`. Positions count

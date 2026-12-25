@@ -1,4 +1,4 @@
-/// That a script can't do more than it may, and that the `Vm` still works after it tried.
+/// Tests for `limits.blood`: a script can't do more than it may, and the `Vm` still works after it tried.
 namespace luna
 
 fn with_limits(limits: Limits) -> Vm<()> { Vm.with_options((), Options { limits }) }

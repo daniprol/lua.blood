@@ -1,4 +1,4 @@
-/// Conversions there and back, and what they say when a value doesn't fit.
+/// Tests for conversions there and back, and for what they say when a value doesn't fit.
 namespace luna
 
 @derive(Copy, FromLua, ToLua)

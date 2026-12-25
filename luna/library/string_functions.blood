@@ -18,12 +18,12 @@ pub enum StringFunction {
 }
 
 pub fn State.install_string(mut state: State) {
-    state.install("string", [
-        ("byte", .Builtin(.String(.Byte))), ("char", .Builtin(.String(.Char))), ("dump", .Builtin(.String(.Dump)))
-        ("find", .Builtin(.String(.Find))), ("gmatch", .Builtin(.String(.Gmatch))), ("len", .Builtin(.String(.Len)))
-        ("lower", .Builtin(.String(.Lower))), ("match", .Builtin(.String(.Match))), ("rep", .Builtin(.String(.Rep)))
-        ("reverse", .Builtin(.String(.Reverse))), ("sub", .Builtin(.String(.Sub))), ("upper", .Builtin(.String(.Upper)))
-    ])
+    let functions: Vec<(str, StringFunction)> = [
+        ("byte", .Byte), ("char", .Char), ("dump", .Dump), ("find", .Find), ("gmatch", .Gmatch), ("len", .Len)
+        ("lower", .Lower), ("match", .Match), ("rep", .Rep), ("reverse", .Reverse), ("sub", .Sub)
+        ("upper", .Upper)
+    ]
+    for (name, function) in move functions { state.install("string", name, .Builtin(.String(function))) }
     let library = state.library_table("string")
     // The name that `gmatch` had in Lua 5.0.
     let gmatch = state.heap.text_value("gmatch")

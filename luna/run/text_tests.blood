@@ -1,4 +1,4 @@
-/// That equal texts share one id, also while others come and go.
+/// Tests for `text.blood`: equal texts share one id, also while others come and go.
 namespace luna
 
 test "the same bytes always have the same id" {

@@ -112,7 +112,7 @@ test "a constant is stored once" {
 }
 
 // The table can't be made in `a`, since `a` is still needed.
-test "a table that contains its own variable" {
+test "a table is made aside if its variable is still needed" {
     expect_code("""
         local a = 1
         a = {a, a}
@@ -142,7 +142,7 @@ test "joining texts is one instruction" {
         """)?
 }
 
-test "fields and items" {
+test "names, small numbers and other keys each have their own instruction" {
     expect_code("""
         local t, i
         t.name = t[i]
@@ -180,7 +180,7 @@ test "only whole numbers from 1 to 65535 are items" {
         """)?
 }
 
-test "method calls" {
+test "a method call looks up the method and passes the object" {
     expect_code("""
         local t
         t:move(1):draw()
@@ -195,7 +195,7 @@ test "method calls" {
         """)?
 }
 
-test "a method of a text" {
+test "a text has methods too" {
     expect_code("""
         return ("x"):rep(3)
         """, """
@@ -228,7 +228,7 @@ test "the last argument can stand for many" {
         """)?
 }
 
-test "varargs" {
+test "three dots give one value, some values or all" {
     expect_code("""
         local a, b = ...
         f(..., ...)
@@ -246,7 +246,7 @@ test "varargs" {
 }
 
 // The instruction after it is never reached. Every function ends with a `Return`.
-test "a call in tail position" {
+test "a returned call is a tail call" {
     expect_inner_code("""
         function f(n) return f(n - 1) end
         function g(n) return (g(n - 1)) end
@@ -271,7 +271,7 @@ test "parentheses prevent a tail call" {
         """)?
 }
 
-test "constructors" {
+test "a constructor stores list items together and fields one by one" {
     expect_code("""
         local t = {10, 20, x = 30, [f] = 40, f()}
         """, """

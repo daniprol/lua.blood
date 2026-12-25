@@ -27,7 +27,7 @@ pub fn State.install_debug(mut state: State) {
         ("getfenv", .GetFenv), ("setfenv", .SetFenv), ("getregistry", .GetRegistry)
         ("gethook", .GetHook), ("sethook", .SetHook)
     ]
-    for (name, function) in move functions { state.install("debug", [(name, .Builtin(.Debug(function)))]) }
+    for (name, function) in move functions { state.install("debug", name, .Builtin(.Debug(function))) }
 }
 
 pub fn DebugFunction.run(function: DebugFunction, mut state: State) fails { Error } {

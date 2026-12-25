@@ -8,7 +8,7 @@ pub fn Compiler.arithmetic(mut compiler: Compiler, operator: BinaryOperator, a: 
     }
     // Only for constants on the right. `2 + x` isn't `x + 2` if x is a table with `__add`, because the
     // function it holds sees the order.
-    if b is .Constant(.Number(y)) && with_constant(operator, 0, 0, 0) is .Some(_) {
+    if b is .Constant(.Number(y)) && has_constant_form(operator) {
         if compiler.small_constant(.Number(y)) is .Some(constant) {
             let left = compiler.in_register(a, line)?
             if with_constant(operator, to, left, constant) is .Some(instruction) { compiler.emit(instruction, line) }
@@ -53,6 +53,12 @@ priv fn with_registers(operator: BinaryOperator, to: u16, left: u16, right: u16)
         .Power => .Some(.Power { to, left, right })
         .Concat | .Equal | .NotEqual | .Less | .LessEqual | .Greater | .GreaterEqual => .None
     }
+}
+
+/// Whether there is an instruction for this operator with a constant on the right.
+priv fn has_constant_form(operator: BinaryOperator) -> bool {
+    // Any registers will do for the question.
+    with_constant(operator, 0, 0, 0) is .Some(_)
 }
 
 /// The instruction with a constant on the right, for the operators that have one.

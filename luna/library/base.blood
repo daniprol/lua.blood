@@ -11,17 +11,14 @@ pub enum BaseFunction {
 }
 
 pub fn State.install_base(mut state: State) {
-    state.install("", [
-        ("assert", .Builtin(.Base(.Assert))), ("collectgarbage", .Builtin(.Base(.CollectGarbage)))
-        ("error", .Builtin(.Base(.ErrorFunction))), ("getfenv", .Builtin(.Base(.GetFenv)))
-        ("getmetatable", .Builtin(.Base(.GetMetatable))), ("next", .Builtin(.Base(.Next)))
-        ("rawequal", .Builtin(.Base(.RawEqual))), ("rawget", .Builtin(.Base(.RawGet))), ("rawlen", .Builtin(.Base(.RawLen)))
-        ("rawset", .Builtin(.Base(.RawSet))), ("select", .Builtin(.Base(.Select))), ("setfenv", .Builtin(.Base(.SetFenv)))
-        ("setmetatable", .Builtin(.Base(.SetMetatable))), ("tonumber", .Builtin(.Base(.ToNumber)))
-        ("type", .Builtin(.Base(.Type))), ("unpack", .Builtin(.Base(.Unpack)))
-        ("loadstring", .Builtin(.Base(.LoadString))), ("newproxy", .Builtin(.Base(.NewProxy)))
-        ("gcinfo", .Builtin(.Base(.GcInfo)))
-    ])
+    let functions: Vec<(str, BaseFunction)> = [
+        ("assert", .Assert), ("collectgarbage", .CollectGarbage), ("error", .ErrorFunction)
+        ("getfenv", .GetFenv), ("getmetatable", .GetMetatable), ("next", .Next), ("rawequal", .RawEqual)
+        ("rawget", .RawGet), ("rawlen", .RawLen), ("rawset", .RawSet), ("select", .Select)
+        ("setfenv", .SetFenv), ("setmetatable", .SetMetatable), ("tonumber", .ToNumber), ("type", .Type)
+        ("unpack", .Unpack), ("loadstring", .LoadString), ("newproxy", .NewProxy), ("gcinfo", .GcInfo)
+    ]
+    for (name, function) in move functions { state.install("", name, .Builtin(.Base(function))) }
     state.set_global_field("_G", .Table(state.globals))
     let version = state.heap.text_value("Lua 5.1")
     state.set_global_field("_VERSION", version)

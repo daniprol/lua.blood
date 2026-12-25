@@ -1,4 +1,4 @@
-/// `io` with real files in a folder that is removed afterwards.
+/// Tests for `io` with real files in a folder that is removed afterwards.
 namespace luna_os
 
 /// Runs a script with everything that this package has. The global `dir` is the folder for its files.
@@ -25,7 +25,7 @@ fn check_scripts(scripts: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.C
     for script in scripts { assert run_script(script, folder.path()) == "ok" }
 }
 
-test "writing a file and reading it in every way" {
+test "what is written to a file can be read in every way" {
     provide { std.sys.Host } { check_scripts([
         "local f = assert(io.open(dir .. '/a.txt', 'w'))
         assert(f:write('one\\n', 2, '\\nthree 4.5 0x10\\nlast') == true)
@@ -53,7 +53,7 @@ test "writing a file and reading it in every way" {
     ])? }
 }
 
-test "reading and writing the same file" {
+test "one file can be read and written in turn" {
     provide { std.sys.Host } { check_scripts([
         "local f = assert(io.open(dir .. '/b.txt', 'w+'))
         f:write('hello world')
@@ -84,7 +84,7 @@ test "a large file goes through the buffers unchanged" {
     ])? }
 }
 
-test "files that can't be used" {
+test "a file that can't be used gives nil and a message, or an error" {
     provide { std.sys.Host } { check_scripts([
         "local function fails(want, ...) local ok, got = ... if got ~= want then error(tostring(got) .. ' instead of ' .. want, 2) end end
         fails(dir .. '/no: No such file or directory', io.open(dir .. '/no'))

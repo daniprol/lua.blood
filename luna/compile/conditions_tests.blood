@@ -83,7 +83,7 @@ test "and, or and not only change where the jumps go" {
         """)?
 }
 
-test "a part that skips the rest of an and" {
+test "a false part of an and skips the rest of it" {
     expect_code("""
         local a, b, c
         if (a and b) or c then f() end
@@ -99,7 +99,7 @@ test "a part that skips the rest of an and" {
 }
 
 // Nothing to do if `x` is there already.
-test "a default value" {
+test "x = x or 5 writes x only if it was false" {
     expect_code("""
         local x
         x = x or 5
@@ -111,7 +111,7 @@ test "a default value" {
         """)?
 }
 
-test "a choice" {
+test "a and 1 or 2 puts one of the two in the variable" {
     expect_code("""
         local a, x
         x = a and 1 or 2
@@ -139,7 +139,7 @@ test "a variable is not overwritten while it is needed" {
         """)?
 }
 
-test "and and or in a scratch register" {
+test "the parts of and and or share one scratch register" {
     expect_code("""
         local a, b, c
         return a and b.x or c
@@ -154,7 +154,7 @@ test "and and or in a scratch register" {
         """)?
 }
 
-test "a comparison as a value" {
+test "a comparison as a value loads true or false" {
     expect_code("""
         local a, b
         local c = a == b
@@ -185,7 +185,7 @@ test "known conditions need no test" {
         """)?
 }
 
-test "a while loop" {
+test "a while loop tests at the start and jumps back at the end" {
     expect_code("""
         local a = 9
         while a > 0 do a = a - 1 end
@@ -199,7 +199,7 @@ test "a while loop" {
 }
 
 // `if ... then break end` is one jump out of the loop.
-test "break out of a loop" {
+test "break is a jump out of the loop" {
     expect_code("""
         while true do
             f()

@@ -26,7 +26,7 @@ pub fn State.install_math(mut state: State) {
         // What `fmod` was called in Lua 5.0. Lua 5.1 still has it.
         ("mod", .Fmod)
     ]
-    for (name, function) in move functions { state.install("math", [(name, .Builtin(.Math(function)))]) }
+    for (name, function) in move functions { state.install("math", name, .Builtin(.Math(function))) }
     let math = state.library_table("math")
     state.heap.set_field(math, "pi", .Number(std.f64.PI))
     state.heap.set_field(math, "huge", .Number(std.f64.INFINITY))

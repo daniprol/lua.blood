@@ -1,4 +1,4 @@
-/// Scripts that wait, and scripts that run in parts.
+/// Tests for `wait.blood`: scripts that wait, and scripts that run in parts.
 namespace luna
 
 fn with_wait() -> Vm<Counter> {

@@ -1,7 +1,7 @@
-/// The whole listing of a small script, as `luna --listing` prints it.
+/// Tests for `listing.blood`, with the whole listing of a small script, as `luna --listing` prints it.
 namespace luna
 
-test "the listing of a script" {
+test "a listing shows every function with its instructions and their meaning" {
     let source = """
         local function count(list)
             local n = 0

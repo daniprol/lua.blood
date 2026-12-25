@@ -34,13 +34,10 @@ pub fn Builtin.run(builtin: Builtin, mut state: State) fails { Error } {
     }
 }
 
-/// Gives scripts everything that a library has. `library` is empty for functions without a prefix.
-pub fn State.install(mut state: State, library: str, functions: [(str, NativeKind)]) {
-    let table = state.library_table(library)
-    for (name, kind) in functions {
-        let function = state.heap.new_native(name, kind, [])
-        state.heap.set_field(table, name, function)
-    }
+/// Gives scripts a function of the library. `library` is empty for functions without a prefix.
+pub fn State.install(mut state: State, library: str, name: str, kind: NativeKind) {
+    let function = state.heap.new_native(name, kind, [])
+    state.heap.set_field(state.library_table(library), name, function)
 }
 
 /// The table of a library, such as `math`. It is made if it isn't there yet, and then `require` finds it too.

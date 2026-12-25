@@ -1,4 +1,4 @@
-/// Objects with methods, pins, and that nothing is freed while it's still needed.
+/// Tests for objects with methods and for pins. Nothing may be freed while it's still needed.
 namespace luna
 
 @derive(Copy)

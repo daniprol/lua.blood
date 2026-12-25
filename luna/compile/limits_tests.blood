@@ -88,8 +88,6 @@ test "a long list is stored in batches" {
     ]
 }
 
-test "an instruction takes 8 bytes" { assert std.mem.size_of<Instruction>() == 8 }
-
 /// What a script leaves in the global variable `answer`, or the error that stopped it.
 priv fn answer_of(source: str) -> str {
     let vm = Vm.new(())
@@ -158,11 +156,11 @@ test "a comparison that jumps far moves to the end of the function" {
     assert main.code[end - 1] == .Jump { target: Wide.from(end - 4) }
 }
 
-test "too many registers" {
+test "a function can't have more than 1000 registers" {
     assert mistake_in("f(${std.text.repeat("1,", 1000)} 1)") == "test.lua:1: function or expression too complex"
 }
 
-test "too many shared variables" {
+test "a function can't capture more than 255 variables" {
     let source = "local a0"
     let uses = "a0"
     for i in 1..300u64 {

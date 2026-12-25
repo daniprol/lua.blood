@@ -1,8 +1,8 @@
-/// The libraries `table` and `sort`, as a script sees them. The expected output comes from real Lua 5.1, unless a
+/// Tests for the `table` library, as a script sees it. The expected output comes from real Lua 5.1, unless a
 /// test says otherwise.
 namespace luna
 
-test "insert" {
+test "insert adds a value at the end or in the middle" {
     let show = "local function show(t, from, to) local s = '' for i = from, to do s = s .. tostring(t[i]) .. ' ' end print(#t .. ': ' .. s) end\n"
     let cases: Vec<(str, str)> = [
         ("local t = {} table.insert(t, 'a') table.insert(t, 'b') show(t, 1, 3)", "2: a b nil ")
@@ -18,17 +18,17 @@ test "insert" {
         ("local t = {1, 2} table.insert(t, 1, nil) show(t, 1, 3)", "3: nil 1 2 ")
         ("local t = {1, 2} table.insert(t, nil) show(t, 1, 3)", "2: 1 2 nil ")
     ]
-    for case in cases { std.r#test.assert_eq(case.0, printed_by("$show${case.0}"), "${case.1}\n") }
+    for case in cases { std.r#test.assert_eq(case.0, script_output("$show${case.0}"), "${case.1}\n") }
 }
 
-test "remove" {
+test "remove takes a value out and closes the gap" {
     check_expressions([
         ("table.remove({1, 2, 3}), table.remove({1, 2, 3}, 1), table.remove({1, 2, 3}, 2)", "3\t1\t2")
         ("select('#', table.remove({}))", "0")
         ("select('#', table.remove({1, 2, 3}, 4)), select('#', table.remove({1, 2, 3, [0] = 0}, 0))", "0\t0")
     ])
-    std.r#test.assert_eq("the rest moves", printed_by("local t = {1, 2, 3} table.remove(t, 1) print(#t, t[1], t[2], t[3])"), "2\t2\t3\tnil\n")
-    std.r#test.assert_eq("a queue", printed_by("""
+    std.r#test.assert_eq("the rest moves", script_output("local t = {1, 2, 3} table.remove(t, 1) print(#t, t[1], t[2], t[3])"), "2\t2\t3\tnil\n")
+    std.r#test.assert_eq("a queue", script_output("""
         local queue, sum = {}, 0
         for i = 1, 1000 do
             table.insert(queue, i)
@@ -38,7 +38,7 @@ test "remove" {
         """), "500\t125250\t501\t1000\n")
 }
 
-test "concat" {
+test "concat joins texts and numbers" {
     check_expressions([
         ("table.concat({1, 'b', 2.5}, ', ')", "1, b, 2.5")
         ("table.concat({1, 2, 3})", "123")
@@ -55,7 +55,7 @@ test "concat" {
     ])
 }
 
-test "maxn, getn, foreach and foreachi" {
+test "the old functions maxn, getn, foreach and foreachi still work" {
     check_expressions([
         ("table.maxn({1, 2, [10] = 3, [2.5] = 1}), table.maxn({[2.5] = 1}), table.maxn({}), table.maxn({[-1] = 1})", "10\t2.5\t0\t0")
         ("table.getn({1, 2, 3})", "3")
@@ -126,9 +126,9 @@ test "sort puts a list in order" {
             """)
         ("sorted twice", "local function less(a, b) return a < b end table.sort(t) table.sort(t)")
     ]
-    for case in cases { std.r#test.assert_eq(case.0, printed_by("$WILD_LIST${case.1}$CHECK_ORDER"), "200\n") }
+    for case in cases { std.r#test.assert_eq(case.0, script_output("$WILD_LIST${case.1}$CHECK_ORDER"), "200\n") }
     // Every length around the first pieces and their merges.
-    std.r#test.assert_eq("lengths", printed_by("""
+    std.r#test.assert_eq("lengths", script_output("""
         for n = 0, 40 do
             local t = {}
             for i = 1, n do t[i] = (i * 17) % 41 end
@@ -144,7 +144,7 @@ test "sort survives a function that contradicts itself, and keeps all items" {
     for answer in ["true", "false", "a ~= b", "nil", "1"] {
         let sort = "table.sort(t, function(a, b) return $answer end)"
         let sum = "local s = 0 for i = 1, #t do s = s + t[i] end print(#t, s)"
-        std.r#test.assert_eq(answer, printed_by("$WILD_LIST$sort $sum"), printed_by("$WILD_LIST$sum"))
+        std.r#test.assert_eq(answer, script_output("$WILD_LIST$sort $sum"), script_output("$WILD_LIST$sum"))
     }
 }
 

@@ -1,7 +1,7 @@
-/// The library `utf8`. The expected output follows the manual and the source of Lua 5.3, which `utf8` comes from.
+/// Tests for the `utf8` library. The expected output follows the manual and the source of Lua 5.3, which `utf8` comes from.
 namespace luna
 
-test "characters and their numbers" {
+test "char and codepoint turn numbers into characters and back" {
     check_expressions([
         ("utf8.char(72, 228, 8364, 128512)", "Hä€😀")
         ("#utf8.char(), #utf8.char(0), #utf8.char(0x7f, 0x80, 0x7ff, 0x800, 0xffff, 0x10000, 0x10ffff)", "0\t1\t19")
@@ -36,8 +36,8 @@ test "offset finds the start of a character" {
 }
 
 test "codes and charpattern go through a text" {
-    std.r#test.assert_eq("codes", printed_by("for p, c in utf8.codes('aé€') do print(p, c) end"), "1\t97\n2\t233\n4\t8364\n")
-    std.r#test.assert_eq("pattern", printed_by("for c in ('aé€'):gmatch(utf8.charpattern) do print(c) end"), "a\né\n€\n")
+    std.r#test.assert_eq("codes", script_output("for p, c in utf8.codes('aé€') do print(p, c) end"), "1\t97\n2\t233\n4\t8364\n")
+    std.r#test.assert_eq("pattern", script_output("for c in ('aé€'):gmatch(utf8.charpattern) do print(c) end"), "a\né\n€\n")
     check_expressions([("utf8.charpattern == '[\\0-\\x7F\\xC2-\\xF4][\\x80-\\xBF]*'", "true")])
 }
 
@@ -53,5 +53,5 @@ test "mistakes with utf8 give the messages of Lua 5.3" {
         ("utf8.offset('abc', 1, 5)", "bad argument #3 to 'offset' (position out of range)")
         ("utf8.offset('é', 1, 2)", "initial position is a continuation byte")
     ])
-    std.r#test.assert_eq("codes", printed_by("for p, c in utf8.codes('a\\x80') do print(p, c) end"), "error: t:1: invalid UTF-8 code")
+    std.r#test.assert_eq("codes", script_output("for p, c in utf8.codes('a\\x80') do print(p, c) end"), "script:1: invalid UTF-8 code")
 }

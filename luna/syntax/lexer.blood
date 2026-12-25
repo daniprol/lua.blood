@@ -10,6 +10,22 @@
 /// texts, since `"..."` has many escapes and `[[...]]` can hold anything.
 ///
 /// Relies on `token.blood` for what a token is and `number.blood` for reading numbers.
+///
+/// If you have never seen Blood, this gets you through most of the code:
+///
+///     fn f(lexer: Lexer)          may only look at the caller's lexer
+///     fn f(mut lexer: Lexer)      may also change it; `mut` in a call says the same to the reader
+///     fn f(move lexer: Lexer)     takes it over, and the caller can't use it any more
+///     lexer.next()                calls `fn Lexer.next(mut lexer: Lexer)`
+///     fails { SyntaxError }       the function may end with this error, which `fail` does
+///     lexer.next()?               if that fails, we fail with the same error
+///     try lexer.next()            the outcome as a value: `.Ok(token)` or `.Err(error)`
+///     .Name                       a case of an enum; Blood knows which enum is meant
+///     x is .Some(level)           whether x is this case; if so, `level` is what is in it
+///     x ?? 0                      what is in the `.Some`, or 0 if x is `.None`
+///
+/// A function answers its last expression, also without `return`. What is `pub` can be used everywhere, also in
+/// programs that use luna. What is `priv` is only for luna itself, and a `priv fn Lexer.peek` only for this file.
 namespace luna
 
 pub struct Lexer {

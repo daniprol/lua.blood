@@ -1,4 +1,4 @@
-/// Running scripts and calling them, and that the `Vm` is as good as new after any error.
+/// Tests for running scripts and calling them. After any error, the `Vm` has to be as good as new.
 namespace luna
 
 struct Counter { count: u64 = 0, log: Vec<str> = [] }

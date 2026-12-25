@@ -1,4 +1,4 @@
-/// The helper for tests that run a script and look at what it prints.
+/// Helpers for tests that run a script and look at what it prints. All tests of the library use them.
 namespace luna
 
 /// What a script prints. If it fails, the message is the last line.
@@ -28,5 +28,18 @@ priv fn check_scripts(cases: Vec<(str, str)>) needs { std.test.Asserts } {
         let printed = script_output(case.0).trim_end()
         // With the script in both texts, a failure shows which one it was.
         assert "${case.0}\nprints:\n$printed" == "${case.0}\nprints:\n${case.1}"
+    }
+}
+
+/// Each case is an expression and what `print` shows for it.
+priv fn check_expressions(cases: Vec<(str, str)>) needs { std.test.Asserts } {
+    for case in cases { std.r#test.assert_eq(case.0, script_output("print(${case.0})"), "${case.1}\n") }
+}
+
+/// Each case is an expression that fails, and its message without the place in front.
+priv fn check_errors(cases: Vec<(str, str)>) needs { std.test.Asserts } {
+    for case in cases {
+        let expected = "false\tscript:1: ${case.1}\n"
+        std.r#test.assert_eq(case.0, script_output("print(pcall(function() return ${case.0}, nil end))"), expected)
     }
 }

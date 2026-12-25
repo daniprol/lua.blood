@@ -22,7 +22,7 @@ test "only a function that has a name gets it into the message" {
     ])
 }
 
-test "numbers in another base" {
+test "tonumber reads numbers in another base" {
     check_scripts([
         ("print(tonumber('ff', 16), tonumber(' -Zz ', 36), tonumber('+0x10', 16), tonumber('0x', 16), tonumber('12', 2))", "255\t-1295\t16\tnil\tnil")
         ("print(tonumber('', 16), tonumber('-', 16), tonumber('1.5', 16))", "nil\tnil\tnil")

@@ -1,4 +1,4 @@
-/// `string.format`, one directive at a time. The expected texts come from real Lua 5.1, except for `%a`,
+/// Tests for `string.format`, one directive at a time. The expected texts come from real Lua 5.1, except for `%a`,
 /// which it doesn't have: those come from C's `printf`.
 namespace luna
 

@@ -1,7 +1,7 @@
-/// `os`, dates, and scripts in files.
+/// Tests for `os`, for dates, and for scripts in files.
 namespace luna_os
 
-test "dates in every format" {
+test "dates look as in C, in every format" {
     // What `date -u` and real Lua answer.
     let cases: Vec<(i64, str, str)> = [
         (0, "%c", "Thu Jan  1 00:00:00 1970")
@@ -34,7 +34,7 @@ test "counting days works both ways" {
     assert seconds_of(2020, -1, 1) == seconds_of(2019, 11, 1)
 }
 
-test "the functions of os" {
+test "the functions of os work on the real system" {
     provide { std.sys.Host } { check_scripts([
         "local now = os.time() assert(now > 1.6e9 and now % 1 == 0) assert(os.clock() >= 0)
         local t = os.date('*t', now) assert(os.time(t) == now)
@@ -72,7 +72,7 @@ test "os.exit can't be caught, and the program sees the code" {
     }
 }
 
-test "dofile and loadfile" {
+test "dofile and loadfile run a script from a file" {
     provide { std.sys.Host } { check_scripts([
         "local f = io.open(dir .. '/part.lua', 'w') f:write('#!/usr/bin/luna\\nlocal a = ... x = (x or 0) + 1 io.write(\"\") return x, a') f:close()
         local a, b = dofile(dir .. '/part.lua') assert(a == 1 and b == nil and x == 1)

@@ -15,7 +15,7 @@ test "swapping needs one scratch register" {
         """)?
 }
 
-test "swapping two items" {
+test "swapping two items reads both before it writes" {
     expect_code("""
         local t, i, j
         t[i], t[j] = t[j], t[i]
@@ -49,7 +49,7 @@ test "a key keeps its old value" {
         """)?
 }
 
-test "too few and too many values" {
+test "missing values are nil, and extra ones are only worked out" {
     expect_code("""
         local a, b, c = 1
         a, b = 1, 2, f()
@@ -72,7 +72,7 @@ test "too few and too many values" {
         """)?
 }
 
-test "globals" {
+test "globals go through a scratch register" {
     expect_code("""
         x = 1
         x = x + y
@@ -88,7 +88,7 @@ test "globals" {
 }
 
 // No jump is needed after a `return`.
-test "if, elseif and else" {
+test "each part of an if that is done jumps to the end" {
     expect_code("""
         local a
         if a == 1 then return 10 elseif a == 2 then f() else g() end
@@ -107,7 +107,7 @@ test "if, elseif and else" {
         """)?
 }
 
-test "a numeric for loop" {
+test "a numeric for loop keeps its counter in three hidden registers" {
     expect_code("""
         local sum = 0
         for i = 1, 10 do sum = sum + i end
@@ -123,7 +123,7 @@ test "a numeric for loop" {
         """)?
 }
 
-test "a generic for loop" {
+test "a generic for loop starts with its call at the end" {
     expect_code("""
         for key, value in pairs(t) do print(key, value) end
         """, """
@@ -154,7 +154,7 @@ test "repeat can use the variables of its body" {
 }
 
 // A jump back is a `JumpBack`, which counts as a step. So a loop of `goto`s can be stopped too.
-test "goto" {
+test "goto is a jump, forwards or backwards" {
     expect_code("""
         for i = 1, 3 do
             if i == 2 then goto continue end
@@ -219,7 +219,7 @@ test "a closure reads the cell" {
 }
 
 // Its cell exists before the closure is made.
-test "a function that calls itself" {
+test "a local function can call itself through its cell" {
     expect_code("""
         local function f() return f() end
         """, """
@@ -231,7 +231,7 @@ test "a function that calls itself" {
         """)?
 }
 
-test "a function that nobody shares" {
+test "a local function that nobody shares needs no cell" {
     expect_code("""
         local function f() end
         f()
@@ -263,7 +263,7 @@ test "each turn of a loop has its own variable" {
         """)?
 }
 
-test "a shared parameter" {
+test "a shared parameter moves to a cell first" {
     expect_inner_code("""
         return function(a, b) return function() return b end end
         """, 1, """

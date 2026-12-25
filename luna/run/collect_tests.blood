@@ -1,4 +1,4 @@
-/// The garbage collector: that it frees what a script can't reach, and nothing else.
+/// Tests for the garbage collector: it frees what a script can't reach, and nothing else.
 namespace luna
 
 /// Runs a script and then collects. No value that is left may refer to an object that was freed.

@@ -21,7 +21,7 @@ pub fn State.install_bit(mut state: State) {
         ("lshift", .ShiftLeft), ("rshift", .ShiftRight), ("arshift", .ShiftRightSigned)
         ("rol", .RotateLeft), ("ror", .RotateRight), ("bswap", .SwapBytes)
     ]
-    for (name, function) in move functions { state.install("bit", [(name, .Builtin(.Bit(function)))]) }
+    for (name, function) in move functions { state.install("bit", name, .Builtin(.Bit(function))) }
 }
 
 pub fn BitFunction.run(function: BitFunction, mut state: State) fails { Error } {
