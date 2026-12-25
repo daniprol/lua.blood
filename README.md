@@ -133,3 +133,7 @@ bench/run.sh                          # compares with lua5.1 and luajit, if they
 1. You never saw Blood: [docs/blood-in-10-minutes.md](docs/blood-in-10-minutes.md), with the Python and TypeScript for each idea.
 2. You want to know how it works: [docs/tour.md](docs/tour.md) follows a small script through the whole interpreter.
 3. You want to use it: [examples/hello/hello.blood](examples/hello/hello.blood), then [docs/embedding.md](docs/embedding.md).
+
+## Licence
+
+[MIT](LICENSE), the same as Lua itself.
