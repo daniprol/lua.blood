@@ -1,0 +1,136 @@
+/// Tokens: the words, numbers, texts and signs that a script is made of.
+///
+/// `local x = 10` becomes the tokens
+///
+///     Local   Name   Assign   Number 10   EndOfFile
+///
+/// The lexer makes them, one at a time, and the parser puts them together. Spaces and comments are
+/// gone by then, so the parser doesn't have to think about them.
+namespace luna
+
+pub struct Token {
+    pub kind: TokenKind
+    /// The line on which it ends. Only a text can go over several lines.
+    pub line: u32
+    /// Where it is in the source: from byte `start` up to, but not including, byte `end`.
+    pub start: u64
+    pub end: u64
+    /// What a `.Text` contains, with escapes such as `\n` already replaced. Empty for other kinds.
+    pub text: Vec<u8> = []
+}
+
+@derive(Copy, Eq)
+pub enum TokenKind {
+    // Each of these can be anything, so `Token` says what exactly is written there.
+    Name
+    Number(f64)
+    Text
+
+    // Words with a meaning of their own.
+    And, Break, Do, Else, ElseIf, End, False, For, Function, Goto, If, In, Local, Nil, Not, Or
+    Repeat, Return, Then, True, Until, While
+
+    // Signs.
+    Plus, Minus, Star, Slash, DoubleSlash, Percent, Caret, Hash
+    Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual
+    Assign, Dot, TwoDots, ThreeDots, Comma, Semicolon, Colon, DoubleColon
+    OpenParenthesis, CloseParenthesis, OpenBrace, CloseBrace, OpenBracket, CloseBracket
+
+    /// A character that means nothing in Lua, such as `@`. The parser reports it.
+    Unknown
+    EndOfFile
+}
+
+/// The special word that `word` is, or `.Name` if it's an ordinary name.
+///
+/// Every name in a script comes through here. Special words are short and in lower case, so most
+/// names are done after the first line.
+pub fn kind_of_word(word: str) -> TokenKind {
+    if word.len() < 2 || word.len() > 8 { return .Name }
+    match word {
+        "and" => .And
+        "break" => .Break
+        "do" => .Do
+        "else" => .Else
+        "elseif" => .ElseIf
+        "end" => .End
+        "false" => .False
+        "for" => .For
+        "function" => .Function
+        "goto" => .Goto
+        "if" => .If
+        "in" => .In
+        "local" => .Local
+        "nil" => .Nil
+        "not" => .Not
+        "or" => .Or
+        "repeat" => .Repeat
+        "return" => .Return
+        "then" => .Then
+        "true" => .True
+        "until" => .Until
+        "while" => .While
+        _ => .Name
+    }
+}
+
+/// How a kind of token is written in error messages, as in `'=' expected near 'x'`.
+pub fn TokenKind.spelling(kind: TokenKind) -> str {
+    match kind {
+        .Name => "<name>"
+        .Number(_) => "<number>"
+        .Text => "<string>"
+        .And => "and"
+        .Break => "break"
+        .Do => "do"
+        .Else => "else"
+        .ElseIf => "elseif"
+        .End => "end"
+        .False => "false"
+        .For => "for"
+        .Function => "function"
+        .Goto => "goto"
+        .If => "if"
+        .In => "in"
+        .Local => "local"
+        .Nil => "nil"
+        .Not => "not"
+        .Or => "or"
+        .Repeat => "repeat"
+        .Return => "return"
+        .Then => "then"
+        .True => "true"
+        .Until => "until"
+        .While => "while"
+        .Plus => "+"
+        .Minus => "-"
+        .Star => "*"
+        .Slash => "/"
+        .DoubleSlash => "//"
+        .Percent => "%"
+        .Caret => "^"
+        .Hash => "#"
+        .Equal => "=="
+        .NotEqual => "~="
+        .Less => "<"
+        .LessEqual => "<="
+        .Greater => ">"
+        .GreaterEqual => ">="
+        .Assign => "="
+        .Dot => "."
+        .TwoDots => ".."
+        .ThreeDots => "..."
+        .Comma => ","
+        .Semicolon => ";"
+        .Colon => ":"
+        .DoubleColon => "::"
+        .OpenParenthesis => "("
+        .CloseParenthesis => ")"
+        .OpenBrace => "{"
+        .CloseBrace => "}"
+        .OpenBracket => "["
+        .CloseBracket => "]"
+        .Unknown => "<unknown>"
+        .EndOfFile => "<eof>"
+    }
+}

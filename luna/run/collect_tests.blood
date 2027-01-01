@@ -1,0 +1,108 @@
+/// Tests for the garbage collector: it frees what a script can't reach, and nothing else.
+namespace luna
+
+/// Runs a script and then collects. No value that is left may refer to an object that was freed.
+fn vm_after(script: str) -> Vm<()> fails { Error } {
+    let vm = Vm.new(())
+    vm.run(script, "a.lua")?
+    vm.state.collect()
+    assert vm.state.audit() == 0
+    vm
+}
+
+/// How many tables, functions, coroutines and shared variables live.
+fn count_objects(vm: Vm<()>) -> u64 {
+    let heap: view Heap = vm.state.heap
+    heap.tables.count() + heap.functions.count() + heap.coroutines.count() + heap.cells.count()
+}
+
+test "what nobody can reach is freed" {
+    let nothing = count_objects(vm_after("")?)
+    let scripts: Vec<str> = [
+        "local t = {} for i = 1, 100 do t[i] = {} end"
+        // Two that refer to each other, and one that refers to itself.
+        "for i = 1, 100 do local a, b = {}, {} a.other, b.other = b, a a[a] = a end"
+        "for i = 1, 100 do local f f = function() return f end end"
+        "for i = 1, 100 do local t = {} setmetatable(t, { __index = t }) end"
+        // Coroutines that nobody will ever resume again.
+        "for i = 1, 100 do local co co = coroutine.create(function() local t = { co } coroutine.yield() end) coroutine.resume(co) end"
+        "for i = 1, 100 do loadstring('return function() end')() end"
+    ]
+    for script in scripts {
+        let vm = vm_after(script)?
+        std.r#test.assert_eq(script, "${count_objects(vm)}", "$nothing")
+    }
+}
+
+test "what the script can still reach is kept" {
+    // Each script makes something, and hides it in one place. The other script looks whether it's still there.
+    // In between, new objects take every place that was freed by mistake.
+    let cases: Vec<(str, str)> = [
+        ("t = { { { 'deep' } } }", "return t[1][1][1] == 'deep'")
+        ("t = { [{ 'key' }] = true }", "return next(t)[1] == 'key'")
+        ("t = setmetatable({}, { __index = function(t, k) return k .. '!' end })", "return t.x == 'x!'")
+        // A variable that two closures share, and that is on no stack any more.
+        ("do local n = { 'shared' } function get() return n[1] end function set(x) n = { x } end end set('new')", "return get() == 'new'")
+        ("next_letter = ('a' .. 'b'):gmatch('.') next_letter()", "return next_letter() == 'b'")
+        ("setmetatable(_G, { __index = { hidden = { 'global' } } })", "return hidden[1] == 'global'")
+        ("f = setfenv(function() return x end, { x = 'own' })", "return f() == 'own'")
+        // Values that only a waiting coroutine knows: a variable, an argument, and its own function.
+        ("wait = coroutine.wrap(function(...) local t = { 'local' } coroutine.yield() return t[1] .. (...)[1] end) wait({ 'argument' })",
+            "return wait() == 'localargument'")
+        // This one waits inside of another, in the middle of `..`.
+        ("local inner = coroutine.wrap(function() coroutine.yield() return 'inner' end) inner()
+        wait = coroutine.wrap(function() return ('a' .. 'b') .. (coroutine.yield() or inner()) end) wait()", "return wait() == 'abinner'")
+    ]
+    for case in cases {
+        let vm = vm_after(case.0)?
+        vm.run("local new = {} for i = 1, 200 do new[i] = { 'x' .. i, function() return new end } end", "b.lua")?
+        let _ = vm.run("assert((function() ${case.1} end)())", case.0)?
+        assert vm.state.audit() == 0
+    }
+}
+
+test "a weak table forgets what nobody else has" {
+    let cases: Vec<(str, str, str)> = [
+        // __mode, what is in the table, and what is left
+        ("k", "[key] = 1, [{}] = 2, a = {}, [3] = {}", "1 table table")
+        ("v", "[key] = 1, [{}] = 2, a = {}, b = key", "1 2 table")
+        ("kv", "[key] = key, [{}] = 1, [2] = {}, [4] = 'a text is like a number'", "a text is like a number table")
+    ]
+    for (mode, fields, left) in cases {
+        let vm = vm_after("
+            key = {}
+            t = setmetatable({ $fields }, { __mode = '$mode' })
+            collectgarbage()
+            local found = {}
+            for _, value in pairs(t) do found[#found + 1] = type(value) == 'table' and 'table' or tostring(value) end
+            table.sort(found)
+            print(table.concat(found, ' '))")?
+        std.r#test.assert_eq(mode, vm.take_output(), "$left\n")
+    }
+}
+
+test "values in Blood's hands are safe in State.kept_alive" {
+    let vm = Vm.new(())
+    let kept = vm.state.heap.new_table()
+    vm.state.kept_alive.push(.Table(kept))
+    let lost = vm.state.heap.new_table()
+    vm.state.collect()
+    assert vm.state.heap.tables.marks[kept.index] == .White
+    assert vm.state.heap.tables.marks[lost.index] == .Free
+}
+
+test "the collector counts what is in use" {
+    let vm = Vm.new(())
+    vm.run("t = {} for i = 1, 100000 do t[i] = i end", "a.lua")?
+    vm.state.collect()
+    let full = vm.state.heap.bytes
+    assert full >= 1_600_000 && full < 4_000_000
+    vm.run("t = nil", "a.lua")?
+    vm.state.collect()
+    assert vm.state.heap.bytes < 200_000
+}
+
+test "a long chain of objects doesn't use up Blood's stack" {
+    let vm = vm_after("for i = 1, 200000 do list = { list } end")?
+    assert vm.state.heap.tables.count() > 200_000
+}

@@ -1,0 +1,431 @@
+/// The loop that runs instructions. This is the heart of the interpreter, and most of a script's time
+/// goes by here.
+///
+///     take the topmost frame
+///         read an instruction, do it, read the next one ...
+///         a call or a return changed the frames: start over with the topmost one
+///
+/// **How to read `execute`.** Each arm of the big `match` handles the common case of one instruction, such
+/// as adding two numbers, and then says `continue` for the next instruction. An arm that finds anything
+/// unusual, such as a table with `__add`, does nothing. Then it falls out of the `match` to the end of the
+/// loop, where `run_slowly` does the same instruction again with all of Lua's rules; see `slow.blood`.
+///
+/// What makes it fast:
+///   - `pc`, `registers`, `code` and `constants` are local variables, so the processor keeps them at hand.
+///   - `let instruction: view Instruction` looks at the instruction where it is. Without the word `view`,
+///     Blood copies it first, and programs ran 5 to 20% slower.
+///   - No local variable here owns memory, or the compiler would add checks to every arm.
+namespace luna
+
+/// Runs until Blood has to do something. An error in a script is an ordinary Blood failure up to here, and
+/// this is the only place that turns one into a jump to the nearest `pcall`.
+pub fn State.run(mut state: State) -> Step fails { Error } {
+    loop {
+        let result = try state.execute_or_collect()
+        let step = match result {
+            .Ok(step) => step
+            .Err(error) => state.unwind(error, .Discard)?
+        }
+        if step != .Continue { return step }
+    }
+}
+
+priv fn State.execute_or_collect(mut state: State) -> Step fails { Error } {
+    if state.heap.is_full() { state.collect_or_fail()? }
+    state.execute()?
+}
+
+/// Answers `.Continue` if it's time to collect garbage.
+@inline(never)
+priv fn State.execute(mut state: State) -> Step fails { Error } {
+    loop {
+        // One turn for each time that another function goes on. This is also the moment to collect garbage,
+        // which `run` does.
+        if state.heap.is_full() { return .Continue }
+        let here = state.thread.frames.len() - 1
+        let frame = state.thread.frames[here]
+        let base = frame.base.to_u64()
+        let closure = frame.function.index
+        let globals = state.heap.functions.items[closure].globals.index
+        let prototype = state.prototypes.items[state.heap.functions.items[closure].prototype.index]
+        let code: [Instruction] = prototype.code
+        let constants: [Value] = prototype.constants
+        let registers = state.thread.stack.slice_mut(base, frame.top.to_u64())
+        // The number of the next instruction (short for "program counter").
+        let pc = frame.next.to_u64()
+
+        loop {
+            let instruction: view Instruction = code[pc]
+            pc += 1
+            match instruction {
+                // ---- Moving values ----
+
+                .Move { to, from } => { registers[to] = registers[from]; continue }
+                .LoadConstant { to, constant } => { registers[to] = constants[constant.to_u64()]; continue }
+                .LoadNil { first, count } => {
+                    for i in 0..count.to_u64() { registers[first.to_u64() + i] = .Nil }
+                    continue
+                }
+                .LoadBool { to, value } => { registers[to] = .Bool(value); continue }
+
+                // ---- Variables ----
+
+                .GetGlobal { to, name } => {
+                    if constants[name.to_u64()] is .Text(text) {
+                        let value = state.heap.tables.items[globals].get_text(text)
+                        if !value.is_nil() || state.heap.tables.items[globals].metatable == NO_TABLE {
+                            registers[to] = value
+                            continue
+                        }
+                    }
+                }
+                .SetGlobal { name, from } => {
+                    if constants[name.to_u64()] is .Text(text) && state.heap.tables.items[globals].replace_text(text, registers[from]) { continue }
+                }
+                .NewCell { register } => {
+                    registers[register] = .Cell(state.heap.new_cell(registers[register]))
+                    if !state.heap.is_full() { continue }
+                    // `break` starts over with the same function, after garbage was collected.
+                    state.thread.frames[here].next = pc.to_u32()
+                    break
+                }
+                .GetCell { to, cell } => {
+                    if registers[cell] is .Cell(id) { registers[to] = state.heap.cells.items[id.index] }
+                    continue
+                }
+                .SetCell { cell, from } => {
+                    if registers[cell] is .Cell(id) { state.heap.cells.items[id.index] = registers[from] }
+                    continue
+                }
+                .GetCaptured { to, index } => {
+                    let id = state.heap.functions.items[closure].cells[index]
+                    registers[to] = state.heap.cells.items[id.index]
+                    continue
+                }
+                .SetCaptured { index, from } => {
+                    let id = state.heap.functions.items[closure].cells[index]
+                    state.heap.cells.items[id.index] = registers[from]
+                    continue
+                }
+
+                // ---- Tables ----
+
+                .NewTable { to, items, fields } => {
+                    registers[to] = .Table(state.heap.new_table(items.to_u64(), fields.to_u64()))
+                    if !state.heap.is_full() { continue }
+                    state.thread.frames[here].next = pc.to_u32()
+                    break
+                }
+                .GetIndex { to, table, key } => {
+                    if registers[table] is .Table(id) {
+                        let value = state.heap.tables.items[id.index].get(registers[key])
+                        if !value.is_nil() || state.heap.tables.items[id.index].metatable == NO_TABLE {
+                            registers[to] = value
+                            continue
+                        }
+                    }
+                }
+                .SetIndex { table, key, from } => {
+                    if registers[table] is .Table(id) {
+                        if state.heap.tables.items[id.index].replace(registers[key], registers[from]) { continue }
+                        if state.heap.set_new(id, registers[key], registers[from]) { continue }
+                    }
+                }
+                .GetItem { to, table, number } => {
+                    if registers[table] is .Table(id) {
+                        let value = state.heap.tables.items[id.index].item(number)
+                        if !value.is_nil() || state.heap.tables.items[id.index].metatable == NO_TABLE {
+                            registers[to] = value
+                            continue
+                        }
+                    }
+                }
+                .SetItem { table, number, from } => {
+                    if registers[table] is .Table(id) {
+                        if state.heap.tables.items[id.index].replace_item(number, registers[from]) { continue }
+                        if state.heap.set_new(id, .Number(number.to_f64()), registers[from]) { continue }
+                    }
+                }
+                .SetIndexConstant { table, key, constant } => {
+                    if registers[table] is .Table(id) {
+                        if state.heap.tables.items[id.index].replace(registers[key], constants[constant]) { continue }
+                        if state.heap.set_new(id, registers[key], constants[constant]) { continue }
+                    }
+                }
+                .GetField { to, table, name } => {
+                    if registers[table] is .Table(id) && constants[name] is .Text(text) {
+                        let value = state.heap.tables.items[id.index].get_text(text)
+                        if value.is_nil() { value = state.heap.inherited(id, constants[name]) }
+                        if !(value is .Cell(_)) {
+                            registers[to] = value
+                            continue
+                        }
+                    }
+                }
+                .SetField { table, name, from } => {
+                    if registers[table] is .Table(id) && constants[name] is .Text(text) {
+                        if state.heap.tables.items[id.index].replace_text(text, registers[from]) { continue }
+                        if state.heap.set_new(id, constants[name], registers[from]) { continue }
+                    }
+                }
+                .GetMethod { to, object, name } => {
+                    let receiver = registers[object]
+                    let value = state.heap.find_method(receiver, constants[name])
+                    if !(value is .Cell(_)) {
+                        registers[to.to_u64() + 1] = receiver
+                        registers[to] = value
+                        continue
+                    }
+                }
+
+                // ---- Operators ----
+
+                .Add { to, left, right } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) { registers[to] = .Number(x + y); continue }
+                }
+                .Subtract { to, left, right } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) { registers[to] = .Number(x - y); continue }
+                }
+                .Multiply { to, left, right } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) { registers[to] = .Number(x * y); continue }
+                }
+                .Divide { to, left, right } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) { registers[to] = .Number(x / y); continue }
+                }
+                .Modulo { to, left, right } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) { registers[to] = .Number(modulo(x, y)); continue }
+                }
+                .Power { to, left, right } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) { registers[to] = .Number(power(x, y)); continue }
+                }
+                .FloorDivide { to, left, right } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) { registers[to] = .Number(std.f64.floor(x / y)); continue }
+                }
+                .AddConstant { to, left, constant } => {
+                    if registers[left] is .Number(x) && constants[constant] is .Number(y) { registers[to] = .Number(x + y); continue }
+                }
+                .SubtractConstant { to, left, constant } => {
+                    if registers[left] is .Number(x) && constants[constant] is .Number(y) { registers[to] = .Number(x - y); continue }
+                }
+                .MultiplyConstant { to, left, constant } => {
+                    if registers[left] is .Number(x) && constants[constant] is .Number(y) { registers[to] = .Number(x * y); continue }
+                }
+                .DivideConstant { to, left, constant } => {
+                    if registers[left] is .Number(x) && constants[constant] is .Number(y) { registers[to] = .Number(x / y); continue }
+                }
+                .ModuloConstant { to, left, constant } => {
+                    if registers[left] is .Number(x) && constants[constant] is .Number(y) { registers[to] = .Number(modulo(x, y)); continue }
+                }
+                .Negate { to, from } => {
+                    if registers[from] is .Number(x) { registers[to] = .Number(-x); continue }
+                }
+                .Not { to, from } => { registers[to] = .Bool(!registers[from].is_true()); continue }
+                .Length { to, from } => {
+                    if registers[from] is .Table(id) && state.heap.tables.items[id.index].metatable == NO_TABLE {
+                        registers[to] = .Number(state.heap.tables.items[id.index].length().to_f64())
+                        continue
+                    }
+                    if registers[from] is .Text(id) {
+                        registers[to] = .Number(state.heap.text_bytes(id).len().to_f64())
+                        continue
+                    }
+                }
+                .Concat { .. } => {}
+
+                // ---- Jumps ----
+
+                .Jump { target } => { pc = target.to_u64(); continue }
+                .JumpBack { target } => {
+                    pc = target.to_u64()
+                    state.steps -= 1
+                    if state.steps >= 0 { continue }
+                    state.thread.frames[here].next = pc.to_u32()
+                    return .OutOfSteps
+                }
+                .JumpIfFalse { condition, target } => {
+                    if !registers[condition].is_true() { pc = target.to_u64() }
+                    continue
+                }
+                .JumpIfTrue { condition, target } => {
+                    if registers[condition].is_true() { pc = target.to_u64() }
+                    continue
+                }
+                .JumpUnlessLess { left, right, skip } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) {
+                        if !(x < y) { pc += skip.to_u64() }
+                        continue
+                    }
+                }
+                .JumpUnlessLessEqual { left, right, skip } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) {
+                        if !(x <= y) { pc += skip.to_u64() }
+                        continue
+                    }
+                }
+                .JumpIfLess { left, right, skip } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) {
+                        if x < y { pc += skip.to_u64() }
+                        continue
+                    }
+                }
+                .JumpIfLessEqual { left, right, skip } => {
+                    if registers[left] is .Number(x) && registers[right] is .Number(y) {
+                        if x <= y { pc += skip.to_u64() }
+                        continue
+                    }
+                }
+                .JumpUnlessLessConstant { left, constant, skip } => {
+                    if registers[left] is .Number(x) && constants[constant] is .Number(y) {
+                        if !(x < y) { pc += skip.to_u64() }
+                        continue
+                    }
+                }
+                .JumpUnlessLessEqualConstant { left, constant, skip } => {
+                    if registers[left] is .Number(x) && constants[constant] is .Number(y) {
+                        if !(x <= y) { pc += skip.to_u64() }
+                        continue
+                    }
+                }
+                .JumpUnlessGreaterConstant { left, constant, skip } => {
+                    if registers[left] is .Number(x) && constants[constant] is .Number(y) {
+                        if !(x > y) { pc += skip.to_u64() }
+                        continue
+                    }
+                }
+                .JumpUnlessGreaterEqualConstant { left, constant, skip } => {
+                    if registers[left] is .Number(x) && constants[constant] is .Number(y) {
+                        if !(x >= y) { pc += skip.to_u64() }
+                        continue
+                    }
+                }
+                // Only two different tables or two different objects can have an `__eq` that matters.
+                .JumpUnlessEqual { left, right, skip } => {
+                    if registers[left] == registers[right] { continue }
+                    if !may_have_equal(registers[left], registers[right]) { pc += skip.to_u64(); continue }
+                }
+                .JumpIfEqual { left, right, skip } => {
+                    if registers[left] == registers[right] { pc += skip.to_u64(); continue }
+                    if !may_have_equal(registers[left], registers[right]) { continue }
+                }
+                .JumpUnlessEqualConstant { left, constant, skip } => {
+                    if registers[left] != constants[constant] { pc += skip.to_u64() }
+                    continue
+                }
+                .JumpIfEqualConstant { left, constant, skip } => {
+                    if registers[left] == constants[constant] { pc += skip.to_u64() }
+                    continue
+                }
+
+                // ---- Loops ----
+
+                .ForStart { base: first, target } => {
+                    let i = first.to_u64()
+                    if registers[i] is .Number(start) && registers[i + 1] is .Number(limit) && registers[i + 2] is .Number(step) {
+                        if in_range(start, limit, step) { registers[i + 3] = .Number(start) } else { pc = target.to_u64() }
+                        continue
+                    }
+                }
+                .ForNext { base: first, target } => {
+                    let i = first.to_u64()
+                    // These are always numbers: `ForStart` has seen to that, and scripts can't reach them.
+                    if registers[i] is .Number(last) && registers[i + 1] is .Number(limit) && registers[i + 2] is .Number(step) {
+                        let next = last + step
+                        if !in_range(next, limit, step) { continue }
+                        registers[i] = .Number(next)
+                        registers[i + 3] = .Number(next)
+                        pc = target.to_u64()
+                        state.steps -= 1
+                        if state.steps >= 0 { continue }
+                        state.thread.frames[here].next = pc.to_u32()
+                        return .OutOfSteps
+                    }
+                }
+                .ForCall { base: first, count } => {
+                    let i = first.to_u64()
+                    // `pairs` and `ipairs` give well-known functions, and we can do their work right here.
+                    if registers[i] is .Native(id) && registers[i + 1] is .Table(table) {
+                        let entry = state.heap.next_entry(id, table, registers[i + 2], mut state.steps)
+                        if entry is .Some(slot) {
+                            registers[i + 3] = slot.key
+                            if count > 1 { registers[i + 4] = slot.value }
+                            for extra in 2..count.to_u64() { registers[i + 3 + extra] = .Nil }
+                            continue
+                        }
+                    }
+                }
+                .ForCheck { base: first, target } => {
+                    let i = first.to_u64()
+                    if registers[i + 3].is_nil() { continue }
+                    registers[i + 2] = registers[i + 3]
+                    pc = target.to_u64()
+                    state.steps -= 1
+                    if state.steps >= 0 { continue }
+                    state.thread.frames[here].next = pc.to_u32()
+                    return .OutOfSteps
+                }
+
+                // ---- Functions ----
+
+                .Call { function, arguments, results } => {
+                    let at = base + function.to_u64()
+                    let count = if arguments == OPEN { state.thread.open_end - at - 1 } else { arguments.to_u64() }
+                    state.thread.frames[here].next = pc.to_u32()
+                    let step = state.call_value(at, count, .Store { first: function, count: results })?
+                    if step != .Continue { return step }
+                    break
+                }
+                .Return { first, count } => {
+                    let from = base + first.to_u64()
+                    if count != OPEN && frame.then is .Store { first: to, count: wanted } && wanted != OPEN {
+                        // From one Lua function to another: the results go straight to its registers.
+                        state.thread.frames.truncate(here)
+                        let caller = state.thread.frames[here - 1].base.to_u64() + to.to_u64()
+                        for i in 0..wanted.to_u64() {
+                            state.thread.stack[caller + i] = if i < count.to_u64() { state.thread.stack[from + i] } else { .Nil }
+                        }
+                        break
+                    }
+                    let total = if count == OPEN { state.thread.open_end - from } else { count.to_u64() }
+                    let step = state.return_values(from, total)?
+                    if step != .Continue { return step }
+                    break
+                }
+                .TailCall { function, arguments } => {
+                    let at = base + function.to_u64()
+                    let count = if arguments == OPEN { state.thread.open_end - at - 1 } else { arguments.to_u64() }
+                    state.thread.frames[here].next = pc.to_u32()
+                    let step = state.tail_call(at, count)?
+                    if step != .Continue { return step }
+                    break
+                }
+                .MakeClosure { .. } | .SetList { .. } | .Varargs { .. } => {}
+            }
+
+            // Only the unusual cases come here.
+            state.thread.frames[here].next = pc.to_u32()
+            let step = state.run_slowly()?
+            if step != .Continue { return step }
+            break
+        }
+    }
+}
+
+/// Lua's `%`: the result has the sign of `y`. Blood's `%` has the sign of `x`, as in C.
+@inline(always)
+pub fn modulo(x: f64, y: f64) -> f64 { x - std.f64.floor(x / y) * y }
+
+/// `x ^ y`, with a shortcut for squares.
+@inline(always)
+pub fn power(x: f64, y: f64) -> f64 { if y == 2.0 { x * x } else { std.f64.pow(x, y) } }
+
+/// Whether a `for` loop goes on with `i`.
+@inline(always)
+pub fn in_range(i: f64, limit: f64, step: f64) -> bool { if step > 0.0 { i <= limit } else { limit <= i } }
+
+@inline(always)
+priv fn may_have_equal(a: Value, b: Value) -> bool {
+    match (a, b) {
+        (.Table(_), .Table(_)) | (.Object(_), .Object(_)) => true
+        _ => false
+    }
+}

@@ -1,0 +1,10 @@
+/// The `luna` command.
+Package {
+    name: "luna-cli"
+    entry: "luna_cli.main"
+    caps: [.Env, .Fs, .Stdio, .Clock, .Random]
+    deps: [
+        Dep { name: "luna", caps: [] }
+        Dep { name: "luna_os", caps: [.Env, .Fs, .Stdio, .Clock] }
+    ]
+}

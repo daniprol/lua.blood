@@ -1,0 +1,275 @@
+/// Tests of statements, loops, and variables that closures share. `expect_code` is in
+/// expressions_tests.blood.
+namespace luna
+
+test "swapping needs one scratch register" {
+    expect_code("""
+        local a, b
+        a, b = b, a
+        """, """
+        0 LoadNil: a, b = nil
+        1 Move: r2 = b
+        2 Move: b = a
+        3 Move: a = r2
+        4 Return: return
+        """)?
+}
+
+test "swapping two items reads both before it writes" {
+    expect_code("""
+        local t, i, j
+        t[i], t[j] = t[j], t[i]
+        """, """
+        0 LoadNil: t, i, j = nil
+        1 GetIndex: r3 = t[j]
+        2 GetIndex: r4 = t[i]
+        3 SetIndex: t[j] = r4
+        4 SetIndex: t[i] = r3
+        5 Return: return
+        """)?
+}
+
+// The values are stored from right to left. In the first line `i` changes before it's used as a key, so
+// there is a copy of it. In the second line it isn't needed.
+test "a key keeps its old value" {
+    expect_code("""
+        local t, i
+        t[i], i = 1, 2
+        i, t[i] = 1, 2
+        """, """
+        0 LoadNil: t, i = nil
+        1 Move: r2 = i
+        2 LoadConstant: r3 = 1
+        3 LoadConstant: i = 2
+        4 SetIndex: t[r2] = r3
+        5 LoadConstant: r2 = 1
+        6 SetIndexConstant: t[i] = 2
+        7 Move: i = r2
+        8 Return: return
+        """)?
+}
+
+test "missing values are nil, and extra ones are only worked out" {
+    expect_code("""
+        local a, b, c = 1
+        a, b = 1, 2, f()
+        a, b, c = f()
+        """, """
+        0 LoadConstant: r0 = 1
+        1 LoadNil: b, c = nil
+        2 LoadConstant: r3 = 1
+        3 LoadConstant: r4 = 2
+        4 GetGlobal: r5 = global f
+        5 Call: r5()
+        6 Move: b = r4
+        7 Move: a = r3
+        8 GetGlobal: r3 = global f
+        9 Call: r3, r4, r5 = r3()
+        10 Move: c = r5
+        11 Move: b = r4
+        12 Move: a = r3
+        13 Return: return
+        """)?
+}
+
+test "globals go through a scratch register" {
+    expect_code("""
+        x = 1
+        x = x + y
+        """, """
+        0 LoadConstant: r0 = 1
+        1 SetGlobal: global x = r0
+        2 GetGlobal: r0 = global x
+        3 GetGlobal: r1 = global y
+        4 Add: r0 = r0 + r1
+        5 SetGlobal: global x = r0
+        6 Return: return
+        """)?
+}
+
+// No jump is needed after a `return`.
+test "each part of an if that is done jumps to the end" {
+    expect_code("""
+        local a
+        if a == 1 then return 10 elseif a == 2 then f() else g() end
+        """, """
+        0 LoadNil: a = nil
+        1 JumpUnlessEqualConstant: go to 4 unless a == 1
+        2 LoadConstant: r1 = 10
+        3 Return: return r1
+        4 JumpUnlessEqualConstant: go to 8 unless a == 2
+        5 GetGlobal: r1 = global f
+        6 Call: r1()
+        7 Jump: go to 10
+        8 GetGlobal: r1 = global g
+        9 Call: r1()
+        10 Return: return
+        """)?
+}
+
+test "a numeric for loop keeps its counter in three hidden registers" {
+    expect_code("""
+        local sum = 0
+        for i = 1, 10 do sum = sum + i end
+        """, """
+        0 LoadConstant: sum = 0
+        1 LoadConstant: r1 = 1
+        2 LoadConstant: r2 = 10
+        3 LoadConstant: r3 = 1
+        4 ForStart: for i = r1, r2, r3; go to 7 if there are no turns
+        5 Add: sum = sum + i
+        6 ForNext: next i; go back to 5 unless it's past the limit
+        7 Return: return
+        """)?
+}
+
+test "a generic for loop starts with its call at the end" {
+    expect_code("""
+        for key, value in pairs(t) do print(key, value) end
+        """, """
+        0 GetGlobal: r0 = global pairs
+        1 GetGlobal: r1 = global t
+        2 Call: r0, r1, r2 = r0(r1)
+        3 Jump: go to 8
+        4 GetGlobal: r5 = global print
+        5 Move: r6 = key
+        6 Move: r7 = value
+        7 Call: r5(r6, r7)
+        8 ForCall: key, value = r0(r1, r2)
+        9 ForCheck: go back to 4 unless key is nil
+        10 Return: return
+        """)?
+}
+
+test "repeat can use the variables of its body" {
+    expect_code("""
+        repeat local done = f() until done
+        """, """
+        0 GetGlobal: r0 = global f
+        1 Call: done = r0()
+        2 JumpIfTrue: go to 4 if done
+        3 JumpBack: go back to 0
+        4 Return: return
+        """)?
+}
+
+// A jump back is a `JumpBack`, which counts as a step. So a loop of `goto`s can be stopped too.
+test "goto is a jump, forwards or backwards" {
+    expect_code("""
+        for i = 1, 3 do
+            if i == 2 then goto continue end
+            f(i)
+            ::continue::
+        end
+        ::again::
+        goto again
+        """, """
+        0 LoadConstant: r0 = 1
+        1 LoadConstant: r1 = 3
+        2 LoadConstant: r2 = 1
+        3 ForStart: for i = r0, r1, r2; go to 10 if there are no turns
+        4 JumpUnlessEqualConstant: go to 6 unless i == 2
+        5 Jump: go to 9
+        6 GetGlobal: r4 = global f
+        7 Move: r5 = i
+        8 Call: r4(r5)
+        9 ForNext: next i; go back to 4 unless it's past the limit
+        10 JumpBack: go back to 10
+        11 Return: return
+        """)?
+}
+
+test "blocks use the same registers" {
+    expect_code("""
+        do local a = 1 end
+        do local b, c = 2, 3 end
+        """, """
+        0 LoadConstant: r0 = 1
+        1 LoadConstant: r0 = 2
+        2 LoadConstant: r1 = 3
+        3 Return: return
+        """)?
+}
+
+test "a shared variable lives in a cell" {
+    expect_code("""
+        local count = 0
+        return function() count = count + 1 return count end
+        """, """
+        0 LoadConstant: count = 0
+        1 NewCell: count moves to a new cell
+        2 MakeClosure: r1 = function at line 2
+        3 Return: return r1
+        4 Return: return
+        """)?
+}
+
+test "a closure reads the cell" {
+    expect_inner_code("""
+        local count = 0
+        return function() count = count + 1 return count end
+        """, 1, """
+        0 GetCaptured: r0 = captured count
+        1 AddConstant: r0 = r0 + 1
+        2 SetCaptured: captured count = r0
+        3 GetCaptured: r0 = captured count
+        4 Return: return r0
+        5 Return: return
+        """)?
+}
+
+// Its cell exists before the closure is made.
+test "a local function can call itself through its cell" {
+    expect_code("""
+        local function f() return f() end
+        """, """
+        0 LoadNil: f = nil
+        1 NewCell: f moves to a new cell
+        2 MakeClosure: r1 = function f
+        3 SetCell: f, in its cell, = r1
+        4 Return: return
+        """)?
+}
+
+test "a local function that nobody shares needs no cell" {
+    expect_code("""
+        local function f() end
+        f()
+        """, """
+        0 MakeClosure: f = function f
+        1 Move: r1 = f
+        2 Call: r1()
+        3 Return: return
+        """)?
+}
+
+// `ForNext` puts a plain number in the register, and `NewCell` runs in each turn.
+test "each turn of a loop has its own variable" {
+    expect_code("""
+        for i = 1, 3 do
+            keep(function() return i end)
+        end
+        """, """
+        0 LoadConstant: r0 = 1
+        1 LoadConstant: r1 = 3
+        2 LoadConstant: r2 = 1
+        3 ForStart: for i = r0, r1, r2; go to 9 if there are no turns
+        4 NewCell: i moves to a new cell
+        5 GetGlobal: r4 = global keep
+        6 MakeClosure: r5 = function at line 2
+        7 Call: r4(r5)
+        8 ForNext: next i; go back to 4 unless it's past the limit
+        9 Return: return
+        """)?
+}
+
+test "a shared parameter moves to a cell first" {
+    expect_inner_code("""
+        return function(a, b) return function() return b end end
+        """, 1, """
+        0 NewCell: b moves to a new cell
+        1 MakeClosure: r2 = function at line 1
+        2 Return: return r2
+        3 Return: return
+        """)?
+}

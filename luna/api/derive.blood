@@ -1,0 +1,159 @@
+/// Code that writes code: how `@derive(luna.FromLua)` and its two sisters work. You can use them without
+/// reading this file, which is the hardest of all to read. It runs inside the Blood compiler.
+///
+///     @derive(luna.FromLua, luna.ToLua)                     config = { title = "Orcs", width = 800 }
+///     struct Config { title: str, width: u32 }              let config: Config = vm.global("config")?
+///
+/// For that, `derive_from_lua` writes what you would have written by hand:
+///
+///     impl FromLua for Config {
+///         fn from_lua(v: Value, heap: Heap) -> Config fails { Wrong } {
+///             Config { title: read_field(v, heap, "title")?, width: read_field(v, heap, "width")? }
+///         }
+///     }
+///
+/// The compiler calls a deriver with a `Schema`, a description of your struct, and gets back a plan, the code
+/// to add. In between, `quote { .. }` is a piece of that code, and `$x` in it is a piece made before.
+namespace luna
+
+pub fn derive_to_lua(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let b = std.meta.builder(s)
+        let x = std.meta.param(mut b, 0)
+        let heap = std.meta.param(mut b, 1)
+        let new_record = std.meta.declared_use(s, "luna.new_record")?
+        let put_field = std.meta.declared_use(s, "luna.put_field")?
+        let value = std.meta.declared_use(s, "luna.Value")?
+        let table_type = std.meta.named_ty(mut b, std.meta.declared_use(s, "luna.TableId")?)
+        let steps: Vec<std.meta.Step> = [.Let { name: "table", ty: table_type, value: quote { $(new_record)(mut $heap) } }]
+        let table = std.meta.local(mut b, "table")
+        for f in fields_of(s)? {
+            let name = f.name.clone()
+            let field = std.meta.field_expr(mut b, x, f.name)
+            steps.push(.Do { expr: quote { $(put_field)(mut $heap, $table, $name, $field)? } })
+        }
+        let body = std.meta.seq(mut b, steps, quote { $(value).Table($table) })
+        std.meta.emit(b, [std.meta.ImplFn { name: "to_lua", overflow: .Default, body }])
+    } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+pub fn derive_from_lua(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let b = std.meta.builder(s)
+        let v = std.meta.param(mut b, 0)
+        let heap = std.meta.param(mut b, 1)
+        let read_field = std.meta.declared_use(s, "luna.read_field")?
+        let target = s.target
+        let inits: Vec<std.meta.FieldInit> = []
+        for f in fields_of(s)? {
+            let name = f.name.clone()
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $(read_field)($v, $heap, $name)? } })
+        }
+        std.meta.emit(b, [std.meta.ImplFn { name: "from_lua", overflow: .Default, body: quote { $target { ..$inits } } }])
+    } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+priv fn fields_of(s: std.meta.Schema) -> Vec<std.meta.Field> fails { std.meta.Refused } {
+    if std.meta.def_info(s, s.target).shape is .Struct { fields, .. } { return fields.clone() }
+    fail std.meta.Refused { field: "", reason: "only a struct can be a Lua table" }
+}
+
+// ---- Whole functions ----
+
+/// `@derive(luna.Function)` on a function writes `Function_for_<its name>`, for `Vm.register`. The first
+/// parameter is your `World`, and the others are read from what the script passes.
+///
+///     @derive(luna.Function)
+///     fn heal(mut world: World, amount: f64) -> f64 { world.hp += amount; world.hp }
+///
+///     vm.register("heal", Function_for_heal)
+///
+/// It may have `fails { luna.Wrong }`, and it can't need a service.
+@deriver(luna.derive_function, uses: [
+    luna.Vm, luna.Error, std.Result, luna.read_argument, luna.give_result, luna.failed, luna.raise, luna.Wrong
+])
+pub trait Function {}
+
+/// For `heal` above, this writes about:
+///
+///     fn Function_for_heal(mut vm: Vm<World>) -> Result<(), Error> {
+///         try {
+///             let a1: f64 = read_argument(mut vm, 1)?
+///             let result: f64 = heal(mut vm.world, a1)
+///             give_result(mut vm, result)?
+///         } catch { e => failed(e) }
+///     }
+pub fn derive_function(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let std.meta.DefShape.Fn { sig, .. } = std.meta.def_info(s, s.target).shape else {
+            fail std.meta.Refused { field: "", reason: "only a function can be given to scripts" }
+        }
+        check_signature(s, sig)?
+        let b = std.meta.builder(s)
+        let world_type = sig.params[0].ty
+        let vm_type = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "luna.Vm")?, args: [world_type] })
+        let read = std.meta.declared_use(s, "luna.read_argument")?
+        let give = std.meta.declared_use(s, "luna.give_result")?
+        let vm = std.meta.param(mut b, 0)
+
+        // let a1: f64 = read_argument(mut vm, 1)?      and so on for each parameter
+        let steps: Vec<std.meta.Step> = []
+        let args: Vec<std.meta.CallArg> = [std.meta.inout_arg(std.meta.field_expr(mut b, vm, "world"))]
+        for i in 1..sig.params.len() {
+            let p = sig.params[i].clone()
+            let number = std.meta.uint_lit(mut b, i)
+            let call = std.meta.push_expr(mut b, .Call {
+                callee: read, type_args: [p.ty, world_type], has_member: false, member: "", args: [std.meta.inout_arg(vm), std.meta.read_arg(number)]
+            })
+            let value = std.meta.push_expr(mut b, .Propagate { value: call })
+            steps.push(.Let { name: "a$i", ty: p.ty, value })
+            args.push(std.meta.CallArg { convention: p.convention, value: std.meta.local(mut b, "a$i") })
+        }
+
+        // let result = heal(mut vm.world, a1)
+        let called = std.meta.fn_call(mut b, s.target, args)
+        if sig.fails.len() > 0 {
+            // It fails with a `Wrong`, which is only a text. Here is a `vm`, to say where in the script.
+            let raise = std.meta.declared_use(s, "luna.raise")?
+            called = quote { try { $called? } catch { e => fail $(raise)(mut $vm, e) } }
+        }
+        steps.push(.Let { name: "result", ty: sig.return_type, value: called })
+        let result = std.meta.local(mut b, "result")
+        let work = std.meta.seq(mut b, steps, quote { $(give)(mut $vm, $result)? })
+
+        let failed = std.meta.declared_use(s, "luna.failed")?
+        let body = quote { try { $work } catch { e => $(failed)(e) } }
+        let unit = std.meta.push_ty(mut b, .Unit)
+        let error_type = std.meta.named_ty(mut b, std.meta.declared_use(s, "luna.Error")?)
+        let done_type = std.meta.push_ty(mut b, .Named { def: std.meta.declared_use(s, "std.Result")?, args: [unit, error_type] })
+        let vm_param = std.meta.ParamSig { name: "vm", ty: vm_type, convention: .Inout, attrs: [], refined: .None }
+        std.meta.define(b, [vm_param], done_type, body)
+    } catch { std.meta.Refused { field, reason } => .Refuse { field, reason } }
+}
+
+/// Refuses functions that can't work, with a message that says what to do. The compiler shows it at the
+/// function.
+priv fn check_signature(s: std.meta.Schema, sig: std.meta.FnSig) fails { std.meta.Refused } {
+    if sig.params.len() == 0 || !std.meta.is_inout(sig.params[0].convention) {
+        fail std.meta.Refused { field: "", reason: "its first parameter must be the host's state, as in `mut world: World`" }
+    }
+    let wrong = std.meta.declared_use(s, "luna.Wrong")?
+    for e in sig.fails { if e.id != wrong.id { fail std.meta.Refused { field: "", reason: "it can only fail with `luna.Wrong`" } } }
+    if sig.needs.len() > 0 {
+        fail std.meta.Refused { field: "", reason: "it needs a service, and a stored function can't: use `vm.allow` and `vm.run_with`" }
+    }
+    for i in 1..sig.params.len() {
+        let name = sig.params[i].name.clone()
+        if std.meta.is_inout(sig.params[i].convention) { fail std.meta.Refused { field: name, reason: "a script can't lend a value to be changed" } }
+    }
+}
+
+// What the written code calls.
+
+pub fn read_argument<T: FromLua, World>(mut vm: Vm<World>, i: u64) -> T from {} fails { Error } { vm.arg(i)? }
+
+pub fn give_result<T: ToLua, World>(mut vm: Vm<World>, x: T) -> Result<(), Error> fails { Error } { vm.give(x)?; .Ok(()) }
+
+pub fn failed(e: Error) -> Result<(), Error> { .Err(e) }
+
+pub fn raise<World>(mut vm: Vm<World>, wrong: Wrong) -> Error { vm.fault(wrong.text) }

@@ -1,0 +1,190 @@
+/// Tests for the `debug` library and for tracebacks. The expected output is that of real Lua 5.1, apart from the
+/// extra arguments and fields that LuaJIT has.
+namespace luna
+
+test "a traceback shows which functions are running" {
+    check_scripts([
+        ("""
+        local function inner() print(debug.traceback("here")) end
+        function outer() inner() end
+        outer()
+        """, "here\nstack traceback:\n\tscript:1: in function 'inner'\n\tscript:2: in function 'outer'\n\tscript:3: in main chunk\n\t[C]: ?")
+        // Level 0 is the function itself, and beyond the last level there is nothing.
+        ("print(debug.traceback('m', 0))", "m\nstack traceback:\n\t[C]: in function 'traceback'\n\tscript:1: in main chunk\n\t[C]: ?")
+        ("print(debug.traceback('m', 99))", "m\nstack traceback:")
+        ("print(debug.traceback(12) == '12\\n' .. debug.traceback(), debug.traceback(nil), debug.traceback(print) == print)", "true\tnil\ttrue")
+        // Functions of the library that wait for another function are in it too.
+        ("""
+        pcall(function() print(debug.traceback()) end)
+        local t = setmetatable({}, { __tostring = function() return debug.traceback() end })
+        print(tostring(t))
+        print(t)
+        """, "stack traceback:\n\tscript:1: in function <script:1>\n\t[C]: in function 'pcall'\n\tscript:1: in main chunk\n\t[C]: ?\nstack traceback:\n\tscript:2: in function <script:2>\n\t[C]: in function 'tostring'\n\tscript:3: in main chunk\n\t[C]: ?\nstack traceback:\n\tscript:2: in function <script:2>\n\t[C]: in function 'print'\n\tscript:4: in main chunk\n\t[C]: ?")
+        // Methods, fields and iterators have names as well.
+        ("""
+        local t = { show = function() print(debug.traceback()) end }
+        t:show()
+        t.show()
+        for _ in t.show do end
+        """, "stack traceback:\n\tscript:1: in function 'show'\n\tscript:2: in main chunk\n\t[C]: ?\nstack traceback:\n\tscript:1: in function 'show'\n\tscript:3: in main chunk\n\t[C]: ?\nstack traceback:\n\tscript:1: in function '(for generator)'\n\tscript:4: in main chunk\n\t[C]: ?")
+    ])
+}
+
+test "a traceback of a deep recursion leaves out the middle" {
+    let first = "\n\tscript:1: in function 'deep'".repeat(11)
+    let last = "\n\tscript:1: in function 'deep'".repeat(8)
+    // 19 calls and the main script and the program: just few enough to show them all.
+    let all = "\n\tscript:1: in function 'deep'".repeat(20)
+    let end = "\n\tscript:1: in main chunk\n\t[C]: ?"
+    let script = "local function deep(n) if n == 1 then print(debug.traceback()) else deep(n - 1) end return n end deep(COUNT)"
+    check_scripts([
+        (script.replace("COUNT", "20"), "stack traceback:$all$end")
+        (script.replace("COUNT", "21"), "stack traceback:$first\n\t...$last$end")
+        (script.replace("COUNT", "300"), "stack traceback:$first\n\t...$last$end")
+    ])
+}
+
+test "xpcall can ask for a traceback of the error" {
+    check_scripts([
+        ("""
+        local function fail() error("oops") end
+        print(xpcall(function() fail() end, debug.traceback))
+        """, "false\tscript:1: oops\nstack traceback:\n\t[C]: in function 'error'\n\tscript:1: in function 'fail'\n\tscript:2: in function <script:2>\n\t[C]: in function 'xpcall'\n\tscript:2: in main chunk\n\t[C]: ?")
+        ("""
+        print(xpcall(function() local x = 1 + {} end, function(m) return debug.traceback(m, 2) end))
+        """, "false\tscript:1: attempt to perform arithmetic on a table value\nstack traceback:\n\tscript:1: in function <script:1>\n\t[C]: in function 'xpcall'\n\tscript:1: in main chunk\n\t[C]: ?")
+    ])
+}
+
+test "an error in the message handler has a message of its own" {
+    check_scripts([
+        ("print(xpcall(function() error('a') end, function() error('b') end))", "false\terror in error handling")
+        ("print(xpcall(error, error))", "false\terror in error handling")
+        ("print(xpcall(function() error('a') end, function() return pcall(error, 'b') end))", "false\tfalse")
+    ])
+}
+
+test "a traceback of a coroutine shows where it waits or failed" {
+    check_scripts([("""
+        local function wait() coroutine.yield() error("oops") end
+        local co = coroutine.create(function() wait() end)
+        print(debug.traceback(co))
+        coroutine.resume(co)
+        print(debug.traceback(co, "waits"))
+        coroutine.resume(co)
+        print(debug.traceback(co, nil), debug.traceback(co, "failed", 1))
+        co = coroutine.create(function() end)
+        coroutine.resume(co)
+        print(debug.traceback(co))
+        """, "stack traceback:\nwaits\nstack traceback:\n\t[C]: in function 'yield'\n\tscript:1: in function 'wait'\n\tscript:2: in function <script:2>\nnil\tfailed\nstack traceback:\n\tscript:1: in function 'wait'\n\tscript:2: in function <script:2>\nstack traceback:")])
+}
+
+test "State.trace remembers where the last error was" {
+    let vm = Vm.new(())
+    let _ = try vm.run("""
+        local function fail() local x = nil; x.y = 1 end
+        fail()
+        """, "=script")
+    let out = std.bytes.Bytes.new()
+    vm.state.push_traceback(vm.state.trace, 0, mut out)
+    assert out.into_str_lossy() == "stack traceback:\n\tscript:1: in function 'fail'\n\tscript:2: in main chunk\n\t[C]: ?"
+}
+
+test "getinfo tells about functions and levels" {
+    check_scripts([
+        ("""
+        local captured = 1
+        local function f(a, b, ...)
+            local i = debug.getinfo(1)
+            print(i.source, i.short_src, i.what, i.currentline, i.linedefined, i.lastlinedefined)
+            print(i.name, i.namewhat, i.nups, i.nparams, i.isvararg, i.func == f)
+            return captured
+        end
+        f()
+        """, "=script\tscript\tLua\t3\t2\t7\nf\tlocal\t2\t2\ttrue\ttrue")
+        ("local i = debug.getinfo(print) print(i.source, i.short_src, i.what, i.currentline, i.linedefined, i.func == print)", "=[C]\t[C]\tC\t-1\t-1\ttrue")
+        ("local i = debug.getinfo(1) print(i.what, i.name, i.namewhat == '', i.linedefined)", "main\tnil\ttrue\t0")
+        ("local i = debug.getinfo(0, 'nf') print(i.name, i.namewhat, i.func == debug.getinfo, i.what)", "getinfo\tfield\ttrue\tnil")
+        ("print(debug.getinfo(3), debug.getinfo(1e300), debug.getinfo(-1))", "nil\tnil\tnil")
+        ("print(debug.getinfo(loadstring('return 1', '@dir/a.lua')).source, debug.getinfo(loadstring('return 1')).source)", "@dir/a.lua\treturn 1")
+        ("""
+        local lines = debug.getinfo(function()
+            local a = 1
+
+            return a
+        end, "L").activelines
+        print(lines[2], lines[3], lines[4], lines[5], lines[6])
+        """, "true\tnil\ttrue\ttrue\tnil")
+        ("debug.getinfo(1, 'x')", "script:1: bad argument #2 to 'getinfo' (invalid option)")
+        ("debug.getinfo({})", "script:1: bad argument #1 to 'getinfo' (function or level expected)")
+        ("""
+        local co = coroutine.create(function(a) local b = 5 coroutine.yield() end)
+        coroutine.resume(co, 1)
+        print(debug.getinfo(co, 0, "n").name, debug.getinfo(co, 1, "l").currentline, debug.getinfo(co, 2))
+        print(debug.getlocal(co, 1, 2))
+        debug.setlocal(co, 1, 2, "new")
+        print(select(2, debug.getlocal(co, 1, 2)))
+        """, "yield\t1\tnil\nb\t5\nnew")
+    ])
+}
+
+test "local variables can be read and changed" {
+    check_scripts([
+        ("""
+        local function f(a, b)
+            do local gone = 1 end
+            local c, shared = 3, 4
+            local function g() return shared end
+            for i = 1, 5 do local name, value = debug.getlocal(1, i) print(name, value == g or value) end
+            print(debug.setlocal(1, 1, "A"), debug.setlocal(1, 4, "S"), debug.setlocal(1, 50, 0))
+            print(a, g())
+        end
+        f(1, 2)
+        """, "a\t1\nb\t2\nc\t3\nshared\t4\ng\ttrue\na\tshared\tnil\nA\tS")
+        ("print(debug.getlocal(1, 0), debug.getlocal(1, -2^63), debug.getlocal(0, 1))", "nil\tnil\tnil")
+        ("debug.getlocal(9, 1)", "script:1: bad argument #1 to 'getlocal' (level out of range)")
+        ("debug.setlocal(1, 1)", "script:1: bad argument #3 to 'setlocal' (value expected)")
+    ])
+}
+
+test "captured variables can be read, changed and shared" {
+    check_scripts([
+        ("""
+        local a, b = 1, 2
+        local function f() return a, b end
+        print(debug.getupvalue(f, 2))
+        print(debug.setupvalue(f, 1, "new"), a, debug.setupvalue(f, 3, 0))
+        print(select("#", debug.getupvalue(f, 3)), select("#", debug.getupvalue(print, 1)))
+        local c = 3
+        local function g() return c end
+        print(debug.upvalueid(f, 1) == debug.upvalueid(f, 1), debug.upvalueid(f, 1) == debug.upvalueid(g, 1))
+        debug.upvaluejoin(g, 1, f, 2)
+        b = "shared"
+        print(g())
+        """, "b\t2\na\tnew\n0\t0\ntrue\tfalse\nshared")
+        ("debug.getupvalue(1, 1)", "script:1: bad argument #1 to 'getupvalue' (function expected, got number)")
+        ("debug.upvaluejoin(print, 1, print, 1)", "script:1: bad argument #2 to 'upvaluejoin' (invalid upvalue index)")
+    ])
+}
+
+test "every type can have a metatable, and functions an environment" {
+    check_scripts([
+        ("""
+        print(debug.setmetatable(1, { __index = function(n, name) return name .. n end }))
+        print((5).x, debug.getmetatable(2) == debug.getmetatable(1))
+        debug.setmetatable(nil, { __call = function() return "called nil" end })
+        print(undefined())
+        debug.setmetatable(1, nil)
+        print(debug.getmetatable(1))
+        """, "true\nx5\ttrue\ncalled nil\nnil")
+        ("print(debug.getmetatable(setmetatable({}, { __metatable = 'locked' })).__metatable)", "locked")
+        ("""
+        local function f() return x end
+        debug.setfenv(f, { x = 5 })
+        print(f(), debug.getfenv(f).x, debug.getfenv(print) == _G, debug.getfenv(1))
+        """, "5\t5\ttrue\tnil")
+        ("debug.setfenv(print, {})", "script:1: 'setfenv' cannot change environment of given object")
+        ("print(type(debug.getregistry()), debug.gethook(), debug.sethook())", "table\tnil")
+        ("debug.sethook(print, 'l')", "script:1: debug hooks are not supported")
+    ])
+}

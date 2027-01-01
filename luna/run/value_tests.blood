@@ -1,0 +1,16 @@
+/// Tests for `value.blood`: how much room values take, and which of them are equal.
+namespace luna
+
+// Registers, tables and constants are full of values, and all code is instructions. If one of these grows, for
+// example because an operand no longer fits, scripts get slower and nothing else would tell.
+test "values and instructions are small" {
+    assert std.mem.size_of<Value>() == 16
+    assert std.mem.size_of<Instruction>() == 8
+}
+
+test "ids of different kinds are different values" {
+    let table: Value = .Table(TableId { index: 7 })
+    assert table == .Table(TableId { index: 7 })
+    assert table != .Table(TableId { index: 8 })
+    assert table != .Text(TextId { index: 7 })
+}

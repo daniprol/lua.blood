@@ -1,0 +1,13 @@
+Lock {
+  deps: [
+    LockedDep {
+      name: "lua"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:b9b85605d1768d39a7ffced8fc28d9d3cd669fc2424bfd6b4b0e1d7f49d33d96"
+      path: "pkg/lua"
+    }
+  ]
+}

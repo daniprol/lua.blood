@@ -1,0 +1,198 @@
+/// Tests for patterns. The expected answers come from `string.find` in real Lua 5.1.
+namespace luna
+
+/// The answer of `string.find` as text: start, end, `<captured text>` and `@captured position`. Positions count
+/// from 1, as in Lua.
+priv fn found(text: [u8], pattern: [u8]) -> str {
+    let captures = Captures.new()
+    try { describe(text, find_pattern(text, pattern, 0, mut captures)?, captures)? } catch { PatternError { message } => message.clone() }
+}
+
+priv fn describe(text: [u8], found: Option<PatternMatch>, captures: Captures) -> str fails { PatternError } {
+    let .Some(whole) = found else { return "nil" }
+    let out = std.bytes.Bytes.new()
+    out.push_str("${whole.start + 1} ${whole.end}")
+    for i in 0..captures.count {
+        match captures.get(i, whole)? {
+            .Text { start, end } => {
+                out.push_str(" <")
+                out.push_bytes(text[start..end])
+                out.push_byte('>')
+            }
+            .Position(position) => out.push_str(" @${position + 1}")
+            .Open(_) => out.push_str(" open")
+        }
+    }
+    out.into_str_lossy()
+}
+
+test "patterns match as in Lua 5.1" {
+    let cases: Vec<(str, str, str)> = [
+        ("hello", "hello", "1 5"),
+        ("hello", "l", "3 3"),
+        ("hello", "xyz", "nil"),
+        ("", "a*", "1 0"),
+        ("abc", "a.c", "1 3"),
+        ("abc", ".", "1 1"),
+        ("a.c", "%.", "2 2"),
+        ("aab", "a*ab", "1 3"),
+        ("aaa", "a-", "1 0"),
+        ("aaa", "a-$$", "1 3"),
+        ("aaab", "a+b", "1 4"),
+        ("b", "a+b", "nil"),
+        ("ac", "ab?c", "1 2"),
+        ("abc", "ab?c", "1 3"),
+        ("[[x]] ]]", "%[%[.-%]%]", "1 5"),
+        ("[[x]] ]]", "%[%[.*%]%]", "1 8"),
+        ("key = value", "(%w+)%s*=%s*(%w+)", "1 11 <key> <value>"),
+        ("2026-12-24", "(%d+)-(%d+)-(%d+)", "1 10 <2026> <12> <24>"),
+        ("abc", "()b()", "2 2 @2 @3"),
+        ("abcd", "((a)(b))c", "1 3 <ab> <a> <b>"),
+        ("abc", "(x*)b", "2 2 <>"),
+        ("  trim  ", "^%s*(.-)%s*$$", "1 8 <trim>"),
+        ("abc", "^b", "nil"),
+        ("abc", "^ab", "1 2"),
+        ("a^b", "a^b", "1 3"),
+        ("a$$b", "a$$b", "1 3"),
+        ("abc", "c$$", "3 3"),
+        ("abc", "b$$", "nil"),
+        ("say \"hi\" 'a'", "([\"'])(.-)%1", "5 8 <\"> <hi>"),
+        ("abab", "(ab)%1", "1 4 <ab>"),
+        ("abac", "(ab)%1", "nil"),
+        ("aa", "()%1", "nil"),
+        ("f(a(b)c)d", "%b()", "2 8"),
+        ("((x)", "%b()", "2 4"),
+        ("|a|b|", "%b||", "1 3"),
+        ("THE (quick) fox", "%f[%a]%a+%f[%A]", "1 3"),
+        ("foo.bar", "%f[%w]%w+$$", "5 7"),
+        ("ab", "%f[%z]", "3 2"),
+        ("x_1", "[%w_]+", "1 3"),
+        ("a-b", "[a-]+", "1 2"),
+        ("a-b", "[-a]+", "1 2"),
+        ("5", "[0-9]", "1 1"),
+        ("b", "[^a]", "1 1"),
+        ("a", "[^a]", "nil"),
+        ("]", "[]]", "1 1"),
+        ("x]", "[^]]", "1 1"),
+        ("a]", "[%]]", "2 2"),
+        ("^", "[x^]", "1 1"),
+        ("%", "[%%]", "1 1"),
+        ("z-", "[%a-z]+", "1 2"),
+        ("m", "[z-a]", "nil"),
+        ("aB3 _\t", "%l%u%d%s%p%c", "1 6"),
+        ("aB3 _\t", "%L%U%D%S%P%C", "nil"),
+        ("0fG", "%x+", "1 2"),
+        ("é", "%a", "nil"),
+        ("é", "%A+", "1 2"),
+        ("a", "%", "malformed pattern (ends with '%')"),
+        ("a", "[a", "malformed pattern (missing ']')"),
+        ("a", "[]", "malformed pattern (missing ']')"),
+        ("a", "[%]", "malformed pattern (missing ']')"),
+        ("a", "[%", "malformed pattern (missing ']')"),
+        ("a", "(a", "unfinished capture"),
+        ("a", "(()a", "unfinished capture"),
+        ("a", "a())", "invalid pattern capture"),
+        ("a", ".)", "invalid pattern capture"),
+        ("a", "%1", "invalid capture index"),
+        ("a", "(a%1)", "invalid capture index"),
+        ("a", "(a)%2", "invalid capture index"),
+        ("a", "%0", "invalid capture index"),
+        ("a", "%f", "missing '[' after '%f' in pattern"),
+        ("a", "%fa", "missing '[' after '%f' in pattern"),
+        ("a", "%b", "unbalanced pattern"),
+        ("a", "%bx", "unbalanced pattern"),
+        ("b", "a%", "nil"),
+        ("b", "a*%", "malformed pattern (ends with '%')"),
+    ]
+    for case in cases { std.r#test.assert_eq("`${case.1}` in `${case.0}`", found(case.0, case.1), case.2) }
+}
+
+test "zero bytes are ordinary bytes" {
+    assert found(b"a\0b", b"\0") == "2 2"
+    assert found(b"a\0b", b"[\0]b") == "2 3"
+    assert found(b"a\0b", "%z") == "2 2"
+    assert found(b"x\0y\x01", b"%b\0\x01") == "2 4"
+}
+
+test "%g is a visible byte" { assert found(" \t!", "%g") == "3 3" }
+
+test "a pattern can have 32 captures" {
+    assert found("", "()".repeat(32)).starts_with("1 0 @1")
+    assert found("", "()".repeat(33)) == "too many captures"
+}
+
+test "too many choices at the same time are an error" {
+    let text = "a".repeat(400)
+    assert found(text, "a?".repeat(199)) == "1 199"
+    assert found(text, "a?".repeat(200)) == "pattern too complex"
+}
+
+test "repeats don't go deeper with longer texts" {
+    let text = "a".repeat(1_000_000)
+    assert found(text, ".*") == "1 1000000"
+    assert found(text, ".-$$") == "1 1000000"
+    assert found(text, "(a+)$$").len() == 1_000_012
+}
+
+test "a script sees what is wrong with a capture only when it uses it" {
+    let captures = Captures.new()
+    let .Some(whole) = find_pattern("abc", "(b", 0, mut captures)? else { return }
+    assert whole == PatternMatch { start: 1, end: 2 }
+    assert (try captures.get(0, whole)).is_err()
+    assert find_pattern("abc", "b", 0, mut captures)? is .Some(_)
+    assert captures.value_count() == 1
+    assert captures.get(0, whole)? == .Text { start: 1, end: 2 }
+    assert (try captures.get(1, whole)).is_err()
+}
+
+test "find_next finds one match after the other" {
+    let text = "one, two"
+    let captures = Captures.new()
+    let words: Vec<(u64, u64)> = []
+    let position: u64 = 0
+    while find_next(text, "%a+", position, mut captures)? is .Some(word) {
+        words.push((word.start, word.end))
+        position = word.end
+    }
+    assert words == [(0, 3), (5, 8)]
+    // Here `^` is a byte, as in `gmatch`.
+    assert find_next("a^a", "^a", 0, mut captures)? == .Some(PatternMatch { start: 1, end: 3 })
+    assert find_next("a", "a", 9, mut captures)? is .None
+}
+
+test "find_plain takes every byte as it is" {
+    assert find_plain("a.b.c", ".", 0) == .Some(1)
+    assert find_plain("a.b.c", ".", 2) == .Some(3)
+    assert find_plain("abc", "bc", 0) == .Some(1)
+    assert find_plain("abc", "bd", 0) is .None
+    assert find_plain("abc", "", 3) == .Some(3)
+    assert find_plain("abc", "", 4) is .None
+    assert find_plain("abc", "abcd", 0) is .None
+}
+
+test "only some bytes make a pattern" {
+    assert !has_pattern_characters("name) = ]\n")
+    for byte in b"^$*+?.([%-" { assert has_pattern_characters([byte]) }
+}
+
+test "matching allocates nothing" {
+    let captures = Captures.new()
+    let before = std.perf.heap_allocs()
+    for start in 0..12 { let _ = find_pattern("key = value;", "(%w+)%s*=%s*([%w_]-);", start, mut captures)? }
+    assert std.perf.heap_allocs() == before
+}
+
+test "no pattern can stop the program" {
+    verify.property(seed: 3, trials: 3000) { mut t =>
+        let signs = b"ab(a)%%[]^$.*+-?bf12 \0"
+        let pattern: Vec<u8> = []
+        for _ in 0..t.pick(14) { pattern.push(signs[t.pick(signs.len())]) }
+        let text: Vec<u8> = []
+        for _ in 0..t.pick(12) { text.push(signs[t.pick(signs.len())]) }
+        let captures = Captures.new()
+        match (try find_pattern(text, pattern, 0, mut captures)) {
+            .Ok(.Some(found)) => found.start <= found.end && found.end <= text.len()
+            .Ok(.None) | .Err(_) => true
+        }
+    }
+}

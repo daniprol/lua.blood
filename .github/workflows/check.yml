@@ -1,0 +1,30 @@
+name: check
+
+on: [pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new push to a pull request replaces the old one.
+  group: check-${{ github.head_ref || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          tools/install_blood.sh
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check
+        run: tools/check.sh
+      - name: Lua's own tests and libraries
+        run: compat/run.sh

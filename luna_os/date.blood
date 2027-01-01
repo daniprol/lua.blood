@@ -1,0 +1,155 @@
+/// Calendar dates for `os.date` and `os.time`. No clock here, only counting.
+///
+///     1577880000 seconds since 1970    <->    2020-01-01 12:00:00, a Wednesday, day 0 of the year
+namespace luna_os
+
+priv const DAY: i64 = 86_400
+
+priv struct Moment {
+    year: i64, month: i64, day: i64
+    hour: i64, minute: i64, second: i64
+    /// 0 is Sunday.
+    weekday: i64
+    /// 0 is the first of January.
+    day_of_year: i64
+    zone: Zone
+}
+
+@derive(Copy, Eq)
+priv enum Zone {
+    Utc
+    /// `offset` is how many seconds it's ahead of UTC.
+    Local { offset: i64, is_summer_time: bool }
+}
+
+priv fn Zone.offset(zone: Zone) -> i64 { if zone is .Local { offset, .. } { offset } else { 0 } }
+
+pub fn Moment.at(seconds: i64, zone: Zone) -> Moment {
+    let local = seconds + zone.offset()
+    let days = std.i64.div_floor(local, DAY)
+    let rest = local - days * DAY
+    let date = std.time.civil_from_days(days)
+    let year = date.year.to_i64()
+    Moment {
+        year, month: date.month.to_i64(), day: date.day.to_i64()
+        hour: rest / 3600, minute: rest / 60 % 60, second: rest % 60
+        // 1970 began on a Thursday, which is day 4.
+        weekday: days + 4 - std.i64.div_floor(days + 4, 7) * 7
+        day_of_year: days - days_until(year, 1), zone
+    }
+}
+
+/// Seconds from 1970 to the start of a day. Months and days may be out of range, as `os.time` allows: month 14
+/// is February of the next year, and day 0 the last day of the month before.
+priv fn seconds_of(year: i64, month: i64, day: i64) -> i64 {
+    let years = std.i64.div_floor(month - 1, 12)
+    let far = std.num.clamp(year + years, -9999, 9999)
+    (days_until(far, month - years * 12) + std.num.clamp(day, -10_000_000, 10_000_000) - 1) * DAY
+}
+
+/// Days from 1970 to the first day of a month.
+priv fn days_until(year: i64, month: i64) -> i64 {
+    // Count years from March: then the leap day is the last day of a year, and doesn't shift any month.
+    let shifted = if month <= 2 { year - 1 } else { year }
+    let months = if month <= 2 { month + 9 } else { month - 3 }
+    let leap_days = std.i64.div_floor(shifted, 4) - std.i64.div_floor(shifted, 100) + std.i64.div_floor(shifted, 400)
+    // From March on, months have 31 30 31 30 31 31 30 31 30 31 31 days. This formula adds them up.
+    let days_of_months = (153 * months + 2) / 5
+    // 719468 days lie between the first of March in year 0 and 1970.
+    shifted * 365 + leap_days + days_of_months - 719_468
+}
+
+priv const DAYS: [str; 7] = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+priv const MONTHS: [str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"
+]
+
+/// Replaces `%Y`, `%m` and so on, as the function `strftime` of C does.
+priv fn format_moment(format: [u8], moment: Moment) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < format.len() {
+        if format[i] != '%' || i + 1 == format.len() { out.push_byte(format[i]); i += 1; continue }
+        // A letter that doesn't exist stays as it is.
+        if !push_part(mut out, format[i + 1], moment) { out.push_bytes(format[i..i + 2]) }
+        i += 2
+    }
+    out
+}
+
+/// What one letter stands for. Some are short for several others.
+priv fn push_part(mut out: std.bytes.Bytes, letter: u8, m: Moment) -> bool {
+    let whole: str = match letter {
+        'c' => "%a %b %e %H:%M:%S %Y"
+        'D' | 'x' => "%m/%d/%y"
+        'F' => "%Y-%m-%d"
+        'r' => "%I:%M:%S %p"
+        'R' => "%H:%M"
+        'T' | 'X' => "%H:%M:%S"
+        _ => ""
+    }
+    if whole != "" { out.push_bytes(format_moment(whole, m)); return true }
+    let hour = if m.hour % 12 == 0 { 12 } else { m.hour % 12 }
+    match letter {
+        'a' => out.push_str(DAYS[m.weekday.to_u64()][0..3])
+        'A' => out.push_str(DAYS[m.weekday.to_u64()])
+        'b' | 'h' => out.push_str(MONTHS[(m.month - 1).to_u64()][0..3])
+        'B' => out.push_str(MONTHS[(m.month - 1).to_u64()])
+        'C' => push_digits(mut out, std.i64.div_floor(m.year, 100), 2, '0')
+        'd' => push_digits(mut out, m.day, 2, '0')
+        'e' => push_digits(mut out, m.day, 2, ' ')
+        'G' => push_digits(mut out, iso_week(m).0, 4, '0')
+        'g' => push_digits(mut out, iso_week(m).0 % 100, 2, '0')
+        'H' => push_digits(mut out, m.hour, 2, '0')
+        'I' => push_digits(mut out, hour, 2, '0')
+        'j' => push_digits(mut out, m.day_of_year + 1, 3, '0')
+        'k' => push_digits(mut out, m.hour, 2, ' ')
+        'l' => push_digits(mut out, hour, 2, ' ')
+        'm' => push_digits(mut out, m.month, 2, '0')
+        'M' => push_digits(mut out, m.minute, 2, '0')
+        'n' => out.push_byte('\n')
+        'p' => out.push_str(if m.hour < 12 { "AM" } else { "PM" })
+        'P' => out.push_str(if m.hour < 12 { "am" } else { "pm" })
+        's' => out.push_i64(seconds_of(m.year, m.month, m.day) + m.hour * 3600 + m.minute * 60 + m.second - m.zone.offset())
+        'S' => push_digits(mut out, m.second, 2, '0')
+        't' => out.push_byte('\t')
+        'u' => push_digits(mut out, if m.weekday == 0 { 7 } else { m.weekday }, 1, '0')
+        // Weeks of the year: `U` starts them on Sunday and `W` on Monday.
+        'U' => push_digits(mut out, (m.day_of_year + 7 - m.weekday) / 7, 2, '0')
+        'V' => push_digits(mut out, iso_week(m).1, 2, '0')
+        'w' => push_digits(mut out, m.weekday, 1, '0')
+        'W' => push_digits(mut out, (m.day_of_year + 7 - (m.weekday + 6) % 7) / 7, 2, '0')
+        'y' => push_digits(mut out, m.year % 100, 2, '0')
+        'Y' => out.push_i64(m.year)
+        'z' => push_offset(mut out, m.zone.offset())
+        // Blood doesn't know the names of time zones, only their distance from UTC.
+        'Z' => {
+            if m.zone == .Utc { out.push_str("GMT") }
+            else if m.zone.offset() == 0 { out.push_str("UTC") }
+            else { push_offset(mut out, m.zone.offset()) }
+        }
+        '%' => out.push_byte('%')
+        _ => return false
+    }
+    true
+}
+
+priv fn push_digits(mut out: std.bytes.Bytes, n: i64, width: u64, filler: u8) {
+    let digits = "${std.num.max(n, -n)}"
+    for _ in digits.len()..width { out.push_byte(filler) }
+    out.push_str(digits)
+}
+
+/// `+0130` for an hour and a half ahead of UTC.
+priv fn push_offset(mut out: std.bytes.Bytes, offset: i64) {
+    let minutes = std.num.max(offset, -offset) / 60
+    out.push_byte(if offset < 0 { '-' } else { '+' })
+    push_digits(mut out, minutes / 60 * 100 + minutes % 60, 4, '0')
+}
+
+/// The year and the week, counted so that each week belongs to the year that has its Thursday.
+priv fn iso_week(m: Moment) -> (i64, i64) {
+    let from_monday = (m.weekday + 6) % 7
+    let thursday = Moment.at((days_until(m.year, 1) + m.day_of_year - from_monday + 3) * DAY, .Utc)
+    (thursday.year, thursday.day_of_year / 7 + 1)
+}

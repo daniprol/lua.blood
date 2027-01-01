@@ -1,0 +1,8 @@
+/// Runs a script with `pkg/lua`, the Lua interpreter that comes with Blood, to compare it with luna. It isn't
+/// part of the workspace, so that nobody who only wants luna has to fetch it.
+Package {
+    name: "bench-pkg-lua"
+    entry: "bench_pkg_lua.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [Dep { name: "lua", source: .Blood }]
+}

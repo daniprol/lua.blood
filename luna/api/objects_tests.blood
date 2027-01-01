@@ -1,0 +1,146 @@
+/// Tests for objects with methods and for pins. Nothing may be freed while it's still needed.
+namespace luna
+
+@derive(Copy)
+struct Orc { hp: f64 }
+struct Cave { orcs: Vec<Orc> = [], orc: u32 = 0, on_hit: Option<Pin> = Option.None }
+
+fn spawn_orc(mut vm: Vm<Cave>) -> Result<(), Error> {
+    try {
+        let hp: Option<f64> = vm.arg(1)?
+        vm.world.orcs.push(Orc { hp: hp ?? 100.0 })
+        let id = (vm.world.orcs.len() - 1).to_u32()
+        vm.give(Object { kind: vm.world.orc, id })?
+    }
+}
+
+fn new_cave() -> Vm<Cave> {
+    let vm = Vm.new(Cave {})
+    let orc = vm.new_kind("Orc")
+    vm.world.orc = orc
+    vm.register("spawn", spawn_orc)
+    vm.method(orc, "hurt") { mut vm => try {
+        let id = vm.this()?
+        vm.world.orcs[id].hp -= vm.arg(2)?
+        if vm.world.on_hit is .Some(pin) { let _: () = vm.call_value(vm.pinned(pin), vm.world.orcs[id].hp)? }
+        vm.give(vm.world.orcs[id].hp)?
+    } }
+    vm.method(orc, "attack") { mut vm => try {
+        let (me, other) = (vm.this()?, vm.object_arg(2, vm.world.orc)?)
+        vm.world.orcs[other].hp -= vm.world.orcs[me].hp / 10.0
+    } }
+    vm.method(orc, "__tostring") { mut vm => try {
+        let id = vm.this()?
+        vm.give("Orc with ${vm.world.orcs[id].hp.to_u64()} hp")?
+    } }
+    vm.method(orc, "__lt") { mut vm => try {
+        let (a, b) = (vm.this()?, vm.object_arg(2, vm.world.orc)?)
+        vm.give(vm.world.orcs[a].hp < vm.world.orcs[b].hp)?
+    } }
+    vm.register("on_hit") { mut vm => try {
+        let function: Value = vm.arg(1)?
+        vm.world.on_hit = .Some(vm.pin(function))
+    } }
+    vm
+}
+
+// With the `debug` library a script gets at things that others never see.
+test "a script can't take away what the program needs" {
+    let vm = new_cave()
+    let scripts: Vec<str> = [
+        // The function in the pin has to survive this.
+        "on_hit(function(hp) seen = hp end) for k in pairs(debug.getregistry()) do debug.getregistry()[k] = nil end collectgarbage()"
+        "spawn(50):hurt(10) assert(seen == 40)"
+        // Without a metatable, an orc has no name and no methods any more.
+        "a = spawn(50) debug.setmetatable(a, nil) local ok, problem = pcall(function() a:hurt(1) end) assert(not ok and problem:find('userdata'))"
+        "a = spawn(50) local ok, problem = pcall(hurt or tostring) assert(not ok)"
+    ]
+    for script in scripts {
+        vm.run(script, script)?
+        assert vm.state.audit() == 0
+    }
+    // The program can go on too.
+    vm.method(vm.world.orc, "shout") { mut vm => try { vm.give("Argh!")? } }
+}
+
+test "objects have methods and operators" {
+    let vm = new_cave()
+    vm.run("
+        a, b = spawn(), spawn(50)
+        left = a:hurt(30)
+        a:attack(b)
+        text = tostring(b)
+        assert(b < a and a == a and a ~= b and type(a) == 'userdata')
+        local by_orc = { [a] = 'first' }
+        assert(by_orc[a] == 'first' and by_orc[b] == nil)
+        missing = a.fly
+    ", "cave.lua")?
+    let (left, text): (f64, str) = (vm.global("left")?, vm.global("text")?)
+    assert left == 70.0 && text == "Orc with 43 hp"
+}
+
+test "a method checks what it's called on" {
+    let vm = new_cave()
+    let other = vm.new_kind("Door")
+    vm.set_global("door", Object { kind: other, id: 0 })?
+    let cases: Vec<(str, str)> = [
+        ("local o = spawn() o.hurt('hello', 5)", "cave.lua:1: bad argument #1 to 'hurt' (Orc expected, got string)")
+        ("local o = spawn() o.hurt(door, 5)", "cave.lua:1: bad argument #1 to 'hurt' (Orc expected, got Door)")
+        ("local o = spawn() o:hurt('a lot')", "cave.lua:1: bad argument #1 to 'hurt' (number expected, got string)")
+        ("local o = spawn() o:attack()", "cave.lua:1: bad argument #1 to 'attack' (Orc expected, got no value)")
+        ("local o = spawn() o:fly()", "cave.lua:1: attempt to call method 'fly' (a nil value)")
+        ("door:hurt(1)", "cave.lua:1: attempt to call method 'hurt' (a nil value)")
+    ]
+    for case in cases {
+        let result = try vm.run(case.0, "cave.lua")
+        std.r#test.assert_eq(case.0, message_of(mut vm, move result), case.1)
+    }
+}
+
+test "a pin keeps a value until it's given back" {
+    let vm = Vm.new(())
+    vm.state.collect_always()
+    vm.state.heap.collect_at = 0
+    let main = vm.load("return { name = 'kept' }", "a.lua")?
+    let table: Value = vm.call_value(main, ())?
+    let pin = vm.pin(table)
+    vm.run("local t = {} for i = 1, 100 do t[i] = { i } end", "b.lua")?
+    let .Table(id) = vm.pinned(pin) else { std.r#test.fail_msg("it's gone"); return }
+    assert vm.state.heap.tables.marks[id.index] != .Free
+    let name: str = read_field(vm.pinned(pin), vm.state.heap, "name")?
+    assert name == "kept"
+    vm.unpin(pin)
+    assert vm.pinned(pin).is_nil()
+    vm.run("local t = {} for i = 1, 100 do t[i] = i end", "c.lua")?
+    // Its place may be used again, but not by a table with that name in it.
+    let gone: Result<str, Wrong> = try read_field(.Table(id), vm.state.heap, "name")
+    assert gone.is_err()
+    let next = vm.pin(.Number(1.0))
+    assert next != pin && vm.pinned(pin).is_nil()
+}
+
+test "everything works while garbage is collected at every opportunity" {
+    let vm = new_cave()
+    vm.state.collect_always()
+    vm.state.heap.collect_at = 0
+    vm.register("list") { mut vm => try {
+        // Many new objects at once, with a call of the script in between.
+        let (letters, more): (Vec<str>, Vec<str>) = (["a", "b", "c"], ["d", "e"])
+        vm.give((letters, "text", (1.0f64, "x")))?
+        let text: str = vm.call("join", (more, "f"))?
+        vm.give(text)?
+    } }
+    vm.run("
+        local hits = {}
+        on_hit(function(hp) hits[#hits + 1] = { 'hp ' .. hp } end)
+        function join(list, s) local t = {} for i = 1, 20 do t = { t, 'x' .. i } end return list[1] .. list[2] .. s end
+        for i = 1, 20 do local orc = spawn(i) orc:hurt(1) end
+        assert(#hits == 20 and hits[20][1] == 'hp 19')
+        local a, b, c, d = list()
+        result = a[1] .. a[2] .. a[3] .. b .. c[1] .. c[2] .. d
+    ", "cave.lua")?
+    let result: str = vm.global("result")?
+    std.r#test.assert_eq("result", result, "abctext1xdef")
+    vm.state.collect()
+    assert vm.state.audit() == 0
+}

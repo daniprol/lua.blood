@@ -1,0 +1,112 @@
+/// Which functions are running, and how a traceback shows them:
+///
+///     stack traceback:
+///             [C]: in function 'error'             level 0: written in Blood, real Lua would say C
+///             game.lua:3: in function 'attack'     level 1: called error, in line 3
+///             game.lua:9: in main chunk            level 2: called attack
+///             [C]: ?                               level 3: the program around it
+///
+/// A running call has a `Frame`, with one exception. Functions of the library do their work and return, so
+/// they have none. But while one runs, the function that called it still has it in a register, and that is
+/// where `find_levels` gets them from.
+///
+/// A function doesn't know its own name either. What a traceback shows is what the caller called it, which
+/// the instruction of the call tells; see `find_name`.
+namespace luna
+
+/// One function that is running.
+@derive(Copy)
+pub struct Level {
+    /// `.Function` for a Lua function, `.Native` for one that is written in Blood. Or nil: that is Blood too,
+    /// but which one isn't known.
+    pub function: Value
+    /// For a Lua function: the number of its next instruction, and of its frame.
+    pub next: u32 = 0
+    pub frame: u32 = 0
+}
+
+/// A traceback shows the first and the last few levels, and `...` for the many that a deep recursion has
+/// in between.
+priv const FIRST_LEVELS: u64 = 12
+priv const LAST_LEVELS: u64 = 10
+/// If there are fewer than this, it shows them all.
+pub const LEVELS_IN_TRACEBACK: u64 = FIRST_LEVELS + LAST_LEVELS + 2
+
+/// Lists the levels of a thread, innermost first. After `wanted` levels it skips to the last few, so that this
+/// stays fast in a deep recursion. `running` is the library function that runs now, or nil.
+pub fn find_levels(
+    thread: Thread, running: Value, heap: Heap, prototypes: Pool<Prototype>, wanted: u64, mut levels: Vec<Level>
+) {
+    if !running.is_nil() { levels.push(Level { function: running }) }
+    let count = thread.frames.len()
+    let i = count
+    while i > 0 {
+        if levels.len() >= wanted && i > LAST_LEVELS { i = LAST_LEVELS }
+        i -= 1
+        let frame = thread.frames[i]
+        if frame.kind != .Script {
+            // `pcall`, or a function such as `sort` that waits for the one above.
+            levels.push(Level { function: if i == 0 { .Nil } else { called_native(thread, i - 1, heap, prototypes) } })
+            continue
+        }
+        let called = called_native(thread, i, heap, prototypes)
+        let has_own_level = if i + 1 == count { called == running } else { thread.frames[i + 1].kind != .Script }
+        if !called.is_nil() && !has_own_level { levels.push(Level { function: called }) }
+        levels.push(Level { function: .Function(frame.function), next: frame.next, frame: i.to_u32() })
+    }
+}
+
+/// The function written in Blood that frame `i` is calling, or nil.
+priv fn called_native(thread: Thread, i: u64, heap: Heap, prototypes: Pool<Prototype>) -> Value {
+    let frame = thread.frames[i]
+    if frame.kind != .Script || frame.next == 0 { return .Nil }
+    let prototype = prototypes.items[heap.functions.items[frame.function.index].prototype.index]
+    let register: u16 = match prototype.code[frame.next - 1] {
+        .Call { function, .. } | .TailCall { function, .. } => function
+        .ForCall { base, .. } => base + 3
+        _ => return .Nil
+    }
+    let value = thread.stack[frame.base.to_u64() + register.to_u64()]
+    if value is .Native(_) { value } else { .Nil }
+}
+
+/// What the caller of level `i` called it.
+pub fn State.name_of_level(state: State, levels: [Level], i: u64) -> Option<Name> {
+    if i + 1 >= levels.len() { return .None }
+    let .Function(caller) = levels[i + 1].function else { return .None }
+    let at = std.num.max(levels[i + 1].next, 1) - 1
+    let prototype = state.prototype_of(caller)
+    match prototype.code[at] {
+        .Call { function, .. } | .TailCall { function, .. } => find_name(prototype, at, function, state.heap)
+        .ForCall { .. } => .Some(Name { kind: "local", text: "(for generator)" })
+        // A metamethod. The script didn't call that by a name.
+        _ => .None
+    }
+}
+
+/// Writes a traceback that starts with level `from`.
+pub fn State.push_traceback(state: State, levels: [Level], from: u64, mut out: std.bytes.Bytes) {
+    out.push_str("stack traceback:")
+    let count = levels.len()
+    let i = from
+    while i < count {
+        if i >= FIRST_LEVELS && count >= LEVELS_IN_TRACEBACK && i < count - LAST_LEVELS {
+            out.push_str("\n\t...")
+            i = count - LAST_LEVELS
+        }
+        out.push_str("\n\t${state.describe_level(levels, i)}")
+        i += 1
+    }
+}
+
+/// `game.lua:3: in function 'attack'`
+priv fn State.describe_level(state: State, levels: [Level], i: u64) -> str {
+    let name = state.name_of_level(levels, i)
+    let .Function(id) = levels[i].function else {
+        return if name is .Some(n) { "[C]: in function '${n.text}'" } else { "[C]: ?" }
+    }
+    let place = state.place_of(id, levels[i].next)
+    if name is .Some(n) { return "$place: in function '${n.text}'" }
+    let prototype = state.prototype_of(id)
+    if prototype.line == 0 { "$place: in main chunk" } else { "$place: in function <${prototype.chunk}:${prototype.line}>" }
+}

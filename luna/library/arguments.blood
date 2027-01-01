@@ -1,0 +1,145 @@
+/// What a function of the library uses to read its arguments and to give its results.
+///
+///     // math.max for two numbers
+///     let (a, b) = (state.number(1)?, state.number(2)?)
+///     state.give(.Number(if a > b { a } else { b }))
+///
+/// A missing or wrong argument is an error with Lua's own words:
+///
+///     bad argument #2 to 'max' (number expected, got nil)
+namespace luna
+
+// ---- Arguments, counted from 1 ----
+
+pub fn State.argument_count(state: State) -> u64 { state.call.count.to_u64() }
+
+/// Argument `i`, or nil if there is none.
+@inline
+pub fn State.argument(state: State, i: u64) -> Value {
+    if i <= state.call.count.to_u64() { state.thread.stack[state.call.first.to_u64() + i - 1] } else { .Nil }
+}
+
+/// Changes argument `i`, which must exist. That keeps a new value safe from the garbage collector while the
+/// function runs.
+pub fn State.set_argument(mut state: State, i: u64, value: Value) {
+    let at = state.call.first.to_u64() + i - 1
+    state.thread.stack[at] = value
+}
+
+/// Fails unless argument `i` was given. It may be nil.
+pub fn State.any(mut state: State, i: u64) -> Value fails { Error } {
+    if i > state.argument_count() { fail state.argument_error(i, "value expected") }
+    state.argument(i)
+}
+
+/// A number, or a text that looks like one.
+@inline
+pub fn State.number(mut state: State, i: u64) -> f64 fails { Error } {
+    if state.argument(i) is .Number(n) { return n }
+    let .Some(n) = state.to_number(state.argument(i)) else { fail state.wrong_type(i, "number") }
+    n
+}
+
+/// A number without its fraction, as C would convert it. It never traps: huge numbers give the nearest
+/// `i64`, and NaN gives 0.
+pub fn State.integer(mut state: State, i: u64) -> i64 fails { Error } { state.number(i)?.to_i64() }
+
+/// The same, with a value to use if the argument is missing or nil.
+pub fn State.integer_or(mut state: State, i: u64, fallback: i64) -> i64 fails { Error } {
+    if state.argument(i).is_nil() { fallback } else { state.integer(i)? }
+}
+
+/// A text. Numbers are turned into one.
+@inline
+pub fn State.text(mut state: State, i: u64) -> TextId fails { Error } {
+    if state.argument(i) is .Text(id) { return id }
+    state.text_of_number(i)?
+}
+
+/// The new text replaces the argument, so that the garbage collector sees it.
+@inline(never)
+priv fn State.text_of_number(mut state: State, i: u64) -> TextId fails { Error } {
+    match state.argument(i) {
+        .Number(n) => {
+            let bytes = std.bytes.Bytes.new()
+            push_number(mut bytes, n)
+            let id = state.heap.text(bytes)
+            state.set_argument(i, .Text(id))
+            id
+        }
+        _ => fail state.wrong_type(i, "string")
+    }
+}
+
+pub fn State.table(mut state: State, i: u64) -> TableId fails { Error } {
+    let .Table(id) = state.argument(i) else { fail state.wrong_type(i, "table") }
+    id
+}
+
+/// A function of either kind.
+pub fn State.function(mut state: State, i: u64) -> Value fails { Error } {
+    let value = state.argument(i)
+    if !(value is .Function(_) | .Native(_)) { fail state.wrong_type(i, "function") }
+    value
+}
+
+// ---- Results ----
+
+/// Hands a result to the script. Calling this twice gives two results.
+@inline
+pub fn State.give(mut state: State, value: Value) { state.results.push(value) }
+
+pub fn State.give_text(mut state: State, bytes: [u8]) {
+    // Whoever made these bytes has done about as much work as they are long.
+    state.count_work(bytes.len())
+    let value = state.heap.text_value(bytes)
+    state.results.push(value)
+}
+
+pub fn State.give_number(mut state: State, n: f64) { state.results.push(.Number(n)) }
+
+// ---- Errors ----
+
+@cold
+pub fn State.wrong_type(mut state: State, i: u64, expected: str) -> Error {
+    let got = if i > state.argument_count() { "no value" } else { state.argument(i).type_name() }
+    state.argument_error(i, "$expected expected, got $got")
+}
+
+@cold
+pub fn State.argument_error(mut state: State, i: u64, problem: str) -> Error {
+    let name = state.function_name()
+    if !state.thread.frames.is_empty() { state.count_work(state.thread.frame().next.to_u64()) }
+    if state.is_method_call() {
+        // In `text:rep("x")` the script doesn't count `text` as an argument.
+        if i == 1 { return state.error("calling '$name' on bad self ($problem)") }
+        return state.error("bad argument #${i - 1} to '$name' ($problem)")
+    }
+    state.error("bad argument #$i to '$name' ($problem)")
+}
+
+/// The name of the function that runs, such as `insert`.
+pub fn State.function_name(state: State) -> str {
+    let name = state.heap.natives.items[state.call.native.index].name
+    state.heap.text_str(name)
+}
+
+/// Whether the script called the function that runs with a colon.
+priv fn State.is_method_call(state: State) -> bool {
+    let .Some(function) = state.register_of_call() else { return false }
+    let frame = state.thread.frame()
+    name_of(state.prototype_of(frame.function), frame.next - 1, function, state.heap) is .Some(name) && name.starts_with("method")
+}
+
+/// The register where the script has the function that runs. `.None` if the script didn't call it itself, but `pcall`
+/// or a metatable did.
+pub fn State.register_of_call(state: State) -> Option<u16> {
+    if state.thread.frames.is_empty() { return .None }
+    let frame = state.thread.frame()
+    if frame.kind != .Script || frame.next == 0 { return .None }
+    let function: u16 = match state.prototype_of(frame.function).code[frame.next - 1] {
+        .Call { function, .. } | .TailCall { function, .. } => function
+        _ => return .None
+    }
+    if state.call.first.to_u64() == frame.base.to_u64() + function.to_u64() + 1 { .Some(function) } else { .None }
+}

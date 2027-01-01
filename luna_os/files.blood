@@ -1,0 +1,180 @@
+/// The files that scripts have open, and reading and writing them for `io`.
+///
+/// Blood treats an open file, an `Fd`, as something that must be closed exactly once, and checks that when it
+/// compiles. But here the script decides when a file is closed, and it does so while it runs. So one place owns all
+/// open files, the service `Files`, and everyone else only has their numbers. A program makes that place, and when it's
+/// done with it, whatever is still open gets closed:
+///
+///     provide { luna_os.Files.Live } { vm.run_with(source, "main.lua") { mut vm => luna_os.answer(mut vm) }? }
+///
+/// A `luna.Stream` has the buffers. The functions at the end of this file fill them from the file, and empty them
+/// into it.
+///
+/// A file that a script forgets to close is closed after the next garbage collection; see `close_lost_files`.
+/// What was written to any file is saved at the end of each run.
+namespace luna_os
+
+/// Each operation takes the number that `open` has answered. With the number of a file that is closed it fails.
+pub service Files {
+    fn open(path: str, how: std.sys.OpenHow) -> OpenedFile fails { std.sys.IoError }
+    /// Adds up to `most` bytes from `position` on to `bytes`, and answers how many. 0 is the end.
+    fn read_at(number: u32, position: u64, most: u64, mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError }
+    /// The same for something without positions, such as a pipe. It gives what is there, and waits if that is nothing.
+    fn read_next(number: u32, mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError }
+    fn write_at(number: u32, position: u64, bytes: [u8]) fails { std.sys.IoError }
+    /// For something without positions, and for files where the system finds the end.
+    fn write_next(number: u32, bytes: [u8]) fails { std.sys.IoError }
+    fn size(number: u32) -> u64 fails { std.sys.IoError }
+    fn close(number: u32) fails { std.sys.IoError }
+}
+
+@derive(Copy)
+pub struct OpenedFile {
+    pub number: u32
+    /// It has a size and positions, unlike a terminal or a pipe.
+    pub is_regular: bool
+}
+
+/// `linear` means that Blood refuses a program that loses it without closing the files.
+priv linear struct OpenFiles {
+    /// The number of a file is its place here. Places of closed files stay empty.
+    list: Vec<Option<std.os.Fd>>
+}
+
+/// The files of the computer. Reading from a pipe can take long, and nobody else can use these files meanwhile. So
+/// a program with scripts in several threads makes one of these for each.
+pub layer Files.Live: Files needs { std.sys.Fs } {
+    // A `Mutex` is how a layer can have something that changes.
+    let files: std.sync.Shared<std.sync.Mutex<OpenFiles>> = std.sync.Shared.new_mutex<OpenFiles>(no_files())
+    defer close_all(move files)
+
+    fn open(path: str, how: std.sys.OpenHow) -> OpenedFile fails { std.sys.IoError } {
+        let file = std.sys.Fs.open(path, how)?
+        let status = try std.sys.Fs.stat_fd(file)
+        let number = files.with_mutex() { mut files => files.add(move file) }
+        OpenedFile { number, is_regular: status is .Ok(s) && s.kind == .File }
+    }
+    fn read_at(number: u32, position: u64, most: u64, mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let count: Result<u64, std.sys.IoError> = files.with_mutex() { mut files =>
+            try std.sys.Fs.read_at(files.get(number)?, position, most, mut bytes)
+        }
+        count?
+    }
+    fn read_next(number: u32, mut bytes: std.bytes.Bytes) -> u64 fails { std.sys.IoError } {
+        let count: Result<u64, std.sys.IoError> = files.with_mutex() { mut files =>
+            try std.sys.Fs.read_some(files.get(number)?, mut bytes)
+        }
+        count?
+    }
+    fn write_at(number: u32, position: u64, bytes: [u8]) fails { std.sys.IoError } {
+        let count: Result<u64, std.sys.IoError> = files.with_mutex() { mut files =>
+            try std.sys.Fs.write_at(files.get(number)?, position, bytes)
+        }
+        let _ = count?
+    }
+    fn write_next(number: u32, bytes: [u8]) fails { std.sys.IoError } {
+        let done: Result<(), std.sys.IoError> = files.with_mutex() { mut files =>
+            try std.sys.Fs.write_all(files.get(number)?, bytes)
+        }
+        done?
+    }
+    fn size(number: u32) -> u64 fails { std.sys.IoError } {
+        let size: Result<u64, std.sys.IoError> = files.with_mutex() { mut files =>
+            try std.sys.Fs.size(files.get(number)?)
+        }
+        size?
+    }
+    fn close(number: u32) fails { std.sys.IoError } {
+        let file = files.with_mutex() { mut files => files.list[number].take() }
+        if move file is .Some(file) { std.sys.Fs.close(move file)? }
+    }
+}
+
+/// The first three places stay empty. These numbers stand for the standard input, output and error output, which belong
+/// to the program.
+priv fn no_files() -> OpenFiles {
+    let list: Vec<Option<std.os.Fd>> = Vec.new_linear<Option<std.os.Fd>>()
+    for _ in 0..=luna.STDERR { list.push_linear(.None) }
+    OpenFiles { list: move list }
+}
+
+priv fn OpenFiles.add(mut files: OpenFiles, move file: std.os.Fd) -> u32 {
+    files.list.push_linear(.Some(move file))
+    (files.list.len_linear() - 1).to_u32()
+}
+
+priv fn OpenFiles.get(files: OpenFiles, number: u32) -> view std.os.Fd from { files } fails { std.sys.IoError } {
+    files.list[number].view_of() ?? fail std.sys.io_of(std.os.EBADF, "")
+}
+
+priv fn close_all(move files: std.sync.Shared<std.sync.Mutex<OpenFiles>>) needs { std.sys.Fs } {
+    files.release_mutex_with() { move files =>
+        let OpenFiles { list } = move files
+        list.drain_with() { move file => if move file is .Some(file) { std.sys.Fs.close_quiet(move file) } }
+    }
+}
+
+// ---- Streams ----
+
+/// How much is read at once, and how much is kept before it's written.
+priv const CHUNK: u64 = 65_536
+
+/// Opens a file as `io.open(path, mode)` does.
+priv fn open_stream(path: str, mode: str) -> luna.Stream needs { Files } fails { std.sys.IoError } {
+    // "b" is for Windows, where text files are changed as they are read.
+    let how: std.sys.OpenHow = match mode.replace("b", "") {
+        "r" => .Read
+        "w" => .Truncate
+        "a" => .Append
+        "r+" => .ReadWrite
+        "w+" => .ReadWriteCreateTrunc
+        "a+" => .ReadWriteCreate
+        _ => fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+    }
+    let file = Files.open(path, how)?
+    let access: luna.Access = if mode.contains("+") { .Both } else if mode.starts_with("r") { .Read } else { .Write }
+    let stream = luna.Stream.new(file.number, access)
+    stream.appends = mode.starts_with("a")
+    stream.is_regular = file.is_regular
+    stream
+}
+
+/// Reads more of the file. It reads at least as much as is waiting already: a line of 100 MB would
+/// otherwise be searched from the start again for every 64 KB.
+priv fn fill(mut stream: luna.Stream) needs { Files, std.sys.Stdio } fails { std.sys.IoError } {
+    stream.drop_used_input()
+    let size = std.num.max(CHUNK, stream.input.len())
+    let before = stream.input.len()
+    if stream.file == luna.STDIN {
+        if std.sys.Stdio.read_in(mut stream.input)? == 0 { stream.is_at_end = true }
+        return
+    }
+    let count = if stream.is_regular { Files.read_at(stream.file, stream.position, size, mut stream.input)? }
+        else { Files.read_next(stream.file, mut stream.input)? }
+    stream.position += count
+    // Files such as those in /proc say that they are empty. So only an empty answer is the end.
+    if stream.input.len() == before { stream.is_at_end = true }
+}
+
+/// Writes what is waiting to the file.
+priv fn empty(mut stream: luna.Stream) needs { Files, std.sys.Stdio } fails { std.sys.IoError } {
+    if stream.output.len() == 0 { return }
+    // If this fails, trying the same bytes again later wouldn't help.
+    let bytes = std.mem.replace(mut stream.output, std.bytes.Bytes.new())
+    if stream.file == luna.STDERR { std.sys.Stdio.write_err_bytes(bytes)?; return }
+    // With "a" the system finds the end itself, also if other programs write to the same file.
+    if !stream.is_regular || (stream.appends && !stream.can_read) { Files.write_next(stream.file, bytes)?; return }
+    if stream.appends { stream.position = Files.size(stream.file)? }
+    Files.write_at(stream.file, stream.position, bytes)?
+    stream.position += bytes.len()
+}
+
+/// Writes what is waiting and closes the file. It's closed also if writing fails.
+priv fn close_stream(mut stream: luna.Stream) needs { Files, std.sys.Stdio } fails { std.sys.IoError } {
+    let written = try empty(mut stream)
+    stream.is_open = false
+    stream.input = std.bytes.Bytes.new()
+    stream.next = 0
+    Files.close(stream.file)?
+    written?
+}

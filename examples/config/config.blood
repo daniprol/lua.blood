@@ -1,0 +1,40 @@
+/// Reading settings from a Lua file into a struct.
+///
+///     blood run examples.config.main
+///
+/// Change `width = 1280` in settings.lua to `width = "wide"` and run it again. The error says what is wrong:
+///
+///     bad result (field 'window': field 'width': number expected, got string)
+namespace examples.config
+
+// `@derive` has the compiler write code. This one reads the struct from a Lua table with the same names.
+// `Copy` says that it's small enough to be copied like a number.
+@derive(Copy, luna.FromLua)
+struct Window { width: u32, height: u32 }
+
+@derive(luna.FromLua)
+struct Settings {
+    title: str
+    window: Window
+    volume: f64
+    /// An `Option` may be missing in the file.
+    language: Option<str>
+    levels: Vec<str>
+    prices: Map<str, f64>
+}
+
+fn read_settings(path: str) -> Settings needs { std.sys.Fs } fails { std.sys.IoError, luna.Error } {
+    let source = std.sys.Fs.read(path)?
+    let vm = luna.Vm.new(())
+    // The file ends in `return { .. }`. So load it as a function, and call that.
+    let file = vm.load(source, path)?
+    vm.call_value(file, ())?
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, luna.Error } {
+    let settings = read_settings("examples/config/settings.lua")?
+    std.sys.Stdio.write_out("${settings.title}: ${settings.window.width} x ${settings.window.height}\n")?
+    std.sys.Stdio.write_out("language: ${settings.language ?? "the one of the computer"}\n")?
+    std.sys.Stdio.write_out("${settings.levels.len()} levels, the first is ${settings.levels[0]}\n")?
+    std.sys.Stdio.write_out("a sword costs ${settings.prices.get("sword") ?? 0.0}\n")?
+}

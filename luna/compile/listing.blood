@@ -1,0 +1,148 @@
+/// `luna --listing file.lua`: the instructions of a script as text, for people who want to see what
+/// the compiler made of it.
+///
+///     function twice(n), line 1 of game.lua
+///     2 registers, 1 constant
+///
+///       line     at  instruction             operands                         meaning
+///          1      0  MultiplyConstant        to 1, left 0, constant 0         r1 = n * 2
+///                 1  Return                  first 1, count 1                 return r1
+///                 2  Return                  first 0, count 0                 return
+///
+/// The operands are as in instruction.blood. The meaning says the same in the names of the script; see
+/// explain.blood.
+namespace luna
+
+/// The listing of a function and all functions inside it.
+pub fn listing(heap: Heap, prototypes: Pool<Prototype>, id: PrototypeId) -> str {
+    let out = "r1 means register 1. A register that holds a local variable has the name of the variable.\n"
+    out.push("A > before the number says that some jump goes there.\n")
+    // Functions that still have to be shown, the next one last. Not a function that calls itself, since
+    // the script decides how deep they are nested.
+    let waiting: Vec<PrototypeId> = [id]
+    while waiting.try_pop() is .Some(next) {
+        let prototype: view Prototype = prototypes.items[next.index]
+        out.push("\n")
+        out.push(heading(prototype))
+        out.push(rows(heap, prototypes, prototype))
+        let i = prototype.functions.len()
+        while i > 0 {
+            i -= 1
+            waiting.push(prototype.functions[i])
+        }
+    }
+    out
+}
+
+/// What is known about the whole function.
+priv fn heading(prototype: Prototype) -> str {
+    let out = "${title(prototype)}\n"
+    let registers = count_of(prototype.registers.to_u64(), "register")
+    let constants = count_of(prototype.constants.len(), "constant")
+    out.push("$registers, $constants\n")
+    for i in 0..prototype.captures.len() {
+        let capture: view Capture = prototype.captures[i]
+        let place = match capture.source {
+            .Register(register) => "the cell in its register $register"
+            .Captured(index) => "its own captured variable $index"
+        }
+        out.push("captured variable $i is ${capture.name}, from the function around it: $place\n")
+    }
+    out
+}
+
+/// `function add(a, b), lines 3 to 5 of game.lua`
+priv fn title(prototype: Prototype) -> str {
+    if prototype.line == 0 { return "main function of ${prototype.chunk}" }
+    let parameters: Vec<str> = []
+    for register in 0..prototype.parameters { parameters.push(register_name(prototype, register, 0)) }
+    if prototype.takes_varargs { parameters.push("...") }
+    let list = std.text.join(parameters, ", ")
+    let name = if prototype.name == "" { "" } else { " ${prototype.name}" }
+    let (first, last) = (prototype.line, prototype.end_line)
+    let lines = if first == last { "line $first" } else { "lines $first to $last" }
+    "function$name($list), $lines of ${prototype.chunk}"
+}
+
+priv fn count_of(count: u64, what: str) -> str { if count == 1 { "1 $what" } else { "$count ${what}s" } }
+
+// ---- The table of instructions ----
+
+/// How wide the columns are. A longer text pushes the rest of its row to the right.
+priv const LINE_WIDTH: u64 = 6
+priv const NUMBER_WIDTH: u64 = 7
+priv const NAME_WIDTH: u64 = 24
+priv const OPERANDS_WIDTH: u64 = 42
+
+priv fn rows(heap: Heap, prototypes: Pool<Prototype>, prototype: Prototype) -> str {
+    let out = "\n"
+    push_row(mut out, ["line", "at", "instruction", "operands", "meaning"])
+    let targets = jump_targets(prototype)
+    let line_above: u32 = 0
+    for at in 0..prototype.code.len() {
+        // A line number is only shown where it changes.
+        let line = prototype.lines[at]
+        let line_text = if line == line_above { "" } else { "$line" }
+        line_above = line
+        let number = if targets[at] { "> $at" } else { "$at" }
+        let instruction = prototype.code[at]
+        push_row(mut out, [line_text, number, instruction_name(instruction), operands_text(instruction), meaning(heap, prototypes, prototype, at)])
+    }
+    out
+}
+
+priv fn push_row(mut out: str, cells: [str; 5]) {
+    let space = std.text.Char(32)
+    out.push_pad_start(cells[0], LINE_WIDTH, space)
+    out.push_pad_start(cells[1], NUMBER_WIDTH, space)
+    out.push("  ")
+    out.push_pad_end(cells[2], NAME_WIDTH, space)
+    out.push_pad_end(cells[3], OPERANDS_WIDTH, space)
+    out.push(cells[4])
+    out.push("\n")
+}
+
+/// For each instruction, whether some jump goes to it.
+priv fn jump_targets(prototype: Prototype) -> Vec<bool> {
+    let targets: Vec<bool> = [false for _ in 0..prototype.code.len()]
+    for at in 0..prototype.code.len() {
+        if prototype.code[at].target(at) is .Some(target) { targets[target] = true }
+    }
+    targets
+}
+
+/// Where the instruction may jump to, if it's number `at` of its function.
+pub fn Instruction.target(instruction: Instruction, at: u64) -> Option<u64> {
+    match instruction {
+        .Jump { target } | .JumpBack { target } => .Some(target.to_u64())
+        .JumpIfFalse { target, .. } | .JumpIfTrue { target, .. } => .Some(target.to_u64())
+        .ForStart { target, .. } | .ForNext { target, .. } | .ForCheck { target, .. } => .Some(target.to_u64())
+        .JumpUnlessLess { skip, .. } | .JumpUnlessLessEqual { skip, .. } | .JumpUnlessEqual { skip, .. }
+        | .JumpIfLess { skip, .. } | .JumpIfLessEqual { skip, .. } | .JumpIfEqual { skip, .. }
+        | .JumpUnlessLessConstant { skip, .. } | .JumpUnlessLessEqualConstant { skip, .. }
+        | .JumpUnlessGreaterConstant { skip, .. } | .JumpUnlessGreaterEqualConstant { skip, .. }
+        | .JumpUnlessEqualConstant { skip, .. } | .JumpIfEqualConstant { skip, .. } => .Some(at + 1 + skip.to_u64())
+        _ => .None
+    }
+}
+
+// `@derive(Show)` on `Instruction` makes texts such as `Instruction.Move { to: 1, from: 2 }`. The name and the
+// operands are cut out of that, so that a new instruction needs no code here.
+
+pub fn instruction_name(instruction: Instruction) -> str {
+    let shown = "$instruction"
+    let start = (shown.find(".") ?? 0) + 1
+    let end = shown.find(" ") ?? shown.len()
+    shown[start..end].clone()
+}
+
+/// `to 1, from 2`
+priv fn operands_text(instruction: Instruction) -> str {
+    let shown = "$instruction"
+    let start = (shown.find("{ ") ?? 0) + 2
+    let end = shown.find(" }") ?? shown.len()
+    let text = shown[start..end].clone().replace(": ", " ")
+    // Only counts can be open.
+    for name in ["count", "arguments", "results"] { text = text.replace("$name $OPEN", "$name OPEN") }
+    text
+}

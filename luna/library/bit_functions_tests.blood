@@ -1,0 +1,38 @@
+/// Tests for the `bit` library. The expected output is that of LuaJIT.
+namespace luna
+
+test "bit functions work on 32 bits with a sign" {
+    check_scripts([
+        ("print(bit.tobit(0xffffffff), bit.tobit(2^31), bit.tobit(2^32 + 5), bit.tobit(-1))", "-1\t-2147483648\t5\t-1")
+        ("print(bit.band(12, 10), bit.bor(12, 10), bit.bxor(12, 10), bit.bnot(0))", "8\t14\t6\t-1")
+        ("print(bit.band(7), bit.bor(1, 2, 4, 8), bit.bxor(1, 1, 1), bit.band(15, 7, 3))", "7\t15\t1\t3")
+        ("print(bit.lshift(1, 4), bit.lshift(1, 31), bit.lshift(1, 32), bit.lshift(1, 33))", "16\t-2147483648\t1\t2")
+        ("print(bit.rshift(-1, 28), bit.arshift(-8, 1), bit.arshift(8, 1), bit.rshift(256, 8))", "15\t-4\t4\t1")
+        ("print(bit.rol(0x12345678, 8) == bit.tobit(0x34567812), bit.ror(0x12345678, 8) == 0x78123456, bit.rol(5, 0), bit.ror(5, 32))", "true\ttrue\t5\t5")
+        ("print(bit.bswap(0x12345678) == 0x78563412, bit.bswap(1))", "true\t16777216")
+        ("print(bit.band('12', '10'))", "8")
+    ])
+}
+
+test "bit functions round to the nearest whole number" {
+    // Halfway, the even one wins. The large ones are what is left of the lowest 32 bits.
+    check_scripts([
+        ("print(bit.tobit(1.4), bit.tobit(1.5), bit.tobit(2.5), bit.tobit(-1.5), bit.tobit(-6.6))", "1\t2\t2\t-2\t-7")
+        ("print(bit.tobit(1e15), bit.tobit(-1e15), bit.tobit(0/0), bit.tobit(1/0), bit.tobit(1e300))", "-1530494976\t1530494976\t0\t0\t-2013235812")
+    ])
+}
+
+test "hexadecimal text has as many digits as asked for" {
+    check_scripts([
+        ("print(bit.tohex(255), bit.tohex(-1), bit.tohex(255, 4), bit.tohex(255, -4), bit.tohex(0x12345678, 2))", "000000ff\tffffffff\t00ff\t00FF\t78")
+        ("print(bit.tohex(1, 0) == '', bit.tohex(1, 10), #bit.tohex(1, 1e6), #bit.tohex(1, -2^31))", "true\t0000000001\t254\t254")
+    ])
+}
+
+test "wrong arguments of bit functions are refused" {
+    check_scripts([
+        ("bit.band()", "script:1: bad argument #1 to 'band' (number expected, got no value)")
+        ("bit.bor(1, {})", "script:1: bad argument #2 to 'bor' (number expected, got table)")
+        ("bit.lshift(1)", "script:1: bad argument #2 to 'lshift' (number expected, got no value)")
+    ])
+}

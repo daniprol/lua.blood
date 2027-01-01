@@ -1,0 +1,121 @@
+/// What a function of your program does while a script calls it: read the arguments, give results, fail.
+///
+///     vm.register("heal") { mut vm => try {
+///         let amount: f64 = vm.arg(1)?
+///         let reason: Option<str> = vm.arg(2)?             // nil or missing is .None
+///         if amount < 0.0 { fail vm.fault("can't heal by $amount") }
+///         vm.world.hp += amount
+///         vm.give(vm.world.hp)?
+///     } }
+///
+/// If the script writes `heal("a lot")`, `vm.arg(1)?` fails, the function ends, and the script gets
+///
+///     game.lua:7: bad argument #1 to 'heal' (number expected, got string)
+///
+/// If all arguments and the result have simple types, let the compiler write this; see `derive.blood`.
+namespace luna
+
+/// Argument `i`, counted from 1, as a Blood value. As everywhere in Lua, a number may stand for a text, and a text
+/// such as "10" for a number.
+pub fn Vm.arg<T: FromLua, World>(mut vm: Vm<World>, i: u64) -> T from {} fails { Error } {
+    let converted: Result<T, Wrong> = try FromLua.from_lua(vm.state.argument(i), vm.state.heap)
+    match move converted {
+        .Ok(x) => x
+        .Err(wrong) => {
+            let other = vm.state.heap.other_form(vm.state.argument(i))
+            let second_try: Result<T, Wrong> = try FromLua.from_lua(other, vm.state.heap)
+            match move second_try { .Ok(x) => x, .Err(_) => fail vm.bad_argument(i, wrong.text) }
+        }
+    }
+}
+
+/// A number as a text, and a text that looks like a number as that. Anything else stays as it is.
+priv fn Heap.other_form(mut heap: Heap, v: Value) -> Value {
+    match v {
+        .Number(_) => heap.show(v)
+        .Text(_) => if heap.to_number(v) is .Some(n) { .Number(n) } else { v }
+        _ => v
+    }
+}
+
+/// How many arguments the script passed.
+pub fn Vm.arg_count<World>(vm: Vm<World>) -> u64 { vm.state.argument_count() }
+
+/// Hands a value back to the script. Calling this twice gives two results, and so does a tuple.
+pub fn Vm.give<T: ToLua, World>(mut vm: Vm<World>, x: T) fails { Error } {
+    let done: Result<(), Wrong> = try ToLua.to_values(x, mut vm.state.heap, mut vm.state.results)
+    if done is .Err(wrong) { fail vm.fault(wrong.text) }
+}
+
+/// An error for `fail`, with the place in the script in front.
+@cold
+pub fn Vm.fault<World>(mut vm: Vm<World>, message: str) -> Error { vm.state.error(message) }
+
+/// An error for `fail` that blames argument `i`: `bad argument #1 to 'heal' (<problem>)`.
+@cold
+pub fn Vm.bad_argument<World>(mut vm: Vm<World>, i: u64, problem: str) -> Error {
+    let words = problem.clone()
+    // The conversion only saw a nil. Here we know that there was nothing.
+    if i > vm.arg_count() && words.ends_with(", got nil") { words = words.replace(", got nil", ", got no value") }
+    vm.state.argument_error(i, words)
+}
+
+/// A line of a script.
+@derive(Eq, Show)
+pub struct ScriptLine {
+    /// What the program called the script, as in `vm.run(source, "game.lua")`.
+    pub file: str
+    /// Counted from 1.
+    pub line: u32
+}
+
+/// The line that called this function. For a program that wants to say later where something comes from, such as a key
+/// that a script has defined. It's `.None` if no script did, for example in a coroutine that runs only this function.
+pub fn Vm.caller<World>(vm: Vm<World>) -> Option<ScriptLine> {
+    let level = vm.state.nearest_script()?
+    let frame = vm.state.thread.frames[vm.state.thread.frames.len() - level]
+    let prototype = vm.state.prototype_of(frame.function)
+    .Some(ScriptLine { file: prototype.chunk.clone(), line: prototype.line_before(frame.next) })
+}
+
+/// The whole name of the function that the script called, such as `game.spawn`, for the block of `run_with`.
+/// Or `(flush)`; see `stream_output`.
+pub fn Vm.called<World>(vm: Vm<World>) -> str {
+    if vm.is_flushing { return "(flush)" }
+    if kept_by_program(vm, KEPT_NAME) is .Text(name) { vm.state.heap.text_str(name) } else { vm.state.function_name() }
+}
+
+/// Value `i` of those that `bind` gave to this function, counted from 0.
+pub fn Vm.kept<World>(vm: Vm<World>, i: u64) -> Value { kept_by_program(vm, KEPT_VALUES + i) }
+
+priv fn kept_by_program<World>(vm: Vm<World>, i: u64) -> Value {
+    let native: view Native = vm.state.heap.natives.items[vm.state.call.native.index]
+    if i < native.kept.len() { native.kept[i] } else { .Nil }
+}
+
+// ---- What happens after the function ----
+
+/// Makes the script wait: its coroutine pauses as soon as this function is done. What you gave is what your
+/// `Vm.resume` answers, and what you pass to the next `Vm.resume` is what the script gets. See `wait.blood`.
+///
+/// It doesn't matter if the script has coroutines of its own. They all pause together, and go on together.
+pub fn Vm.yields<World>(mut vm: Vm<World>) { vm.after = .Yield }
+
+/// Whether `yields` can work here. It can't outside of a coroutine, and also not inside a function that `table.sort`
+/// or `string.gsub` calls. If you don't ask, the script gets an error that says so.
+pub fn Vm.can_wait<World>(vm: Vm<World>) -> bool { vm.state.coroutine_of_program() is .Ok(_) }
+
+/// Lets `function` go on in the place of this one: it gets what you gave as its arguments, and its results
+/// go to the script. Unlike `call_value` this doesn't nest, so the function may do anything, also wait.
+pub fn Vm.then_call<World>(mut vm: Vm<World>, function: Value) {
+    vm.after = .Call(function)
+    // Before the call, `call_host` may ask the block to write the output, and that may run Lua.
+    vm.state.kept_alive.push(function)
+}
+
+/// For a function that can do its work alone most of the time, and only sometimes needs a file. It gives
+/// nothing and calls this. Then the block of `run_with` is called for it, as if it came from `allow`.
+pub fn Vm.ask_host<World>(mut vm: Vm<World>) { vm.after = .AskHost }
+
+/// Whether there is such a block right now.
+pub fn Vm.can_ask_host<World>(vm: Vm<World>) -> bool { vm.has_host }

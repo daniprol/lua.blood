@@ -1,0 +1,46 @@
+/// Helpers for tests that run a script and look at what it prints. All tests of the library use them.
+namespace luna
+
+/// What a script prints. If it fails, the message is the last line.
+///
+/// It runs the script twice. The second time garbage is collected at every opportunity, which finds functions of
+/// the library that don't keep hold of a value that they still need. Both must print the same.
+priv fn script_output(script: str) -> str needs { std.test.Asserts } {
+    let normal = Vm.new(())
+    let printed = run_and_read(mut normal, script)
+
+    let careful = Vm.new(())
+    careful.state.collect_always()
+    std.r#test.assert_eq("with a collection at every opportunity", run_and_read(mut careful, script), printed)
+    assert careful.state.collections > 0
+    careful.state.collect()
+    std.r#test.assert_eq("references to freed objects", careful.state.audit(), 0)
+    printed
+}
+
+priv fn run_and_read(mut vm: Vm<()>, script: str) -> str {
+    try { vm.run(script, "=script")? } catch { e => vm.state.output.push_str(vm.explain(e)) }
+    std.text.from_utf8_lossy(vm.state.output)
+}
+
+/// Checks a list of scripts and what each should print, both without the line end after the last line.
+priv fn check_scripts(cases: Vec<(str, str)>) needs { std.test.Asserts } {
+    for case in cases {
+        let printed = script_output(case.0).trim_end()
+        // With the script in both texts, a failure shows which one it was.
+        assert "${case.0}\nprints:\n$printed" == "${case.0}\nprints:\n${case.1}"
+    }
+}
+
+/// Each case is an expression and what `print` shows for it.
+priv fn check_expressions(cases: Vec<(str, str)>) needs { std.test.Asserts } {
+    for case in cases { std.r#test.assert_eq(case.0, script_output("print(${case.0})"), "${case.1}\n") }
+}
+
+/// Each case is an expression that fails, and its message without the place in front.
+priv fn check_errors(cases: Vec<(str, str)>) needs { std.test.Asserts } {
+    for case in cases {
+        let expected = "false\tscript:1: ${case.1}\n"
+        std.r#test.assert_eq(case.0, script_output("print(pcall(function() return ${case.0}, nil end))"), expected)
+    }
+}

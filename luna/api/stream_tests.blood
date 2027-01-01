@@ -1,0 +1,55 @@
+/// Tests for `stream.blood`: reading from a buffer that is filled at once or in pieces.
+namespace luna
+
+/// Reads with each format in turn. `pieces` arrive one at a time, whenever the buffer hasn't enough.
+fn read_all(pieces: Vec<str>, formats: Vec<ReadFormat>) -> Vec<str> {
+    let stream = Stream.new(0, .Read)
+    let arrived: u64 = 0
+    let out: Vec<str> = []
+    for format in formats {
+        loop {
+            match stream.read(format) {
+                .Text { from, to } => out.push(std.text.from_utf8_lossy(stream.input.view_of()[from..to]))
+                .Number(n) => out.push("$n")
+                .Nothing => out.push("nil")
+                .NeedMore => {
+                    assert !stream.is_at_end
+                    stream.drop_used_input()
+                    if arrived < pieces.len() { stream.input.push_str(pieces[arrived]) } else { stream.is_at_end = true }
+                    arrived += 1
+                    continue
+                }
+            }
+            break
+        }
+    }
+    out
+}
+
+const LINE: ReadFormat = ReadFormat.Line { keeps_end: false }
+const WHOLE_LINE: ReadFormat = ReadFormat.Line { keeps_end: true }
+
+test "every format reads the same, however the bytes arrive" {
+    let cases: Vec<(str, Vec<ReadFormat>, str)> = [
+        ("one\ntwo\n\nlast", [LINE, LINE, LINE, LINE, LINE], "one|two||last|nil")
+        ("one\ntwo", [WHOLE_LINE, WHOLE_LINE, WHOLE_LINE], "one\n|two|nil")
+        ("one\ntwo", [ReadFormat.Bytes(2), ReadFormat.Bytes(0), ReadFormat.Bytes(100), ReadFormat.Bytes(0), ReadFormat.Bytes(1)], "on||e\ntwo|nil|nil")
+        ("one\ntwo", [LINE, ReadFormat.All, ReadFormat.All], "one|two|")
+        ("", [ReadFormat.All, LINE], "|nil")
+        (" 12 -1.5e2\n0x1F +7,8", [ReadFormat.Number, ReadFormat.Number, ReadFormat.Number, ReadFormat.Number, LINE], "12.0|-150.0|31.0|7.0|,8")
+        ("12abc", [ReadFormat.Number, ReadFormat.All], "12.0|abc")
+        ("x1", [ReadFormat.Number, ReadFormat.All], "nil|x1")
+        ("--5", [ReadFormat.Number, ReadFormat.All], "nil|-5")
+    ]
+    for case in cases {
+        let letters: Vec<str> = []
+        for i in 0..case.0.len() { letters.push(case.0[i..i + 1].clone()) }
+        std.r#test.assert_eq(case.0, std.text.join(read_all([case.0.clone()], case.1), "|"), case.2)
+        std.r#test.assert_eq("letters of ${case.0}", std.text.join(read_all(letters, case.1), "|"), case.2)
+    }
+}
+
+test "a format may have a star in front or not" {
+    assert read_format("*n") is .Some(.Number) && read_format("*all") is .Some(.All) && read_format("l") is .Some(.Line { keeps_end: false })
+    assert read_format("") is .None && read_format("*") is .None && read_format("*x") is .None
+}

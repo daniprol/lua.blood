@@ -1,0 +1,102 @@
+/// Counting the work of functions that are written in Blood, so that `Limits.steps` covers it.
+///
+/// The run loop counts a step for each call and each turn of a loop. That's fair as long as a step takes
+/// about the same time. But one call of a library function can do as much as a million turns:
+///
+///     ("x"):rep(50000000)                              copies 50 MB
+///     ("a"):rep(50):find(("a?"):rep(50) .. "b")        tries 2^50 ways
+///
+/// So a function whose work depends on sizes that the script chose says how much it does:
+///
+///     state.count_work(text.len())
+///
+/// That takes steps away, and the run loop notices at its next step. For most functions that is soon enough,
+/// because what they work on has to fit in memory. The few that could go on for very long also call
+/// `check_work`, which stops them.
+///
+/// **Slices.** The loop counts one number down, `State.steps`, and stops at zero. That costs it next to nothing. It
+/// never gets the whole budget. It gets a slice, and comes back for the next one. Then is also the time to look at
+/// the clock, for `Limits.milliseconds`.
+namespace luna
+
+/// This much work counts as one step. A unit of work is a byte that is copied, or an item that is looked at.
+pub const WORK_PER_STEP: u64 = 64
+
+/// Counts work that is done now. Less than a whole step is free: the call itself counted.
+@inline
+pub fn State.count_work(mut state: State, units: u64) {
+    state.steps -= (units / WORK_PER_STEP).to_i64()
+}
+
+/// How many steps the run loop gets at a time. It does them in about a tenth of a millisecond.
+pub const SLICE: u64 = 10_000
+
+/// Fails if the work that was counted so far is more than the script may do.
+@inline
+pub fn State.check_work(mut state: State) fails { Error } {
+    if state.steps < 0 { state.check_debt()? }
+}
+
+priv fn State.check_debt(mut state: State) fails { Error } {
+    let debt = state.debt()
+    if debt >= state.steps_left { fail state.stopped(.Steps) }
+    // Looking at the clock takes as long as a few steps. So only do it now and then.
+    if debt < SLICE { return }
+    state.steps_left -= debt
+    state.steps = -1
+    if state.is_late() { fail state.stopped(.Time) }
+}
+
+/// Gives the run loop up to `wanted` steps of what is left. If there are none or if it's too late, answers which
+/// limit that is.
+pub fn State.grant_steps(mut state: State, wanted: u64) -> Option<Limit> {
+    // First pay for work that took more steps than the loop had.
+    state.steps_left -= std.num.min(state.debt(), state.steps_left)
+    state.steps = 0
+    let steps = std.num.min(wanted, state.steps_left)
+    if steps == 0 && wanted > 0 { return .Some(.Steps) }
+    if state.is_late() { return .Some(.Time) }
+    state.steps_left -= steps
+    state.steps = std.num.min(steps, MOST_STEPS).to_i64()
+    .None
+}
+
+/// So many would take a year. It's here because `State.steps` can't hold all numbers that `wanted` can.
+priv const MOST_STEPS: u64 = 1 << 52
+
+/// For `State.deadline`: the script may take as long as it wants.
+pub const NEVER: u64 = std.u64.MAX
+
+/// Whether the time of the script is over. This is the clock that only goes forward, which has nothing to do with the
+/// time of day, and scripts don't see it.
+pub fn State.is_late(state: State) -> bool { state.deadline != NEVER && std.perf.now_ns() >= state.deadline }
+
+/// How much work it takes until `check_work` fails, in units.
+pub fn State.work_left(state: State) -> u64 {
+    let steps = if state.steps >= 0 { state.steps_left.saturating_add(state.steps.to_u64() + 1) }
+        else { state.steps_left.saturating_sub(state.debt()) }
+    steps.saturating_mul(WORK_PER_STEP)
+}
+
+/// How many steps were counted beyond those that the run loop had. The loop itself stops at -1, so that is no
+/// debt yet.
+@inline
+pub fn State.debt(state: State) -> u64 { if state.steps < 0 { (-(state.steps + 1)).to_u64() } else { 0 } }
+
+/// The error for a loop that stopped with `.OutOfSteps` and gets no more steps.
+@cold
+pub fn State.stopped_in_loop(mut state: State, limit: Limit) -> Error {
+    // The loop stops before an instruction, and errors blame the one before `next`. That may be the line above
+    // a `while`. Nobody can catch this error, so the function never goes on, and `next` may move.
+    let top = state.thread.frames.len() - 1
+    if state.thread.frames[top].kind == .Script { state.thread.frames[top].next += 1 }
+    state.stopped(limit)
+}
+
+@cold
+pub fn State.stopped(mut state: State, limit: Limit) -> Error {
+    // The place in the script, also if `pcall` called a library function itself. Then the topmost frame is its own.
+    let place = state.position(state.nearest_script() ?? 0)
+    let problem = if limit == .Time { "took too long" } else { "too many steps" }
+    Error { value: state.heap.text_value("$place$problem"), limit: .Some(limit) }
+}

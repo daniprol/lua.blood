@@ -1,0 +1,295 @@
+/// Parsing expressions: everything that has a value, from `1` to `f(x).y + 2`.
+///
+///     parse_expression     a + b * c         operators, by how strongly they bind
+///       parse_simple       10  "x"  {1, 2}  function() end
+///         parse_suffixed   a.b[c]:d(e)       a name or parentheses, and what follows on it
+///
+/// Relies on `parser.blood` for the tokens, and on `scope.blood` for what a name means.
+namespace luna
+
+/// Reads one expression.
+priv fn parse_expression(mut parser: Parser) -> Expression fails { SyntaxError } {
+    parse_operators(mut parser, 0)?
+}
+
+/// Reads `a, b, c`: one expression or more.
+priv fn parse_expressions(mut parser: Parser) -> Vec<Expression> fails { SyntaxError } {
+    let list: Vec<Expression> = [parse_expression(mut parser)?]
+    while parser.accept(.Comma)? { list.push(parse_expression(mut parser)?) }
+    list
+}
+
+/// Reads an expression whose value gets a name, as in `local jump = function() ... end`. If it is
+/// a function, it gets that name for error messages.
+priv fn parse_named_expression(mut parser: Parser, move name: str) -> Expression fails { SyntaxError } {
+    if parser.is_at(.Function) { parser.function_name = move name }
+    parse_expression(mut parser)?
+}
+
+// ---- Operators ----
+
+/// What an operator with two sides makes of them.
+@derive(Copy)
+priv enum Joint { Binary(BinaryOperator), And, Or }
+
+/// How strongly an operator holds on to what is on its left and on its right. In `a + b * c`, the
+/// `*` holds stronger on to `b` than the `+` does, so the `*` gets it.
+///
+/// Mostly both sides are equal, and then `a - b - c` is `(a - b) - c`. For `..` and `^` the right
+/// side is weaker, which makes `a ^ b ^ c` mean `a ^ (b ^ c)`.
+@derive(Copy)
+priv struct Strength { left: u8, right: u8 }
+
+/// `not x`, `#x` and `-x` are stronger than all others but `^`: `-x ^ 2` is `-(x ^ 2)`.
+priv const UNARY_STRENGTH: u8 = 8
+
+/// The operator that a token is, if it can stand between two expressions.
+priv fn joint_of(kind: TokenKind) -> Option<(Joint, Strength)> {
+    match kind {
+        .Or => .Some((.Or, Strength { left: 1, right: 1 }))
+        .And => .Some((.And, Strength { left: 2, right: 2 }))
+        .Less => .Some((.Binary(.Less), Strength { left: 3, right: 3 }))
+        .LessEqual => .Some((.Binary(.LessEqual), Strength { left: 3, right: 3 }))
+        .Greater => .Some((.Binary(.Greater), Strength { left: 3, right: 3 }))
+        .GreaterEqual => .Some((.Binary(.GreaterEqual), Strength { left: 3, right: 3 }))
+        .Equal => .Some((.Binary(.Equal), Strength { left: 3, right: 3 }))
+        .NotEqual => .Some((.Binary(.NotEqual), Strength { left: 3, right: 3 }))
+        .TwoDots => .Some((.Binary(.Concat), Strength { left: 5, right: 4 }))
+        .Plus => .Some((.Binary(.Add), Strength { left: 6, right: 6 }))
+        .Minus => .Some((.Binary(.Subtract), Strength { left: 6, right: 6 }))
+        .Star => .Some((.Binary(.Multiply), Strength { left: 7, right: 7 }))
+        .Slash => .Some((.Binary(.Divide), Strength { left: 7, right: 7 }))
+        .DoubleSlash => .Some((.Binary(.FloorDivide), Strength { left: 7, right: 7 }))
+        .Percent => .Some((.Binary(.Modulo), Strength { left: 7, right: 7 }))
+        .Caret => .Some((.Binary(.Power), Strength { left: 10, right: 9 }))
+        _ => .None
+    }
+}
+
+/// Reads operators and what they work on, as long as the operators are stronger than `limit`.
+///
+/// For `a + b * c + d` it reads `a`, sees `+`, and calls itself with the strength of `+` to get
+/// the right side. That call takes `b * c`, since `*` is stronger, but leaves the second `+`. Back
+/// here, `a + b * c` becomes the left side, and the loop goes on with `+ d`.
+priv fn parse_operators(mut parser: Parser, limit: u8) -> Expression fails { SyntaxError } {
+    parser.enter()?
+    let chain_before = parser.begin_chain()
+    let left = parse_operand(mut parser)?
+    while joint_of(parser.token.kind) is .Some((joint, strength)) {
+        if strength.left <= limit { break }
+        parser.advance()?
+        let right = parse_operators(mut parser, strength.right)?
+        parser.lengthen_chain()?
+        // If the operator fails, real Lua reports the line where its right side ends.
+        left = Expression { line: parser.line_before, kind: join(joint, move left, move right) }
+    }
+    parser.end_chain(chain_before)
+    parser.leave()
+    left
+}
+
+priv fn join(joint: Joint, move left: Expression, move right: Expression) -> ExpressionKind {
+    match joint {
+        .Binary(operator) => .Binary { operator, left: move left, right: move right }
+        .And => .And { left: move left, right: move right }
+        .Or => .Or { left: move left, right: move right }
+    }
+}
+
+/// Reads what an operator works on: `-x`, or something without an operator in front.
+priv fn parse_operand(mut parser: Parser) -> Expression fails { SyntaxError } {
+    let operator: UnaryOperator = match parser.token.kind {
+        .Minus => .Negate
+        .Not => .Not
+        .Hash => .Length
+        _ => return parse_simple(mut parser)?
+    }
+    let line = parser.token.line
+    parser.advance()?
+    let operand = parse_operators(mut parser, UNARY_STRENGTH)?
+    Expression { line, kind: .Unary { operator, operand: move operand } }
+}
+
+// ---- Simple expressions ----
+
+priv fn parse_simple(mut parser: Parser) -> Expression fails { SyntaxError } {
+    let line = parser.token.line
+    let kind: ExpressionKind = match parser.token.kind {
+        .Number(value) => .Number(value)
+        .Text => .Text(std.mem.take(mut parser.token.text))
+        .Nil => .Nil
+        .True => .True
+        .False => .False
+        .ThreeDots => {
+            if !parser.scopes.takes_varargs() { fail parser.error("cannot use '...' outside a vararg function") }
+            .Varargs
+        }
+        // These three are longer than one token, and go past it on their own.
+        .OpenBrace => return Expression { line, kind: .Table(parse_table(mut parser)?) }
+        .Function => {
+            let name = std.mem.take(mut parser.function_name)
+            parser.advance()?
+            return Expression { line, kind: .Function(parse_function(mut parser, move name, line, false)?) }
+        }
+        _ => return parse_suffixed(mut parser)?
+    }
+    parser.advance()?
+    Expression { line, kind: move kind }
+}
+
+/// Reads a table such as `{ 10, x = 20, [f()] = 30 }`.
+priv fn parse_table(mut parser: Parser) -> Vec<TableItem> fails { SyntaxError } {
+    let line = parser.token.line
+    parser.expect(.OpenBrace)?
+    let items: Vec<TableItem> = []
+    while !parser.is_at(.CloseBrace) {
+        items.push(parse_table_item(mut parser)?)
+        // Between items there is a `,` or a `;`. After the last one it may stay away.
+        if !parser.accept(.Comma)? && !parser.accept(.Semicolon)? { break }
+    }
+    parser.expect_closing(.CloseBrace, .OpenBrace, line)?
+    items
+}
+
+priv fn parse_table_item(mut parser: Parser) -> TableItem fails { SyntaxError } {
+    if parser.accept(.OpenBracket)? {
+        let key = parse_expression(mut parser)?
+        parser.expect(.CloseBracket)?
+        parser.expect(.Assign)?
+        return .Keyed { key: move key, value: parse_expression(mut parser)? }
+    }
+    // Only the token after the name tells `{ x = 1 }` from `{ x }`.
+    if parser.is_at_name() && parser.peek()? == .Assign {
+        let line = parser.token.line
+        let name = parser.expect_name()?
+        parser.expect(.Assign)?
+        let key = text_expression(name, line)
+        return .Keyed { key: move key, value: parse_named_expression(mut parser, move name)? }
+    }
+    .Positional(parse_expression(mut parser)?)
+}
+
+/// A name that stands for a text: `t.x` means `t["x"]`.
+priv fn text_expression(name: str, line: u32) -> Expression {
+    let bytes: [u8] = name
+    Expression { line, kind: .Text(std.slice.to_vec(bytes)) }
+}
+
+// ---- Names, fields and calls ----
+
+/// Reads a name, or an expression in parentheses, and everything that follows on it:
+///
+///     game.players[1]:hurt(10)
+///
+/// Each step wraps what was there before, so the tree grows from the inside to the outside.
+///
+/// Real Lua 5.1 refuses a `(` on a new line here, because it could also begin the next statement.
+/// We take it as a call, as Lua 5.2 and later do.
+priv fn parse_suffixed(mut parser: Parser) -> Expression fails { SyntaxError } {
+    let chain_before = parser.begin_chain()
+    let object = parse_primary(mut parser)?
+    loop {
+        // A mistake with a field, such as indexing nil, is reported on the line of its `.` or `[`.
+        let line = parser.token.line
+        match parser.token.kind {
+            .Dot => {
+                parser.advance()?
+                let key_line = parser.token.line
+                let key = text_expression(parser.expect_name()?, key_line)
+                object = Expression { line, kind: .Index { object: move object, key: move key } }
+            }
+            .OpenBracket => {
+                parser.advance()?
+                let key = parse_expression(mut parser)?
+                parser.expect(.CloseBracket)?
+                object = Expression { line, kind: .Index { object: move object, key: move key } }
+            }
+            .Colon => {
+                parser.advance()?
+                let name = parser.expect_name()?
+                let call_line = parser.token.line
+                let arguments = parse_arguments(mut parser)?
+                let kind: ExpressionKind = .MethodCall { object: move object, name: move name, arguments: move arguments }
+                object = Expression { line: call_line, kind: move kind }
+            }
+            .OpenParenthesis | .Text | .OpenBrace => {
+                let arguments = parse_arguments(mut parser)?
+                object = Expression { line, kind: .Call { function: move object, arguments: move arguments } }
+            }
+            _ => break
+        }
+        parser.lengthen_chain()?
+    }
+    parser.end_chain(chain_before)
+    object
+}
+
+priv fn parse_primary(mut parser: Parser) -> Expression fails { SyntaxError } {
+    if parser.is_at_name() { return parse_variable(mut parser)? }
+    if !parser.is_at(.OpenParenthesis) { fail parser.error("unexpected symbol") }
+    let line = parser.token.line
+    parser.advance()?
+    let inside = parse_expression(mut parser)?
+    parser.expect_closing(.CloseParenthesis, .OpenParenthesis, line)?
+    Expression { line, kind: .Parenthesized(move inside) }
+}
+
+/// Reads the name of a variable, and finds out which one it is.
+priv fn parse_variable(mut parser: Parser) -> Expression fails { SyntaxError } {
+    let line = parser.token.line
+    let name = parser.expect_name()?
+    match parser.scopes.resolve(name) {
+        .Some(id) => Expression { line, kind: .Local(id) }
+        .None => Expression { line, kind: .Global(move name) }
+    }
+}
+
+/// Reads what a function is called with: `(a, b)`, or a single text or table, as in `print "hello"`.
+priv fn parse_arguments(mut parser: Parser) -> Vec<Expression> fails { SyntaxError } {
+    if parser.is_at(.Text) || parser.is_at(.OpenBrace) { return [parse_simple(mut parser)?] }
+    if !parser.is_at(.OpenParenthesis) { fail parser.error("function arguments expected") }
+    let line = parser.token.line
+    parser.advance()?
+    if parser.accept(.CloseParenthesis)? { return [] }
+    let arguments = parse_expressions(mut parser)?
+    parser.expect_closing(.CloseParenthesis, .OpenParenthesis, line)?
+    arguments
+}
+
+// ---- Functions ----
+
+/// Reads a function from its `(` to its `end`. `line` is the line of the word `function`.
+///
+/// `is_method` is for `function enemy:hurt(amount)`, which has a hidden first parameter `self`.
+priv fn parse_function(
+    mut parser: Parser, move name: str, line: u32, is_method: bool
+) -> FunctionBody fails { SyntaxError } {
+    parser.scopes.open_function(line)
+    let parameters: Vec<LocalId> = []
+    if is_method { parameters.push(parser.scopes.declare("self")) }
+    parser.expect(.OpenParenthesis)?
+    if !parser.is_at(.CloseParenthesis) { parse_parameters(mut parser, mut parameters)? }
+    parser.expect(.CloseParenthesis)?
+    let takes_varargs = parser.scopes.takes_varargs()
+
+    let body = parse_statements(mut parser)?
+    let end_line = parser.token.line
+    parser.expect_closing(.End, .Function, line)?
+    parser.close_function()?
+    FunctionBody { name: move name, parameters: move parameters, takes_varargs, body: move body, line, end_line }
+}
+
+/// Reads `a, b, ...`. Only the last one can be `...`.
+priv fn parse_parameters(mut parser: Parser, mut parameters: Vec<LocalId>) fails { SyntaxError } {
+    loop {
+        if parser.accept(.ThreeDots)? {
+            parser.scopes.allow_varargs()
+            return
+        }
+        if !parser.is_at_name() { fail parser.error("<name> or '...' expected") }
+        let name = parser.expect_name()?
+        parser.check_room_for_local(0)?
+        parameters.push(parser.scopes.declare(move name))
+        if !parser.accept(.Comma)? { return }
+    }
+}

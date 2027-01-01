@@ -1,0 +1,300 @@
+/// Tests for what the parser says about wrong scripts, for its limits, and for random scripts.
+///
+/// Unless a comment says otherwise, `lua5.1` gives exactly these messages. For `goto` and labels,
+/// which it doesn't have, it is `luajit`.
+namespace luna
+
+/// The error message for a script, or "OK" if there is none.
+priv fn outcome_of(source: [u8]) -> str {
+    let _ = parse(source, "t") catch { SyntaxError { message } => return message }
+    "OK"
+}
+
+priv fn check_messages(cases: [(str, str)]) needs { std.test.Asserts } {
+    for case in cases { std.r#test.assert_eq(case.0, outcome_of(case.0), case.1) }
+}
+
+test "a mistake in an expression gives the message of Lua 5.1" {
+    check_messages([
+        ("x = }", "t:1: unexpected symbol near '}'")
+        ("x = a + * b", "t:1: unexpected symbol near '*'")
+        ("x = 'a' 'b'", "t:1: unexpected symbol near ''b''")
+        ("x = 1 [[b]]", "t:1: unexpected symbol near '[[b]]'")
+        ("x = [==[\na\\n]==] [=[b]=]", "t:2: unexpected symbol near '[=[b]=]'")
+        ("x = \"a\\0b\" \"c\\0d\"", "t:1: unexpected symbol near '\"c'")
+        ("x = 1 2", "t:1: unexpected symbol near '2'")
+        ("x = a ~ b", "t:1: unexpected symbol near '~'")
+        ("x = !a", "t:1: unexpected symbol near '!'")
+        ("x = \x01", "t:1: unexpected symbol near 'char(1)'")
+        ("x = “a”", "t:1: unexpected symbol near '“'") // real Lua shows only a third of the quote
+        ("a.b:c = 1", "t:1: function arguments expected near '='")
+        ("f(1,)", "t:1: unexpected symbol near ')'")
+        ("x.1", "t:1: '=' expected near '.1'")
+        ("x.end = 1", "t:1: '<name>' expected near 'end'")
+        ("x = {1 2}", "t:1: '}' expected near '2'")
+        ("x = {[1}", "t:1: ']' expected near '}'")
+        ("x = {[1]}", "t:1: '=' expected near '}'")
+        ("x = {a=}", "t:1: unexpected symbol near '}'")
+        ("function f() return ... end", "t:1: cannot use '...' outside a vararg function near '...'")
+        ("f(\n1 2)", "t:2: ')' expected (to close '(' at line 1) near '2'")
+        ("x = (\n1 2)", "t:2: ')' expected (to close '(' at line 1) near '2'")
+        ("x = {\n1 2}", "t:2: '}' expected (to close '{' at line 1) near '2'")
+        ("x = 'a':b()", "t:1: unexpected symbol near ':'")
+        ("x = 3x", "t:1: malformed number near '3x'")
+    ])
+}
+
+test "a mistake in a statement gives the message of Lua 5.1" {
+    check_messages([
+        ("(a) = 1", "t:1: syntax error near '='")
+        ("(a)", "t:1: syntax error near '<eof>'")
+        ("a, f() = 1", "t:1: syntax error near '='")
+        ("f() = 1", "t:1: unexpected symbol near '='")
+        ("f(), a = 1", "t:1: unexpected symbol near ','")
+        ("a b", "t:1: '=' expected near 'b'")
+        ("a, b", "t:1: '=' expected near '<eof>'")
+        ("nil = 1", "t:1: unexpected symbol near 'nil'")
+        ("'a':x()", "t:1: unexpected symbol near ''a''")
+        ("goto goto", "t:1: '=' expected near 'goto'")
+        ("for i do", "t:1: '=' or 'in' expected near 'do'")
+        ("for i = 1 do", "t:1: ',' expected near 'do'")
+        ("for i = 1, 2, 3, 4 do end", "t:1: 'do' expected near ','")
+        ("for a.b in x do end", "t:1: '=' or 'in' expected near '.'")
+        ("for 1", "t:1: '<name>' expected near '1'")
+        ("function f(1) end", "t:1: <name> or '...' expected near '1'")
+        ("function f(..., a) end", "t:1: ')' expected near ','")
+        ("function f(a,) end", "t:1: <name> or '...' expected near ')'")
+        ("function f:a.b() end", "t:1: '(' expected near '.'")
+        ("local function a.b() end", "t:1: '(' expected near '.'")
+        ("local a.b = 1", "t:1: unexpected symbol near '.'")
+        ("local x <const> = 1", "t:1: unexpected symbol near '<'")
+        ("local 1", "t:1: '<name>' expected near '1'")
+        ("return 1 x", "t:1: '<eof>' expected near 'x'")
+        ("return;;", "t:1: '<eof>' expected near ';'")
+        ("if x then return 1 x end", "t:1: 'end' expected near 'x'")
+        ("end", "t:1: '<eof>' expected near 'end'")
+        ("break", "t:1: no loop to break near '<eof>'")
+        ("if x then break end", "t:1: no loop to break near 'end'")
+        ("while 1 do function f() break end end", "t:1: no loop to break near 'end'")
+        ("while 1 do end break", "t:1: no loop to break near '<eof>'")
+        ("repeat x() end", "t:1: 'until' expected near 'end'")
+        ("if x\nthen y()\nuntil z", "t:3: 'end' expected (to close 'if' at line 1) near 'until'")
+    ])
+}
+
+test "a goto needs one label that it may jump to" {
+    check_messages([
+        ("goto a", "t:1: undefined label 'a'")
+        ("do ::a:: end goto a", "t:1: undefined label 'a'")
+        ("function f() goto a end ::a::", "t:1: undefined label 'a'")
+        ("::a::\nfunction f()\ngoto a\ngoto b end", "t:3: undefined label 'a'")
+        ("::a::\n::a::", "t:2: duplicate label 'a'")
+        ("::a:: do ::a:: end ::a::", "t:1: duplicate label 'a'")
+        ("goto a\nlocal x\n::a:: x = 1", "t:1: <goto a> jumps into the scope of local 'x'")
+        ("local x; do goto a end; local y, z; ::a:: f()", "t:1: <goto a> jumps into the scope of local 'y'")
+        ("repeat goto a; local x ::a:: until x", "t:1: <goto a> jumps into the scope of local 'x'")
+        ("::a", "t:1: '::' expected near '<eof>'")
+        ("::1::", "t:1: '<name>' expected near '1'")
+        ("a::b", "t:1: '=' expected near '::'")
+        ("return ::a::", "t:1: unexpected symbol near '::'")
+    ])
+}
+
+test "unfinished scripts end in <eof>, so that a prompt can ask for more" {
+    check_messages([
+        ("x", "t:1: '=' expected near '<eof>'")
+        ("x =", "t:1: unexpected symbol near '<eof>'")
+        ("x = a +", "t:1: unexpected symbol near '<eof>'")
+        ("x = (1", "t:1: ')' expected near '<eof>'")
+        ("x = {1", "t:1: '}' expected near '<eof>'")
+        ("x = {1,", "t:1: unexpected symbol near '<eof>'")
+        ("x = 'a\\", "t:1: unfinished string near '<eof>'")
+        ("x = [[a", "t:1: unfinished long string near '<eof>'")
+        ("--[[a", "t:1: unfinished long comment near '<eof>'")
+        ("x.", "t:1: '<name>' expected near '<eof>'")
+        ("f:g", "t:1: function arguments expected near '<eof>'")
+        ("f(1\n", "t:2: ')' expected (to close '(' at line 1) near '<eof>'")
+        ("for i", "t:1: '=' or 'in' expected near '<eof>'")
+        ("function f(", "t:1: <name> or '...' expected near '<eof>'")
+        ("if x", "t:1: 'then' expected near '<eof>'")
+        ("if x then", "t:1: 'end' expected near '<eof>'")
+        ("if x then\nelse\n", "t:3: 'end' expected (to close 'if' at line 1) near '<eof>'")
+        ("while x\ndo x()\n", "t:3: 'end' expected (to close 'while' at line 1) near '<eof>'")
+        ("for i = 1, 2 do\n", "t:2: 'end' expected (to close 'for' at line 1) near '<eof>'")
+        ("do\n", "t:2: 'end' expected (to close 'do' at line 1) near '<eof>'")
+        ("repeat\n", "t:2: 'until' expected (to close 'repeat' at line 1) near '<eof>'")
+        ("\nx = function()\n", "t:3: 'end' expected (to close 'function' at line 2) near '<eof>'")
+        ("while x do goto done", "t:1: 'end' expected near '<eof>'") // the label may still come
+    ])
+}
+
+test "the chunk and the line come first in a message" {
+    let failed = try parse("x = 1\ny = = 2", chunk_label("@game.lua"))
+    let .Err(error) = failed else { fail SyntaxError { message: "it parsed" } }
+    assert error.message == "game.lua:2: unexpected symbol near '='"
+}
+
+// ---- Limits ----
+
+/// `repeated` and `closing` go around `middle` as often as `limit` says.
+priv struct Nesting { start: str = "", repeated: str, middle: str = "", closing: str = "", limit: u64 }
+
+priv fn Nesting.source(nesting: Nesting, count: u64) -> str {
+    let Nesting { start, repeated, middle, closing, .. } = nesting
+    "$start${repeated.repeat(count)}$middle${closing.repeat(count)}"
+}
+
+test "things can be 200 levels deep, and no more" {
+    // The script itself is the first level, and so is an expression around the repeated part.
+    let cases: Vec<Nesting> = [
+        Nesting { repeated: "do ", closing: " end", limit: 199 }
+        Nesting { repeated: "while x do ", closing: " end", limit: 199 }
+        Nesting { repeated: "if x then ", closing: " end", limit: 199 }
+        Nesting { repeated: "if x then else ", closing: " end", limit: 199 }
+        Nesting { repeated: "repeat ", closing: " until x", limit: 199 }
+        Nesting { repeated: "for i in x do ", closing: " end", limit: 199 }
+        Nesting { start: "x = ", repeated: "(", middle: "1", closing: ")", limit: 198 }
+        Nesting { start: "x = ", repeated: "{", closing: "}", limit: 199 }
+        Nesting { start: "x = ", repeated: "{[1] = ", middle: "1", closing: "}", limit: 198 }
+        Nesting { start: "x = ", repeated: "y[", middle: "1", closing: "]", limit: 198 }
+        Nesting { start: "x = ", repeated: "f(", middle: "1", closing: ")", limit: 198 }
+        Nesting { start: "x = ", repeated: "- ", middle: "1", limit: 198 }
+        Nesting { start: "x = ", repeated: "not ", middle: "1", limit: 198 }
+        Nesting { start: "x = ", repeated: "a .. ", middle: "a", limit: 198 }
+        Nesting { start: "x = ", repeated: "a ^ ", middle: "a", limit: 198 }
+        Nesting { start: "x = ", repeated: "function() return ", middle: "1", closing: " end", limit: 99 }
+    ]
+    for case in cases {
+        let deepest = case.source(case.limit)
+        std.r#test.assert_eq(case.repeated, outcome_of(deepest), "OK")
+        // Whoever walks the tree has to survive this one too.
+        let _ = tree_of(deepest)?
+        std.r#test.assert_eq(case.repeated, outcome_of(case.source(case.limit + 1)), "t:1: chunk has too many syntax levels")
+        std.r#test.assert_eq(case.repeated, outcome_of(case.source(100_000)), "t:1: chunk has too many syntax levels")
+    }
+}
+
+test "a chain can have 2000 links, and no more" {
+    let cases: Vec<Nesting> = [
+        Nesting { start: "x = a", repeated: " + a", limit: MAX_CHAIN }
+        Nesting { start: "x = a", repeated: " or a", limit: MAX_CHAIN }
+        Nesting { start: "x = a", repeated: ".b", limit: MAX_CHAIN }
+        Nesting { start: "a", repeated: "[1]", middle: " = 1", limit: MAX_CHAIN }
+        Nesting { start: "a", repeated: "()", limit: MAX_CHAIN }
+        Nesting { start: "a", repeated: ":b(1).c", middle: "()", limit: MAX_CHAIN / 2 - 1 }
+        Nesting { start: "a", repeated: ".b", middle: " = function() end", limit: MAX_CHAIN }
+        Nesting { start: "function a", repeated: ".b", middle: "() end", limit: MAX_CHAIN }
+    ]
+    for case in cases {
+        let longest = case.source(case.limit)
+        std.r#test.assert_eq(case.repeated, outcome_of(longest), "OK")
+        let _ = tree_of(longest)?
+        let message = outcome_of(case.source(case.limit + 1))
+        assert message.starts_with("t:1: expression is too long (limit is 2000 operators, calls and fields in a row) near '")
+    }
+}
+
+test "the links on the way down count together, and those next to each other don't" {
+    // The left end of a chain can hold another chain, so that the tree is as tall as both.
+    let half = " + a".repeat(MAX_CHAIN / 2)
+    assert outcome_of("x = (a$half)$half") == "OK"
+    assert outcome_of("x = (a$half)$half + a").contains("too long")
+    assert outcome_of("x = f(a$half)$half").contains("too long")
+    assert outcome_of("x = (function() return a$half end)()$half").contains("too long")
+    assert outcome_of("x = f(a$half, a$half, {a$half, a$half})") == "OK"
+    assert outcome_of("f(a$half) f(a$half) f(a$half)") == "OK"
+    assert outcome_of("function f() x = a$half; x = a$half; x = a$half end") == "OK"
+}
+
+test "the tallest tree of all can be walked and dropped" {
+    // Both limits at once: 197 parentheses, and nearly 2000 links spread over them.
+    let links = " + a".repeat(MAX_CHAIN / 197)
+    let source = "x = ${"(".repeat(197)}a${"$links)".repeat(197)}"
+    let _ = tree_of(source)?
+}
+
+test "a function can have 200 local variables at a time" {
+    let names = ["a$i" for i in 0..200]
+    let list = std.text.join(names, ", ")
+    let message = "too many local variables (limit is 200) in"
+    assert outcome_of("local $list") == "OK"
+    assert outcome_of("local $list, b") == "t:1: $message main function near '<eof>'"
+    assert outcome_of("local $list local b = 1") == "t:1: $message main function near '='"
+    assert outcome_of("local $list local function f() end") == "t:1: $message main function near '('"
+    assert outcome_of("local $list for i = 1, 2 do end") == "t:1: $message main function near 'end'"
+    assert outcome_of("\nfunction f($list) end") == "OK"
+    assert outcome_of("\nfunction f($list, b) end") == "t:2: $message function at line 2 near ')'"
+    assert outcome_of("\nfunction t:f($list) end") == "t:2: $message function at line 2 near ')'"
+    // Variables of finished blocks and of other functions don't count.
+    assert outcome_of("do local $list end local $list") == "OK"
+    assert outcome_of("local $list; function f() local $list end") == "OK"
+}
+
+// ---- Random scripts ----
+
+/// A script with a bit of everything, to make wrong ones from.
+priv const SAMPLE: str = "#!/usr/bin/lua
+local a, b = 1, 0x1.8p3 --[==[ long ]==]
+function t.x:y(c, ...) local d = {c, k = ..., [1] = 'a\\n\\x41\\u{48}\\z  b'; } return d end
+for i = 1, 10, 2 do if i % 2 == 0 then goto continue elseif a then break else b = -i ^ 2 end ::continue:: end
+for k, v in pairs(t) do a = function() return k .. v, #b end end
+while not a do repeat local z = a // b until z ~= 3e-2 or a and b end
+local function f() return f(a.b[1]:c 'x' {}, [[text
+text]]) end; do goto done; local x ::done:: end
+return f(), (a <= b) == (a >= b), nil, true, false, ..."
+
+/// Pieces that tend to break something in the middle of a script.
+priv const PIECES: [str; 24] = [
+    " end ", " do ", " function ", " if ", " then ", " goto a ", " ::a:: ", "(", ")", "{", "}", "[[", "]]", "'", "\"", "\\"
+    " local x ", " = ", ",", " 0x", "--", " until ", " return ", " break "
+]
+
+test "a random script either parses or fails, but never traps" {
+    assert outcome_of(SAMPLE) == "OK"
+    let sample: [u8] = SAMPLE
+    verify.property(seed: 51, trials: 3000) { mut t =>
+        let source = std.bytes.Bytes.new()
+        source.push_bytes(sample)
+        for _ in 0..1 + t.pick(4) {
+            let at = t.pick(source.len() + 1)
+            let rest = std.slice.to_vec(source.view_of()[at..])
+            source.truncate(at)
+            // Leave something out, put a piece in, or put any byte in.
+            match t.pick(4) {
+                0 => ()
+                1 => source.push_byte(t.pick(256).to_u8())
+                _ => source.push_str(PIECES[t.pick(PIECES.len())])
+            }
+            let skipped = if t.pick(2) == 0 { t.pick(rest.len() + 1) } else { 0 }
+            source.push_bytes(rest.view_of()[skipped..])
+        }
+        let outcome = outcome_of(source)
+        outcome == "OK" || outcome.starts_with("t:")
+    }
+}
+
+test "random bytes either parse or fail, but never trap" {
+    verify.property(seed: 52, trials: 3000) { mut t =>
+        let source = std.bytes.Bytes.new()
+        for _ in 0..t.pick(60) {
+            // Pure noise fails at the first byte. With pieces between it gets further.
+            if t.pick(3) == 0 {
+                source.push_byte(t.pick(256).to_u8())
+            } else {
+                source.push_str(PIECES[t.pick(PIECES.len())])
+            }
+        }
+        let outcome = outcome_of(source)
+        outcome == "OK" || outcome.starts_with("t:")
+    }
+}
+
+test "a script that stops after any word is unfinished, not wrong" {
+    let sample: [u8] = SAMPLE
+    for length in 0..sample.len() {
+        if !is_space(sample[length]) { continue }
+        let outcome = outcome_of(sample[..length])
+        let is_fine = outcome == "OK" || outcome.ends_with("near '<eof>'")
+        std.r#test.assert_eq("the first $length bytes: $outcome", is_fine, true)
+    }
+}

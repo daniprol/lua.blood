@@ -1,0 +1,7 @@
+/// Benchmarks of luna; see README.md.
+Package {
+    name: "luna-bench"
+    entry: "luna_bench.main"
+    caps: [.Stdio]
+    deps: [Dep { name: "luna", caps: [] }]
+}

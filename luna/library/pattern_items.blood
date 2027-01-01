@@ -1,0 +1,166 @@
+/// The items of a pattern that stand for one byte: `a`, `.`, `%d` or `[%w_]`. And the repeats after them,
+/// such as `*`.
+///
+/// `pattern.blood` reads an item once with `read_single` and then compares it with many bytes. Nothing of a pattern
+/// is stored between two searches: reading it again is quick, and mistakes are found when the matcher gets there.
+namespace luna
+
+@derive(Copy)
+pub enum Single {
+    /// `.`
+    Any
+    Byte(u8)
+    /// `%d`
+    Class(Class)
+    /// `[..]`: what is between the brackets is `pattern[start..end]`.
+    Set { start: u64, end: u64 }
+}
+
+@derive(Copy)
+pub enum Repetition { Optional, Longest, AtLeastOne, Shortest }
+
+@inline
+priv fn repeat_after(pattern: [u8], at: u64) -> Option<Repetition> {
+    if at >= pattern.len() { return .None }
+    match pattern[at] {
+        '?' => .Some(.Optional)
+        '*' => .Some(.Longest)
+        '+' => .Some(.AtLeastOne)
+        '-' => .Some(.Shortest)
+        _ => .None
+    }
+}
+
+/// Reads the item at `pattern[at]`. Answers it and the position after it.
+priv fn read_single(pattern: [u8], at: u64) -> (Single, u64) fails { PatternError } {
+    match pattern[at] {
+        '.' => (.Any, at + 1)
+        '[' => {
+            let end = end_of_set(pattern, at + 1)?
+            (.Set { start: at + 1, end }, end + 1)
+        }
+        '%' => {
+            if at + 1 == pattern.len() { fail PatternError { message: "malformed pattern (ends with '%')" } }
+            let letter = pattern[at + 1]
+            (if class_named(letter) is .Some(class) { .Class(class) } else { .Byte(letter) }, at + 2)
+        }
+        byte => (.Byte(byte), at + 1)
+    }
+}
+
+/// The position of the `]` that ends the set whose first byte is at `start`.
+priv fn end_of_set(pattern: [u8], start: u64) -> u64 fails { PatternError } {
+    let at = start
+    if at < pattern.len() && pattern[at] == '^' { at += 1 }
+    // A `]` in the first place is part of the set: `[]]` matches a `]`.
+    let first = at
+    while at < pattern.len() {
+        if pattern[at] == ']' && at > first { return at }
+        // `%]` is a `]` that doesn't end the set.
+        at += if pattern[at] == '%' { 2 } else { 1 }
+    }
+    fail PatternError { message: "malformed pattern (missing ']')" }
+}
+
+/// How much work it takes to compare one byte: a set may be as long as the script likes.
+@inline
+pub fn Single.work(single: Single) -> u64 { if single is .Set { start, end } { end - start } else { 1 } }
+
+@inline
+pub fn Single.matches(single: Single, pattern: [u8], byte: u8) -> bool {
+    match single {
+        .Any => true
+        .Byte(expected) => byte == expected
+        .Class(class) => class.has(byte)
+        .Set { start, end } => set_matches(pattern[start..end], byte)
+    }
+}
+
+/// Whether `[set]` matches `byte`, where `set` looks like `%w_`, `a-z` or `^,`.
+priv fn set_matches(set: [u8], byte: u8) -> bool {
+    let is_inverted = set[0] == '^'
+    let at: u64 = if is_inverted { 1 } else { 0 }
+    while at < set.len() {
+        if set[at] == '%' {
+            let letter = set[at + 1]
+            let is_in = if class_named(letter) is .Some(class) { class.has(byte) } else { letter == byte }
+            if is_in { return !is_inverted }
+            at += 2
+        } else if at + 2 < set.len() && set[at + 1] == '-' {
+            if set[at] <= byte && byte <= set[at + 2] { return !is_inverted }
+            at += 3
+        } else {
+            if set[at] == byte { return !is_inverted }
+            at += 1
+        }
+    }
+    is_inverted
+}
+
+// ---- Kinds of bytes ----
+
+// Each kind is one bit, so a class such as `%w` is a sum of kinds, and one `&` tells whether a byte is
+// in it. The bytes from 128 on have no kind: Lua doesn't know about accented letters.
+priv const LOWER: u8 = 1
+priv const UPPER: u8 = 2
+priv const DIGIT: u8 = 4
+priv const HEX_LETTER: u8 = 8
+priv const PUNCTUATION: u8 = 16
+priv const SPACE: u8 = 32
+priv const CONTROL: u8 = 64
+priv const ZERO: u8 = 128
+
+@derive(Copy)
+pub struct Class {
+    /// The bits of the kinds in this class.
+    priv kinds: u8
+    /// `%D` is everything outside `%d`.
+    priv is_inverted: bool
+}
+
+@inline
+priv fn Class.has(class: Class, byte: u8) -> bool { (KINDS[byte] & class.kinds != 0) != class.is_inverted }
+
+/// The class `%letter`. Any other byte after a `%` stands for itself, as in `%.`, so it has none.
+priv fn class_named(letter: u8) -> Option<Class> {
+    // `| 32` turns a capital letter into a small one.
+    let kinds = match letter | 32 {
+        'a' => LOWER | UPPER
+        'c' => CONTROL
+        'd' => DIGIT
+        'g' => LOWER | UPPER | DIGIT | PUNCTUATION
+        'l' => LOWER
+        'p' => PUNCTUATION
+        's' => SPACE
+        'u' => UPPER
+        'w' => LOWER | UPPER | DIGIT
+        'x' => DIGIT | HEX_LETTER
+        'z' => ZERO
+        _ => 0
+    }
+    if kinds == 0 || letter < 'A' { return .None }
+    .Some(Class { kinds, is_inverted: letter < 'a' })
+}
+
+/// The kinds of all 256 bytes. The compiler runs `sort_bytes` and stores only the table.
+priv const KINDS: [u8; 256] = sort_bytes()
+
+priv fn sort_bytes() -> [u8; 256] {
+    let table: [u8; 256] = [0; 256]
+    for i in 0..128 {
+        let byte = i.to_u8()
+        let kinds: u8 = 0
+        if byte >= 'a' && byte <= 'z' { kinds |= LOWER }
+        if byte >= 'A' && byte <= 'Z' { kinds |= UPPER }
+        if byte >= '0' && byte <= '9' { kinds |= DIGIT }
+        if (byte >= 'a' && byte <= 'f') || (byte >= 'A' && byte <= 'F') { kinds |= HEX_LETTER }
+        // The codes from 9 to 13 are tab, line feed and the like.
+        if byte == ' ' || (byte >= 9 && byte <= 13) { kinds |= SPACE }
+        if byte < 32 || byte == 127 { kinds |= CONTROL }
+        if byte == 0 { kinds |= ZERO }
+        // All that's left are the visible signs.
+        if kinds == 0 { kinds = PUNCTUATION }
+        table[i] = kinds
+    }
+    table
+}

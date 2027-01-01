@@ -1,0 +1,166 @@
+/// Labels: where does each `goto` go?
+///
+/// A `goto` may come before its label, and an inner block may have a label with the same name as an
+/// outer one. So nobody can tell where a `goto` goes before the whole function has been read:
+///
+///     goto done              -- the last line
+///     do
+///         goto done          -- the next line
+///         ::done::
+///     end
+///     ::done::
+///
+/// To know it in time, `find_labels` reads the script once before the parser needs the answer. It
+/// looks only at the words that begin and end blocks, at labels, and at `goto`. That works because
+/// these words can't mean anything else in Lua. Most scripts have no `goto`, and then the parser
+/// never calls it.
+///
+/// It doesn't report mistakes. The parser comes to the same places later, and does that better.
+namespace luna
+
+pub struct Labels {
+    /// The labels, found by where in the source their `::` is.
+    priv numbers: Map<u64, LabelId> = Map.new()
+    /// Where each `goto` goes, found by where in the source that word is.
+    priv targets: Map<u64, GotoTarget> = Map.new()
+    /// What is known about each label. A `LabelId` is a position in this list.
+    priv labels: Vec<Label> = []
+}
+
+priv struct Label {
+    name: str
+    /// The jump forward to it that has the fewest variables; see `bad_jump_to`.
+    jump: Option<ForwardJump> = .None
+}
+
+@derive(Copy)
+pub struct GotoTarget {
+    pub label: LabelId
+    /// How many blocks the jump leaves. 0 means that the label is in the same block.
+    pub blocks_left: u64
+}
+
+/// A `goto` that comes before its label.
+@derive(Copy)
+pub struct ForwardJump {
+    pub line: u32
+    /// How many local variables existed at the `goto`, not counting those in blocks that it leaves.
+    pub visible: u64
+}
+
+/// A block that `find_labels` is in.
+priv struct OpenBlock {
+    is_function: bool
+    labels: Map<str, LabelId>
+    /// The jumps in it, and in blocks inside it, whose label hasn't been found there.
+    waiting: Vec<WaitingGoto>
+}
+
+priv struct WaitingGoto { name: str, position: u64, blocks_left: u64 }
+
+/// Reads the whole source and connects each `goto` to its label.
+pub fn find_labels(source: [u8]) -> Labels {
+    let found = Labels {}
+    let blocks: Vec<OpenBlock> = [new_block(true)]
+    let lexer = Lexer.new(source, "")
+    let token = lexer.next() ?? end_of_file()
+    while token.kind != .EndOfFile {
+        // If the script has a mistake, stop there. The parser won't get any further either.
+        let next = lexer.next() ?? end_of_file()
+        match token.kind {
+            .Do | .Then | .Repeat => blocks.push(new_block(false))
+            .Function => blocks.push(new_block(true))
+            .End | .Until | .ElseIf => close_block(mut blocks, mut found)
+            .Else => {
+                close_block(mut blocks, mut found)
+                blocks.push(new_block(false))
+            }
+            .Goto if next.kind == .Name => {
+                let name = lexer.name_of(next)
+                blocks[blocks.len() - 1].waiting.push(WaitingGoto { name, position: token.start, blocks_left: 0 })
+            }
+            .DoubleColon if next.kind == .Name || next.kind == .Goto => {
+                let name = lexer.name_of(next)
+                found.add_label(mut blocks[blocks.len() - 1], name, token.start)
+                // Go to the `::` after the name, so that it doesn't look like the start of a label.
+                next = lexer.next() ?? end_of_file()
+                if next.kind == .DoubleColon { next = lexer.next() ?? end_of_file() }
+            }
+            _ => ()
+        }
+        // More `end`s than blocks, or more blocks than the parser allows. It will stop here too.
+        if blocks.is_empty() || blocks.len() > MAX_LEVELS { return found }
+        token = move next
+    }
+    while !blocks.is_empty() { close_block(mut blocks, mut found) }
+    found
+}
+
+priv fn new_block(is_function: bool) -> OpenBlock {
+    OpenBlock { is_function, labels: Map.new(), waiting: [] }
+}
+
+priv fn end_of_file() -> Token { Token { kind: .EndOfFile, line: 0, start: 0, end: 0 } }
+
+/// Ends the innermost block. Jumps to a label in it are done, and the others may go further out.
+priv fn close_block(mut blocks: Vec<OpenBlock>, mut found: Labels) {
+    let .Some(block) = (try blocks.pop()).ok() else { return }
+    let OpenBlock { is_function, labels, waiting } = move block
+    for jump in move waiting {
+        if labels.get_cloned(jump.name) is .Some(label) {
+            found.targets.insert(jump.position, GotoTarget { label, blocks_left: jump.blocks_left })
+        } else if !is_function && !blocks.is_empty() {
+            // `goto` can't leave a function, so there the search ends.
+            jump.blocks_left += 1
+            blocks[blocks.len() - 1].waiting.push(move jump)
+        }
+    }
+}
+
+/// A second label with the same name in the same block gets no number.
+priv fn Labels.add_label(mut found: Labels, mut block: OpenBlock, move name: str, position: u64) {
+    if block.labels.contains(name) { return }
+    let id = LabelId { index: found.labels.len().to_u32() }
+    found.labels.push(Label { name: name.clone() })
+    found.numbers.insert(position, id)
+    block.labels.insert(move name, id)
+}
+
+// ---- What the parser asks ----
+
+/// The number of the label whose `::` is at `position`. `.None` means that its block already has a
+/// label with that name.
+pub fn Labels.label_at(labels: Labels, position: u64) -> Option<LabelId> {
+    labels.numbers.get_cloned(position)
+}
+
+/// Where the `goto` at `position` goes. `.None` means that there is no such label.
+pub fn Labels.target_of(labels: Labels, position: u64) -> Option<GotoTarget> {
+    labels.targets.get_cloned(position)
+}
+
+pub fn Labels.name_of(labels: Labels, label: LabelId) -> view str { labels.labels[label.index].name }
+
+/// Remembers a jump to `label`, if it's the one with the fewest variables so far.
+pub fn Labels.note_jump(mut labels: Labels, label: LabelId, jump: ForwardJump) {
+    let is_worse = match labels.labels[label.index].jump {
+        .Some(other) => jump.visible < other.visible
+        .None => true
+    }
+    if is_worse { labels.labels[label.index].jump = .Some(jump) }
+}
+
+/// The jump to `label`, if any, that skips the start of a local variable which exists at the label:
+///
+///     goto skip
+///     local x = 1        -- skipped, so what would x be after the label?
+///     ::skip::
+///     print(x)
+///
+/// `visible` is the number of variables at the label. Lua refuses such a jump.
+pub fn Labels.bad_jump_to(labels: Labels, label: LabelId, visible: u64) -> Option<ForwardJump> {
+    match labels.labels[label.index].jump {
+        .Some(jump) if jump.visible < visible => .Some(jump)
+        _ => .None
+    }
+}

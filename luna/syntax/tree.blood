@@ -1,0 +1,138 @@
+/// The syntax tree: a script as data, the way the parser hands it to the compiler.
+///
+/// `local x = 1 + y` becomes
+///
+///     Statement { line: 1, kind: .Local {
+///         names: [LocalId 0],                               -- x
+///         values: [Binary { .Add, Number 1, Global "y" }]
+///     } }
+///
+/// The parser has already worked out what each name means: a local variable (`.Local`) or a global
+/// one (`.Global`). So the compiler never has to look at names or scopes.
+namespace luna
+
+/// A whole script.
+pub struct Tree {
+    /// The script itself is a function without parameters that takes any number of arguments (`...`).
+    pub main: FunctionBody
+    /// Every local variable of the script. A `LocalId` is a position in this list.
+    pub locals: Vec<LocalVariable>
+}
+
+@derive(Copy, Eq) pub struct LocalId { pub index: u32 }
+
+pub struct LocalVariable {
+    pub name: str
+    /// Whether a function inside the one that declares it uses it, as `count` here:
+    ///
+    ///     local count = 0
+    ///     return function() count = count + 1 end
+    ///
+    /// Such a variable has to outlive the call that made it, so it can't stay in a register.
+    pub is_captured: bool
+}
+
+/// The body of a function, with everything the compiler needs to know about it.
+pub struct FunctionBody {
+    /// For error messages and tracebacks, as in the source: `game.start`, `enemy:hurt`. Empty if it has none.
+    pub name: str
+    /// Its parameters. `function t:f(a)` has the two parameters `self` and `a`.
+    pub parameters: Vec<LocalId>
+    /// Whether the parameters end with `...`.
+    pub takes_varargs: bool
+    pub body: Block
+    /// The line of the word `function`, and the line of its `end`.
+    pub line: u32
+    pub end_line: u32
+}
+
+/// Statements that share a scope: a local variable in it ends where the block ends.
+pub struct Block {
+    pub statements: Vec<Statement>
+    /// The line of the word that closes the block.
+    pub end_line: u32
+}
+
+pub struct Statement { pub line: u32, pub kind: StatementKind }
+
+pub enum StatementKind {
+    /// `local a, b = 1, 2`. The variables exist only after the values are computed.
+    Local { names: Vec<LocalId>, values: Vec<Expression> }
+    /// `local function f() ... end`. Here the variable exists inside the function already.
+    LocalFunction { name: LocalId, function: FunctionBody }
+    /// `a, t.b = 1, 2`. Each target is a `.Local`, `.Global` or `.Index`. `function f() end` is one too.
+    Assign { targets: Vec<Expression>, values: Vec<Expression> }
+    /// A call whose results nobody wants. Always a `.Call` or `.MethodCall`.
+    Call(Expression)
+    Do(Block)
+    While { condition: Expression, body: Block }
+    /// The condition may use the local variables of the body.
+    Repeat { body: Block, condition: Expression }
+    /// `if`, any number of `elseif`, and an `else` that is empty if there is none.
+    If { branches: Vec<Branch>, otherwise: Block }
+    /// `for i = start, limit, step do`. Without a step it is the number 1.
+    NumericFor { variable: LocalId, start: Expression, limit: Expression, step: Expression, body: Block }
+    /// `for k, v in pairs(t) do`
+    GenericFor { variables: Vec<LocalId>, values: Vec<Expression>, body: Block }
+    Return(Vec<Expression>)
+    /// Leaves the innermost loop. The parser has checked that there is one.
+    Break
+    /// `goto name`. The parser has checked that the label exists, and may be jumped to from here.
+    Goto(LabelId)
+    /// `::name::`
+    Label(LabelId)
+}
+
+pub struct Branch { pub condition: Expression, pub body: Block }
+
+/// Labels are numbered through the whole script, so two with one name in different blocks differ.
+@derive(Copy, Eq) pub struct LabelId { pub index: u32 }
+
+/// `line` is where a mistake in it should be reported: the line of the operator, of the opening
+/// parenthesis of a call, or else of its first word.
+pub struct Expression { pub line: u32, pub kind: ExpressionKind }
+
+pub enum ExpressionKind {
+    Nil
+    True
+    False
+    Number(f64)
+    /// The bytes of a string, with escapes such as `\n` already replaced.
+    Text(Vec<u8>)
+    /// `...`
+    Varargs
+    Local(LocalId)
+    Global(str)
+    Function(FunctionBody)
+    /// `object[key]`, and `object.name` with a text as the key.
+    Index { object: Expression, key: Expression }
+    Call { function: Expression, arguments: Vec<Expression> }
+    /// `object:name(arguments)`
+    MethodCall { object: Expression, name: str, arguments: Vec<Expression> }
+    Table(Vec<TableItem>)
+    Unary { operator: UnaryOperator, operand: Expression }
+    Binary { operator: BinaryOperator, left: Expression, right: Expression }
+    /// `and` and `or` are apart from the other operators: they may skip their right side.
+    And { left: Expression, right: Expression }
+    Or { left: Expression, right: Expression }
+    /// `(f())`. Parentheses matter in Lua: they cut several results down to one.
+    Parenthesized(Expression)
+}
+
+/// One item between the braces of `{ 10, x = 20, [f()] = 30 }`.
+pub enum TableItem {
+    /// `10`: gets the next number as its key.
+    Positional(Expression)
+    /// `x = 20` and `[f()] = 30`.
+    Keyed { key: Expression, value: Expression }
+}
+
+@derive(Copy, Eq)
+pub enum UnaryOperator { Negate, Not, Length }
+
+@derive(Copy, Eq)
+pub enum BinaryOperator {
+    Add, Subtract, Multiply, Divide, FloorDivide, Modulo, Power
+    Concat
+    Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual
+}

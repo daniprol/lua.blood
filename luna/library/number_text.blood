@@ -1,0 +1,90 @@
+/// Numbers as text: `print(0.1 + 0.2)` prints `0.3`.
+///
+/// Lua prints with C's `%.14g`: 14 digits, without zeros at the end, and with an exponent if the
+/// number is very large or very small.
+///
+///     100         1.5         0.3         1e+15         1.2345678901235e-07
+///
+/// Two steps get there: `decimal.blood` works out the digits, and this file puts the decimal point
+/// and the zeros around them. `string.format` uses the same functions with other precisions.
+namespace luna
+
+/// Lua's number format is `%.14g`. An `f64` has 15 to 17 good digits, so 14 hide the noise at the end.
+priv const DEFAULT_DIGITS: u64 = 14
+/// Every whole number below this has at most 14 digits.
+priv const FIRST_WITH_15_DIGITS: f64 = 1e14
+
+/// Appends `x` as `print` and `tostring` show it.
+pub fn push_number(mut out: std.bytes.Bytes, x: f64) {
+    // Whole numbers are the most common by far. -0.0 has to stay out: Lua prints it as `-0`.
+    let is_whole = x.abs() < FIRST_WITH_15_DIGITS && std.f64.trunc(x) == x
+    if is_whole && (x != 0.0 || !is_negative(x)) {
+        out.push_i64(x.to_i64())
+        return
+    }
+    if is_negative(x) { out.push_byte('-') }
+    if !x.is_finite() {
+        out.push_str(if x.is_nan() { "nan" } else { "inf" })
+        return
+    }
+    let style = NumberStyle { precision: DEFAULT_DIGITS }
+    push_general(mut out, Decimal.with_digits(x.abs(), DEFAULT_DIGITS), style)
+}
+
+/// Whether the sign bit is set. `x < 0.0` would miss -0.0 and `-nan`.
+pub fn is_negative(x: f64) -> bool { x.to_bits() >> 63 == 1 }
+
+/// How to write a number down.
+@derive(Copy)
+pub struct NumberStyle {
+    /// Digits after the point, or for `push_general` the number of digits altogether.
+    pub precision: u64
+    /// `1E+20` instead of `1e+20`.
+    pub uppercase: bool = false
+    /// C's flag `#`: `push_general` keeps the zeros at the end, and the point stays even if no digit
+    /// follows it.
+    pub alternate: bool = false
+}
+
+/// Appends `decimal` as `%f` does: `3.140000`. It must be rounded to that many places already.
+pub fn push_fixed(mut out: std.bytes.Bytes, decimal: Decimal, style: NumberStyle) {
+    if decimal.point <= 0 { out.push_byte('0') }
+    for i in 0..decimal.point { out.push_byte(decimal.digit(i)) }
+    push_fraction(mut out, decimal, decimal.point, style)
+}
+
+/// Appends `decimal` as `%e` does: `3.140000e+00`. It must be rounded to one digit more than
+/// `style.precision` already.
+pub fn push_scientific(mut out: std.bytes.Bytes, decimal: Decimal, style: NumberStyle) {
+    out.push_byte(decimal.digit(0))
+    push_fraction(mut out, decimal, 1, style)
+    out.push_byte(if style.uppercase { 'E' } else { 'e' })
+    let exponent = decimal.exponent()
+    out.push_byte(if exponent < 0 { '-' } else { '+' })
+    // C writes at least two digits: `1e+05`.
+    if exponent.abs() < 10 { out.push_byte('0') }
+    out.push_i64(exponent.abs())
+}
+
+/// Appends `decimal` as `%g` does: like `%e` if the exponent is below -4 or too large for the
+/// precision, or else like `%f`. It must be rounded to `style.precision` digits already.
+pub fn push_general(mut out: std.bytes.Bytes, decimal: Decimal, style: NumberStyle) {
+    let exponent = decimal.exponent()
+    let is_scientific = exponent < -4 || exponent >= style.precision.to_i64()
+    let digits_before_point = if is_scientific { 1 } else { exponent + 1 }
+    let all_digits = if style.alternate { style.precision } else { decimal.digits.len() }
+    let places = all_digits.to_i64() - digits_before_point
+    let rest = NumberStyle { precision: if places > 0 { places.to_u64() } else { 0 }, ..style }
+    if is_scientific { push_scientific(mut out, decimal, rest) } else { push_fixed(mut out, decimal, rest) }
+}
+
+/// The power of ten of the first digit: 2 for 314 and -3 for 0.00314.
+priv fn Decimal.exponent(decimal: Decimal) -> i64 {
+    if decimal.digits.is_empty() { 0 } else { decimal.point - 1 }
+}
+
+/// Appends the point and `style.precision` digits, starting with digit number `first`.
+priv fn push_fraction(mut out: std.bytes.Bytes, decimal: Decimal, first: i64, style: NumberStyle) {
+    if style.precision > 0 || style.alternate { out.push_byte('.') }
+    for i in 0..style.precision { out.push_byte(decimal.digit(first + i.to_i64())) }
+}

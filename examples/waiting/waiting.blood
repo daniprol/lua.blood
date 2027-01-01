@@ -1,0 +1,59 @@
+/// Scripts that wait, without stopping the program: for scenes, tutorials, or an answer from the network.
+///
+///     blood run examples.waiting.main
+///
+/// A coroutine is a function that can pause. `vm.spawn` makes one of a function in the script, and
+/// `vm.resume` runs it until it pauses. Here two of them take turns.
+namespace examples.waiting
+
+@derive(Copy)
+struct Actor {
+    /// A `luna.Pin` stands for a Lua value that is kept.
+    coroutine: luna.Pin
+    /// When it wants to go on.
+    wakes_at: f64 = 0.0
+    is_done: bool = false
+}
+
+@derive(Copy)
+struct World { now: f64 = 0.0 }
+
+fn new_stage() -> luna.Vm<World> {
+    let vm = luna.Vm.new(World {})
+    vm.register("say") { mut vm => try {
+        let (who, text): (str, str) = (vm.arg(1)?, vm.arg(2)?)
+        vm.state.output.push_str("${vm.world.now}s  $who: $text\n")
+    } }
+    vm.register("wait") { mut vm => try {
+        let seconds: f64 = vm.arg(1)?
+        // This is the whole trick: `yields` pauses the script as soon as this function is done, and what we
+        // give goes to the one who called `vm.resume`.
+        vm.yields()
+        vm.give(seconds)?
+    } }
+    vm
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, luna.Error } {
+    let vm = new_stage()
+    let path = "examples/waiting/guard.lua"
+    vm.run(std.sys.Fs.read(path)?, path)?
+
+    let actors: Vec<Actor> = []
+    for name in ["guard", "thief"] { actors.push(Actor { coroutine: vm.spawn(name)? }) }
+
+    // The loop of the game: 4 pictures a second. A real one would wait in between.
+    while !actors.is_empty() {
+        for i in 0..actors.len() {
+            if actors[i].wakes_at > vm.world.now { continue }
+            match vm.resume(actors[i].coroutine, ())? {
+                .Yielded(.Number(seconds)) => actors[i].wakes_at = vm.world.now + seconds
+                // Its function has returned. (A script that yields something else is over for us too.)
+                _ => actors[i].is_done = true
+            }
+        }
+        actors.retain({ actor => !actor.is_done })
+        std.sys.Stdio.write_out(vm.take_output())?
+        vm.world.now += 0.25
+    }
+}
