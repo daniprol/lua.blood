@@ -17,7 +17,7 @@ namespace luna
 @derive(Copy)
 pub struct Limits {
     /// Calls and loop turns, or as much other work. Each call from Blood, such as `Vm.run`, `Vm.call` or `Vm.resume`,
-    /// may do this many.
+    /// may do this many. `Vm.limit_steps` changes it later.
     pub steps: u64 = std.u64.MAX
     /// Bytes that the values of the script may take, roughly. The default is 1 GB.
     pub memory: u64 = 1_073_741_824
@@ -38,6 +38,16 @@ pub struct Options {
     pub seed: u64 = 0
     pub limits: Limits = Limits {}
 }
+
+/// Changes `Limits.steps` for the calls from Blood that come after this one. So a program can give its settings file
+/// more time than a key press:
+///
+///     vm.limit_steps(10_000_000)
+///     vm.run(settings, "init.lua")?
+///     vm.limit_steps(1_000_000)
+///
+/// What runs already keeps the budget that it has: a call inside another one, and a script from `start`.
+pub fn Vm.limit_steps<World>(mut vm: Vm<World>, steps: u64) { vm.limits.steps = steps }
 
 /// How many steps the run loop gets at a time.
 priv const SLICE: u64 = 100_000

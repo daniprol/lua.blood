@@ -77,6 +77,51 @@ test "a traceback names the places from the inside out" {
     assert places[0].contains("game.lua:1:") && places[1].contains("game.lua:2:") && places[2].contains("game.lua:3:")
 }
 
+test "a traceback goes through functions that call the script" {
+    let vm = Vm.new(())
+    vm.add_module("m", "local function setup() error('no') end\nsetup()")?
+    vm.register("call") { mut vm => try { let _: () = vm.call_value(vm.state.argument(1), ())? } }
+    let inner = "\n\t[C]: in function 'error'\n\ta.lua:1: in function 'bad'\n\ta.lua:2: in function <a.lua:2>"
+    let outer = "\n\ta.lua:2: in main chunk\n\t[C]: ?"
+    let bad = "local function bad() error('no') end\n"
+    let cases: Vec<(str, str)> = [
+        ("${bad}table.sort({ 2, 1 }, function() bad() end)", "$inner\n\t[C]: in function 'sort'$outer")
+        ("${bad}string.gsub('x', 'x', function() bad() end)", "$inner\n\t[C]: in function 'gsub'$outer")
+        ("${bad}call(function() bad() end)", "$inner\n\t[C]: in function 'call'$outer")
+        // One inside the other.
+        ("${bad}call(function() call(function() bad() end) end)",
+            "$inner\n\t[C]: in function 'call'\n\ta.lua:2: in function <a.lua:2>\n\t[C]: in function 'call'$outer")
+        ("require('m')", "\n\t[C]: in function 'error'\n\tm:1: in function 'setup'\n\tm:2: in main chunk\n\t[C]: in function 'require'\n\ta.lua:1: in main chunk\n\t[C]: ?")
+    ]
+    for case in cases {
+        assert (try vm.run(case.0, "a.lua")).is_err()
+        std.r#test.assert_eq(case.0, vm.traceback(), "stack traceback:${case.1}")
+        assert_at_rest(vm)
+    }
+}
+
+test "a traceback is about the last error, also if an earlier one had the same message" {
+    let vm = Vm.new(())
+    // Calls its first argument, ignores the error, and calls the second one. Then it fails with the first error.
+    vm.register("first_error") { mut vm => try {
+        let first = try vm.call_value<(), (), ()>(vm.state.argument(1), ())
+        let _: () = vm.call_value(vm.state.argument(2), ())?
+        first?
+    } }
+    // `load` catches the error of the function that it reads from.
+    vm.run("function early() error('no', 0) end\nload(early)\nfunction nothing() end\nfunction caught() pcall(error, 'other') end", "a.lua")?
+    let cases: Vec<(str, str)> = [
+        ("load(early)\nerror('no', 0)", "\n\t[C]: in function 'error'\n\tb.lua:2: in main chunk\n\t[C]: ?")
+        ("first_error(early, function() error('no', 0) end)",
+            "\n\t[C]: in function 'error'\n\tb.lua:1: in function <b.lua:1>\n\t[C]: in function 'first_error'\n\tb.lua:1: in main chunk\n\t[C]: ?")
+        ("first_error(early, caught)", "\n\t[C]: in function 'first_error'\n\tb.lua:1: in main chunk\n\t[C]: ?")
+    ]
+    for case in cases {
+        assert (try vm.run(case.0, "b.lua")).is_err()
+        std.r#test.assert_eq(case.0, vm.traceback(), "stack traceback:${case.1}")
+    }
+}
+
 test "call passes several arguments and reads several results" {
     let vm = Vm.new(())
     vm.run("function swap(a, b) return b, a end function count(...) return select('#', ...) end", "a.lua")?

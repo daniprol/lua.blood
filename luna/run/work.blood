@@ -42,6 +42,16 @@ pub fn State.work_left(state: State) -> u64 {
 @inline
 pub fn State.debt(state: State) -> u64 { if state.steps < 0 { (-(state.steps + 1)).to_u64() } else { 0 } }
 
+/// The error for a loop that stopped with `.OutOfSteps` and gets no more steps.
+@cold
+pub fn State.out_of_steps(mut state: State) -> Error {
+    // The loop stops before an instruction, and errors blame the one before `next`. That may be the line above
+    // a `while`. Nobody can catch this error, so the function never goes on, and `next` may move.
+    let top = state.thread.frames.len() - 1
+    if state.thread.frames[top].kind == .Script { state.thread.frames[top].next += 1 }
+    state.too_many_steps()
+}
+
 @cold
 pub fn State.too_many_steps(mut state: State) -> Error {
     let error = state.error("too many steps")

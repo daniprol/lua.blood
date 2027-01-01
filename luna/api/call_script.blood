@@ -108,6 +108,7 @@ priv fn nest<World>(
         // would take it for the registers of the next call, and that would fail as well.
         for i in free..vm.state.thread.stack.len() { vm.state.thread.stack[i] = .Nil }
     }
+    vm.last_failure = if done is .Err(error) { .Some(error.value) } else { .None }
     done?
     flushed?
     results
@@ -148,7 +149,7 @@ priv fn drive<World>(
             .CallHost => step = vm.call_host(host)?
             .OutOfSteps => {
                 if may_pause && vm.state.steps_left > 0 { return false }
-                step = if grant_steps(mut vm, SLICE) { .Continue } else { vm.state.unwind(vm.state.too_many_steps(), .Discard)? }
+                step = if grant_steps(mut vm, SLICE) { .Continue } else { vm.state.unwind(vm.state.out_of_steps(), .Discard)? }
             }
         }
     }
@@ -159,6 +160,7 @@ priv fn Vm.call_host<World>(mut vm: Vm<World>, host: (mut Vm<World>) -> Result<(
     let call = vm.state.call
     let kept_alive = vm.state.kept_alive.len()
     vm.after = .Return
+    vm.last_failure = .None
     let next = try {
         if vm.state.heap.natives.items[call.native.index].kind is .Registered(i) {
             // A copy of the pointer. Calling the one in the list would lend out the list, and so the `Vm`.
@@ -182,6 +184,7 @@ priv fn Vm.call_host<World>(mut vm: Vm<World>, host: (mut Vm<World>) -> Result<(
     vm.state.kept_alive.truncate(kept_alive)
     match next {
         .Ok(step) => step
+        .Err(error) if vm.last_failure == .Some(error.value) => vm.state.unwind_traced(error, call.then)?
         .Err(error) => vm.state.unwind(error, call.then)?
     }
 }
