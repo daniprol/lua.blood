@@ -19,7 +19,7 @@ priv fn install_modules<World>(mut vm: luna.Vm<World>) {
 
 /// Reads and compiles a script. The failure is the message.
 priv fn load_script<World>(mut vm: luna.Vm<World>, path: Option<str>) -> luna.Value
-    needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error }
+    needs { Files, std.sys.Stdio } fails { luna.Error }
 {
     let source = std.bytes.Bytes.new()
     match (try read_all(path, vm.state.max_bytes, mut source)) {
@@ -35,7 +35,7 @@ priv fn load_script<World>(mut vm: luna.Vm<World>, path: Option<str>) -> luna.Va
 
 /// Reads a whole file. Some never end, such as `/dev/zero`, so this stops soon after `most` bytes.
 priv fn read_all(path: Option<str>, most: u64, mut source: std.bytes.Bytes)
-    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+    needs { Files, std.sys.Stdio } fails { std.sys.IoError }
 {
     let .Some(name) = path else {
         while source.len() <= most && std.sys.Stdio.read_in(mut source)? > 0 {}
@@ -55,7 +55,7 @@ pub fn without_first_line(source: [u8]) -> [u8] {
 }
 
 /// `loadfile(path)`: the function, or nil and a message.
-priv fn load_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn load_file<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Stdio } fails { luna.Error } {
     let path: Option<str> = vm.arg(1)?
     match (try load_script(mut vm, path)) {
         .Ok(main) => vm.give(main)?
@@ -67,7 +67,7 @@ priv fn load_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Std
 }
 
 /// `dofile(path)`: runs the file, and gives its results.
-priv fn do_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn do_file<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Stdio } fails { luna.Error } {
     let path: Option<str> = vm.arg(1)?
     // The script takes our place. So it may do everything that the one which called us may.
     vm.then_call(load_script(mut vm, path)?)
@@ -77,13 +77,13 @@ priv fn do_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio
 
 /// `require(name)`: the one of the core, with our block. So a module may use `io` while it's loading.
 priv fn require<World>(mut vm: luna.Vm<World>)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error }
+    needs { Files, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error }
 {
     vm.require_with { mut vm => answer(mut vm) }?
 }
 
 /// The loader for files: gives the function of the module, or a text that says where it looked.
-priv fn search_files<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn search_files<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
     let name: str = vm.arg(1)?
     let .Text(path) = vm.state.package_field("path") else { fail vm.fault("'package.path' must be a string") }
     let places = ""

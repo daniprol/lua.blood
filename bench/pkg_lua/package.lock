@@ -4,9 +4,9 @@ Lock {
       name: "lua"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      ref: "refs/tags/v0.0.22"
-      commit: "0d07ddcf89721ce27cff19f8a346029fc0f28937"
-      hash: "blake3:86f75f70e79199b10c4c78a6ea23ff6d8f4b102f50617cb6e65b9a0dd3f98c92"
+      ref: "refs/tags/v0.0.30"
+      commit: "c28f09053cb2fdabfd3bd6ee6aa8222ad3614309"
+      hash: "blake3:b9b85605d1768d39a7ffced8fc28d9d3cd669fc2424bfd6b4b0e1d7f49d33d96"
       path: "pkg/lua"
     }
   ]

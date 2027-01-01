@@ -115,18 +115,20 @@ test "6. a function that writes a file" {
 }
 
 test "7. opt in to files and the clock" {
-    provide { std.sys.Host } {
+    // Scripts have no `io` at all.
+    let plain = luna.Vm.new(())
+    let r = try plain.run("io.write('hi')", "game.lua")
+    let .Err(e) = r else { std.r#test.fail_msg("it ran"); return }
+    std.r#test.assert_eq("no io", plain.explain(e), "game.lua:1: attempt to index global 'io' (a nil value)")
+
+    // With `luna_os` they do. `Files.Live` keeps the files that they open, and closes them at the end of the block.
+    provide { std.sys.Host, luna_os.Files.Live } {
         let vm = luna.Vm.new(())
         luna_os.install(mut vm)
         vm.run_with("text, problem = io.open('/no/such/file') now = os.clock()", "game.lua") { mut vm => luna_os.answer(mut vm) }?
         let problem: str = vm.global("problem")?
         std.r#test.assert_eq("problem", problem, "/no/such/file: No such file or directory")
     }
-    // Without that, scripts have no `io` at all.
-    let plain = luna.Vm.new(())
-    let r = try plain.run("io.write('hi')", "game.lua")
-    let .Err(e) = r else { std.r#test.fail_msg("it ran"); return }
-    std.r#test.assert_eq("no io", plain.explain(e), "game.lua:1: attempt to index global 'io' (a nil value)")
 }
 
 test "8. a function that waits: the script reads as if it blocked" {

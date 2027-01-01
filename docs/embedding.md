@@ -372,11 +372,17 @@ fn load_rules(mut vm: luna.Vm<()>, path: str) -> bool needs { std.sys.Fs, std.sy
 
 ## Files and the clock
 
-The package in the folder `luna_os` has `io`, `os`, `dofile`, `loadfile` and `require` for files. You opt in at three places: `caps` in your
-`package.blood`, `install`, and `answer` in the block.
+The package in the folder `luna_os` has `io`, `os`, `dofile`, `loadfile` and `require` for files. You opt in at four places: `caps` in your
+`package.blood`, `install`, `answer` in the block, and `luna_os.Files.Live`. That last one keeps the files that scripts open.
 
 ```blood
-fn run_trusted(source: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error } {
+pub fn main() fails { luna.Error } {
+    provide { std.sys.Host, luna_os.Files.Live } { run_trusted("beep() print(os.date())")? }
+}
+
+fn run_trusted(source: str)
+    needs { luna_os.Files, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error }
+{
     let vm = luna.Vm.new(())
     luna_os.install(mut vm)
     vm.allow("beep")
@@ -387,6 +393,8 @@ fn run_trusted(source: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, st
 }
 ```
 
+- At the end of the block with `luna_os.Files.Live`, files that scripts left open are closed. Put it around everything that runs scripts, and
+  make one for each thread: while one script waits for a pipe, the others with the same `Files` wait too.
 - With `install`, `print` writes to the screen by itself, through the block. Use the `_with` forms everywhere.
 - A script then has the same rights as your program. There is no way to allow only some files. For that, write functions of your own.
 - `os.exit` can't be caught by the script, and it does not end your program. It is a `luna.Error`, and `luna_os.exit_code(mut vm)` tells you

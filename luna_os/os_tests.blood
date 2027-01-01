@@ -35,7 +35,7 @@ test "counting days works both ways" {
 }
 
 test "the functions of os work on the real system" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "local now = os.time() assert(now > 1.6e9 and now % 1 == 0) assert(os.clock() >= 0)
         local t = os.date('*t', now) assert(os.time(t) == now)
         assert(os.date('*t', 1e300) == nil and os.time({ year = 1e18, month = 1, day = 1 }) == nil)
@@ -60,7 +60,7 @@ test "the functions of os work on the real system" {
 }
 
 test "os.exit can't be caught, and the program sees the code" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Files.Live } {
         for (call, code) in [("os.exit(3)", 3u8), ("os.exit()", 0), ("os.exit(false)", 1), ("os.exit(-1)", 255), ("error('x')", 100)] {
             let vm = luna.Vm.new(())
             install(mut vm)
@@ -73,7 +73,7 @@ test "os.exit can't be caught, and the program sees the code" {
 }
 
 test "dofile and loadfile run a script from a file" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "local f = io.open(dir .. '/part.lua', 'w') f:write('#!/usr/bin/luna\\nlocal a = ... x = (x or 0) + 1 io.write(\"\") return x, a') f:close()
         local a, b = dofile(dir .. '/part.lua') assert(a == 1 and b == nil and x == 1)
         local main = assert(loadfile(dir .. '/part.lua')) a, b = main('given') assert(a == 2 and b == 'given')
@@ -84,7 +84,7 @@ test "dofile and loadfile run a script from a file" {
 }
 
 test "a file without an end doesn't fill the memory" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Files.Live } {
         let vm = luna.Vm.with_options((), luna.Options { limits: luna.Limits { memory: 1_000_000 } })
         install(mut vm)
         for script in ["loadfile('/dev/zero')", "io.open('/dev/zero'):read('*a')", "io.open('/dev/zero'):read('*l')", "io.open('/dev/zero'):read(1e9)"] {
@@ -96,7 +96,7 @@ test "a file without an end doesn't fill the memory" {
 }
 
 test "require finds files" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Files.Live } {
         let folder = std.r#test.TempDir.with_prefix("luna")?
         defer std.r#test.TempDir.close_quiet(move folder)
         std.sys.Fs.create_dir("${folder.path()}/game")?
