@@ -264,6 +264,60 @@ test "the block writes the output while the script runs" {
     std.r#test.assert_eq("writes", std.text.join(writes, "|"), "short\nlonger\n|end\n")
 }
 
+test "an error lives until the block has written the output" {
+    let vm = Vm.new(())
+    vm.state.collect_always()
+    vm.allow("save")
+    vm.stream_output(0)
+    let result = try vm.run_with("print('hi') error('went ' .. 'wrong')", "a.lua") { mut vm => try {
+        let _ = vm.take_output()
+        vm.run("local t = {} for i = 1, 10 do t[i] = 'new ' .. i end", "b.lua")?
+    } }
+    std.r#test.assert_eq("message", message_of(mut vm, move result), "a.lua:1: went wrong")
+}
+
+test "a function knows the line that called it" {
+    let vm = Vm.new(Counter {})
+    with_coroutines(mut vm)
+    vm.register("where") { mut vm => try {
+        match vm.caller() {
+            .Some(place) => vm.give("${place.file} ${place.line}")?
+            .None => vm.give("nowhere")?
+        }
+    } }
+    vm.run("""
+        print(where())
+        local function from_here()
+            return (where())
+        end
+        print(from_here())
+        print(select(2, pcall(where)))
+        print(({ table.concat({ 1 }), where() })[2], coroutine.wrap(where)())
+        """, "C:/a b.lua")?
+    std.r#test.assert_eq("output", vm.take_output(), "C:/a b.lua 1\nC:/a b.lua 3\nC:/a b.lua 6\nC:/a b.lua 7\tnowhere\n")
+    let answer: str = vm.call("where", ())?
+    assert answer == "nowhere"
+}
+
+test "tidy collects garbage only if there is enough of it" {
+    let vm = Vm.new(Counter {})
+    vm.register("tidy") { mut vm => { vm.tidy(); .Ok(()) } }
+    vm.tidy()
+    assert vm.state.collections == 0
+    vm.run("kept = {} for i = 1, 2000 do kept[i] = { i } end for i = 1, 3000 do local t = { i } end", "a.lua")?
+    // Not in the middle of something: a function may still hold values.
+    vm.run("tidy()", "a.lua")?
+    let (before, collections) = (vm.state.heap.bytes, vm.state.collections)
+    vm.tidy()
+    assert vm.state.collections == collections + 1 && vm.state.heap.bytes < before
+    vm.tidy()
+    vm.run("local t = {}", "a.lua")?
+    vm.tidy()
+    assert vm.state.collections == collections + 1
+    let count: f64 = vm.call_value(vm.load("return #kept", "a.lua")?, ())?
+    assert count == 2000.0
+}
+
 test "bind makes a function that remembers something" {
     let vm = Vm.new(())
     let add = vm.new_function("add") { mut vm => try {

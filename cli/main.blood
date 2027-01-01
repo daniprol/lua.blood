@@ -118,7 +118,7 @@ fn run_command(move command: Command) -> u8
         }
         if command.is_interactive { std.sys.Stdio.write_out(VERSION)?; run_repl(mut vm)? } else { 0 }
     } catch {
-        luna.Error { value, is_limit } => report(mut vm, luna.Error { value, is_limit })
+        luna.Error { value, limit } => report(mut vm, luna.Error { value, limit })
         std.sys.IoError { kind, path: file } => report_no_file(file, kind.message())
     }
 }
@@ -185,7 +185,7 @@ fn show_listing(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
         std.sys.Stdio.write_out(luna.listing(vm.state.heap, vm.state.prototypes, prototype))?
         0
     } catch {
-        luna.Error { value, is_limit } => report(mut vm, luna.Error { value, is_limit })
+        luna.Error { value, limit } => report(mut vm, luna.Error { value, limit })
         std.sys.IoError { kind, path: file } => report_no_file(file, kind.message())
     }
 }

@@ -60,6 +60,24 @@ pub fn Vm.bad_argument<World>(mut vm: Vm<World>, i: u64, problem: str) -> Error 
     vm.state.argument_error(i, words)
 }
 
+/// A line of a script.
+@derive(Eq, Show)
+pub struct ScriptLine {
+    /// What the program called the script, as in `vm.run(source, "game.lua")`.
+    pub file: str
+    /// Counted from 1.
+    pub line: u32
+}
+
+/// The line that called this function. For a program that wants to say later where something comes from, such as a key
+/// that a script has defined. It's `.None` if no script did, for example in a coroutine that runs only this function.
+pub fn Vm.caller<World>(vm: Vm<World>) -> Option<ScriptLine> {
+    let level = vm.state.nearest_script()?
+    let frame = vm.state.thread.frames[vm.state.thread.frames.len() - level]
+    let prototype = vm.state.prototype_of(frame.function)
+    .Some(ScriptLine { file: prototype.chunk.clone(), line: prototype.line_before(frame.next) })
+}
+
 /// The whole name of the function that the script called, such as `game.spawn`, for the block of `run_with`.
 /// Or `(flush)`; see `stream_output`.
 pub fn Vm.called<World>(vm: Vm<World>) -> str {
@@ -77,9 +95,15 @@ priv fn kept_by_program<World>(vm: Vm<World>, i: u64) -> Value {
 
 // ---- What happens after the function ----
 
-/// Makes the script wait: its coroutine pauses as soon as this function is done. What you gave goes to
-/// whoever resumes the coroutine, and what they pass next time is what the script gets. See `wait.blood`.
+/// Makes the script wait: its coroutine pauses as soon as this function is done. What you gave is what your
+/// `Vm.resume` answers, and what you pass to the next `Vm.resume` is what the script gets. See `wait.blood`.
+///
+/// It doesn't matter if the script has coroutines of its own. They all pause together, and go on together.
 pub fn Vm.yields<World>(mut vm: Vm<World>) { vm.after = .Yield }
+
+/// Whether `yields` can work here. It can't outside of a coroutine, and also not inside a function that `table.sort`
+/// or `string.gsub` calls. If you don't ask, the script gets an error that says so.
+pub fn Vm.can_wait<World>(vm: Vm<World>) -> bool { vm.state.coroutine_of_program() is .Ok(_) }
 
 /// Lets `function` go on in the place of this one: it gets what you gave as its arguments, and its results
 /// go to the script. Unlike `call_value` this doesn't nest, so the function may do anything, also wait.

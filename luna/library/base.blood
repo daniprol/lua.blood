@@ -287,7 +287,7 @@ pub fn State.give_loaded(mut state: State, source: TextId, name: TextId, globals
             state.give(function)
         }
         .Err(error) => {
-            if error.is_limit { fail error }
+            if error.limit.is_some() { fail error }
             state.give(.Nil)
             state.give(error.value)
         }

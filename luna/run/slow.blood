@@ -297,7 +297,7 @@ priv fn State.join(mut state: State, from: u64, to: u64) -> Value fails { Error 
             _ => {}
         }
     }
-    state.heap.text_value(bytes)
+    .Text(state.heap.text_of(move bytes))
 }
 
 // ---- Comparisons ----

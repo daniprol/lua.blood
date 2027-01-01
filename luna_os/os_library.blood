@@ -39,7 +39,7 @@ priv fn exit<World>(mut vm: luna.Vm<World>) -> luna.Error {
     // Like the system, keep the last 8 bits.
     let last_bits = (code.to_i64() & 255).to_f64()
     vm.state.heap.set_field(vm.state.registry, EXIT_CODE, .Number(last_bits))
-    luna.Error { value: vm.state.heap.text_value("the script called os.exit"), is_limit: true }
+    luna.Error { value: vm.state.heap.text_value("the script called os.exit"), limit: .Some(.Exit) }
 }
 
 /// If the last error came from `os.exit`, this is the code that the script passed. Asking takes it away.

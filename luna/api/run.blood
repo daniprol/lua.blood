@@ -17,7 +17,7 @@
 ///             "save" => {
 ///                 try { std.sys.Fs.write_atomic(vm.arg(1)?, vm.arg(2)?)? } catch {
 ///                     std.sys.IoError { kind, .. } => fail vm.fault(kind.message())
-///                     luna.Error { value, is_limit } => fail luna.Error { value, is_limit }
+///                     luna.Error { value, limit } => fail luna.Error { value, limit }
 ///                 }
 ///             }
 ///             name => fail vm.fault("no function '$name'")

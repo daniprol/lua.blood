@@ -29,7 +29,7 @@ pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys
             if reload_if_changed(mut vm, mut last)? { std.sys.Stdio.write_out("(loaded $PATH)\n")? }
         } catch {
             // While somebody is typing, the file may be half finished. Tell them, and keep the old version.
-            luna.Error { value, is_limit } => std.sys.Stdio.eprintln(vm.explain(luna.Error { value, is_limit }))
+            luna.Error { value, limit } => std.sys.Stdio.eprintln(vm.explain(luna.Error { value, limit }))
             std.sys.IoError { kind, path } => std.sys.Stdio.eprintln("$path: ${kind.message()}")
         }
         let _: () = vm.call("tick", ())?

@@ -151,7 +151,8 @@ priv fn State.string_rep(mut state: State) fails { Error } {
         bytes.push_bytes(state.heap.text_bytes(separator))
         bytes.push_bytes(state.heap.text_bytes(text))
     }
-    state.give_text(bytes)
+    state.count_work(size)
+    state.give(.Text(state.heap.text_of(move bytes)))
 }
 
 // ---- Patterns ----
@@ -197,7 +198,7 @@ priv fn State.next_match(mut state: State) fails { Error } {
     let kept: view Vec<Value> = state.heap.natives.items[own].kept
     let (.Text(text), .Text(pattern), .Number(start)) = (kept[0], kept[1], kept[2]) else { return }
     let captures = Captures.new()
-    captures.work_left = state.work_left()
+    captures.limit_work(state.work_left(), state.deadline)
     let result = try find_next(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start.to_u64(), mut captures)
     let .Some(whole) = state.found(move result, captures)? else { return }
     // After an empty match go one byte further, or the loop would never end.
@@ -210,7 +211,7 @@ priv fn State.next_match(mut state: State) fails { Error } {
 pub fn State.search(
     mut state: State, text: TextId, pattern: TextId, start: u64, mut captures: Captures,
 ) -> Option<PatternMatch> fails { Error } {
-    captures.work_left = state.work_left()
+    captures.limit_work(state.work_left(), state.deadline)
     let result = try find_pattern(state.heap.text_bytes(text), state.heap.text_bytes(pattern), start, mut captures)
     state.found(move result, captures)?
 }
@@ -219,11 +220,11 @@ pub fn State.search(
 priv fn State.found(
     mut state: State, move result: Result<Option<PatternMatch>, PatternError>, captures: Captures,
 ) -> Option<PatternMatch> fails { Error } {
-    state.count_work(state.work_left() - captures.work_left)
+    state.count_work(state.work_left() - captures.work_left())
     state.check_work()?
     match result {
         .Ok(whole) => whole
-        .Err(e) => fail state.error(e.message)
+        .Err(e) => fail if state.is_late() { state.stopped(.Time) } else { state.error(e.message) }
     }
 }
 

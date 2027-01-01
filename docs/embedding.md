@@ -64,6 +64,10 @@ ready
 
 `print` fills a buffer. If nobody takes the output it counts for the memory limit, so take it now and then.
 
+Now and then luna looks for values that no script can reach any more, and frees them. For each megabyte in use that takes about half a
+thousandth of a second. In a program that should answer at once, call `vm.tidy()` while nobody waits. It does this work early, if there is
+enough of it.
+
 ## Values
 
 | Blood | Lua |
@@ -264,6 +268,10 @@ assert vm.take_output() == "Halt!\nPass.\n"
 `vm.yields()` pauses the script when your function is done. What you give goes to `resume`. What you pass to the next `resume` is the
 result of `wait` in the script. When to resume is up to you: after two seconds, after a click, or when the network has answered.
 
+- A script may call `wait` inside coroutines of its own. Then all of them pause together, and `resume` goes on in the innermost one.
+- It can't wait inside a function that `table.sort` or `string.gsub` calls, or outside of a coroutine, as in `vm.run("wait(1)", ..)`. That is
+  an error for the script. If you want to say it in your own words, ask `vm.can_wait()` first.
+
 `spawn` keeps the coroutine until its function returns. If you don't want it to finish, `unpin` it.
 
 ## Scripts in parts
@@ -297,22 +305,28 @@ fn run_guarded(source: str) -> str needs { std.sys.Random } {
         vm.run(source, "guest.lua")?
         vm.take_output()
     } catch {
-        error => "${if error.is_limit { "stopped" } else { "failed" }}: ${vm.explain(error)}\n"
+        error => "${if error.limit.is_some() { "stopped" } else { "failed" }}: ${vm.explain(error)}\n"
     }
 }
 ```
 
-`run_guarded("while true do end")` answers `stopped: guest.lua:1: too many steps`.
+`run_guarded("while true do end")` answers `stopped: guest.lua:1: too many steps`. `error.limit` says which limit it was, such as
+`.Some(.Steps)`.
 
 | Limit | What it counts | Default | Can `pcall` catch it? |
 |---|---|---|---|
 | `steps` | Calls and turns of loops, for each `run`, `call` or `resume`. Long library calls count as many. | no limit | No |
+| `milliseconds` | The time for each `run`, `call` or `resume`, with the time that your functions take meanwhile | no limit | No |
 | `memory` | Bytes of all values of the script, roughly | 1 GB | No |
 | `depth` | Lua functions that wait for each other | 200,000 | Yes, as `stack overflow` |
 | `nesting` | Blood and Lua that call each other in turn | 200, which is also the most | Yes |
 
-`vm.limit_steps(10_000_000)` changes `steps` for the calls that come after it. So the same `Vm` can give a settings file more time than
-a key press. What runs already keeps the budget that it has.
+`vm.limit_time(200)` and `vm.limit_steps(10_000_000)` change these limits for the calls that come after it. So the same `Vm` can give a
+settings file more time than a key press. What runs already keeps what it has.
+
+Limit the time if somebody waits for the script, and the steps if a script should get equally far on every computer. You can also set both.
+A script stops within a few milliseconds after its time is over. Two things can take longer: a function of yours, and sorting a list of
+hundreds of thousands of items.
 
 What is safe without any limit: a script can't reach files, the network, the clock or the environment, unless you hand it a function that
 does. It can't load machine code, and it can't see the memory of your program.
@@ -320,7 +334,7 @@ does. It can't load machine code, and it can't see the memory of your program.
 What a hostile script can still do:
 
 - **Use up what you allow.** One million steps can take a few milliseconds, or a quarter of a second if each one does much work. The memory
-  limit doesn't count everything at once: with large texts and output, a script can bring the whole program to about four times that.
+  limit doesn't count everything at once: with large texts and output, a script can bring the whole program to about three times that.
 - **Call your functions** in any order, with any arguments, as often as its steps allow. The work inside your functions is not counted.
   Check numbers that come from a script before you use them as an index, a size or a path.
 - **Change everything that is Lua** in its `Vm`: replace `print`, change methods of your objects with the `debug` library, remove a
@@ -361,8 +375,8 @@ fn load_rules(mut vm: luna.Vm<()>, path: str) -> bool needs { std.sys.Fs, std.sy
         vm.run(std.sys.Fs.read(path)?, path)?
         true
     } catch {
-        luna.Error { value, is_limit } => {
-            std.sys.Stdio.eprintln(vm.explain(luna.Error { value, is_limit }))
+        luna.Error { value, limit } => {
+            std.sys.Stdio.eprintln(vm.explain(luna.Error { value, limit }))
             false
         }
         std.sys.IoError { kind, .. } => { std.sys.Stdio.eprintln("$path: ${kind.message()}"); false }

@@ -246,7 +246,7 @@ priv fn Vm.load_script<World>(mut vm: Vm<World>) fails { Error } {
                 vm.state.set_argument(1, text)
             }
             .Err(error) => {
-                if error.is_limit { fail error }
+                if error.limit.is_some() { fail error }
                 vm.state.give(.Nil)
                 return vm.state.give(error.value)
             }

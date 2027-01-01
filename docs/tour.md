@@ -264,6 +264,9 @@ its thread.
 One thing can't be put aside: a Blood function that waits for a Lua function, such as `table.sort` with a comparison function. Blood's own
 stack can't be swapped. A `Boundary` frame marks such a place, and while there is one, `yield` is an error.
 
+A function of your program can pause a script too, with `Vm.yields`. Then the script waits for the program, and not for the script that
+resumed it. So `wait_for_program` puts all coroutines aside, down to the one that the program itself has resumed.
+
 ## 9. Errors
 
 Read: [errors.blood](../luna/run/errors.blood), [unwind.blood](../luna/run/unwind.blood).
@@ -295,7 +298,8 @@ one rule for everybody who writes Blood code here:
 
 Ways to keep it: `state.kept_alive` inside the interpreter, `vm.pin` in your program. The fourth exercise below shows what happens without.
 
-[work.blood](../luna/run/work.blood) is about another kind of counting: how much a script did, for `Limits.steps`.
+[work.blood](../luna/run/work.blood) is about another kind of counting: how much a script did, for `Limits.steps`. It also looks at the clock,
+for `Limits.milliseconds`.
 
 ## 11. Library functions
 

@@ -35,7 +35,7 @@ pub fn State.unwind_traced(mut state: State, failure: Error, called_for: Then) -
                 state.thread.boundaries -= 1
                 fail error
             }
-            if frame.kind == .Protected && !error.is_limit {
+            if frame.kind == .Protected && error.limit.is_none() {
                 let handler = state.thread.stack[frame.base]
                 if handler_failed { return state.handler_failed(i)? }
                 if handler.is_nil() { return state.caught(i, error.value)? }
@@ -44,7 +44,7 @@ pub fn State.unwind_traced(mut state: State, failure: Error, called_for: Then) -
                 match (try state.call_with(handler, [error.value], .Handled)) {
                     .Ok(step) => return step
                     .Err(e) => {
-                        if e.is_limit { error = e; continue }
+                        if e.limit.is_some() { error = e; continue }
                         return state.handler_failed(i)?
                     }
                 }
@@ -57,13 +57,13 @@ pub fn State.unwind_traced(mut state: State, failure: Error, called_for: Then) -
         state.results.truncate(state.results_start)
         let then = state.leave_coroutine(.Dead)
         state.results.truncate(state.results_start)
-        if !is_wrapped && !error.is_limit {
+        if !is_wrapped && error.limit.is_none() {
             state.results.push(.Bool(false))
             state.results.push(error.value)
             return state.finish(then)?
         }
         handler_failed = then is .Handled
-        if error.value is .Text(message) && !error.is_limit {
+        if error.value is .Text(message) && error.limit.is_none() {
             // As in Lua 5.1, the message gets the place of the call of `wrap`'s function in front.
             error.value = .Text(state.with_position(state.heap.text_bytes(message).to_vec()))
         }

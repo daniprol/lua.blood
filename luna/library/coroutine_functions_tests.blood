@@ -185,5 +185,5 @@ test "the stacks of sleeping coroutines count for the memory limit" {
         local all = {}
         for i = 1, 10000 do all[i] = coroutine.wrap(deep) all[i](1000) end
         """, "=script")
-    assert done is .Err(e) && e.is_limit
+    assert done is .Err(e) && e.limit.is_some()
 }

@@ -102,5 +102,5 @@ test "load stops when a script grows beyond the memory limit" {
     let vm = Vm.new(())
     vm.state.max_bytes = 1_000_000
     let done = try vm.run("load(function() return ' this script never ends ' end)", "=script")
-    assert done is .Err(e) && e.is_limit
+    assert done is .Err(e) && e.limit.is_some()
 }

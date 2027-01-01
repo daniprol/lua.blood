@@ -43,6 +43,19 @@ pub fn Heap.text(mut heap: Heap, bytes: [u8]) -> TextId {
     heap.add_text(bytes.to_vec(), hash, place)
 }
 
+/// From this size on, not copying saves more than it costs.
+priv const LONG_TEXT: u64 = 256
+
+/// The same for bytes that were made for this, in a list with just enough room. A long text takes over the list, so
+/// there are never two copies of it.
+pub fn Heap.text_of(mut heap: Heap, move bytes: std.bytes.Bytes) -> TextId {
+    if bytes.len() < LONG_TEXT { return heap.text(bytes) }
+    let hash = heap.hash_text(bytes)
+    let (id, place) = heap.search_text(bytes, hash)
+    if id != FREE_PLACE { return TextId { index: id } }
+    heap.add_text(std.bytes.Bytes.into_vec(move bytes), hash, place)
+}
+
 /// The text of the bytes `from` to `to` of another one: `s:sub(2, 4)` and what a pattern captured. The bytes are
 /// part of the heap, and Blood doesn't let us change the heap while we look at them. So they are only copied
 /// if the text is new.

@@ -47,11 +47,14 @@ pub struct State {
     pub steps: i64 = 0
     /// The part of `Limits.steps` that the loop hasn't got yet.
     pub steps_left: u64 = 0
+    /// When the script has to be done, on the clock of `std.perf.now_ns`; see `Limits.milliseconds`.
+    pub deadline: u64 = NEVER
     /// How many calls may be going on, and how many bytes may be in use.
     pub max_frames: u64
     pub max_bytes: u64
-    /// How often the garbage collector ran.
+    /// How often the garbage collector ran, and how many bytes were left the last time.
     pub collections: u64 = 0
+    pub bytes_kept: u64 = 0
     /// For tests, see `collect_always`.
     pub collects_always: bool = false
     /// Whether `collectgarbage("stop")` was called.
