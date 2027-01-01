@@ -178,6 +178,16 @@ pub fn Vm.take_output_bytes<World>(mut vm: Vm<World>) -> std.bytes.Bytes {
 ///     "(flush)" => std.sys.Stdio.write_out(vm.take_output_bytes())
 pub fn Vm.stream_output<World>(mut vm: Vm<World>, size: u64) { vm.flush_at = .Some(size) }
 
+// ---- Memory ----
+
+/// Collects garbage, if scripts have made much since the last time. Without this it still happens, but in the middle
+/// of some script, which then takes a few milliseconds longer. So a program with somebody in front of it calls this
+/// when there is nothing else to do. If there's little garbage, it costs nothing.
+///
+/// Like a call of Lua, this ends the life of values that aren't pinned; see `pin.blood`. Inside a function that a
+/// script calls it does nothing.
+pub fn Vm.tidy<World>(mut vm: Vm<World>) { if vm.nesting == 0 { vm.state.tidy() } }
+
 // ---- Errors ----
 
 /// The message of an error. Any value can be an error in Lua. A table may have `__tostring`.

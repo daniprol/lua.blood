@@ -88,6 +88,109 @@ test "a script can't wait through a function that calls it back" {
     assert_at_rest(vm)
 }
 
+test "a script waits inside coroutines of its own" {
+    let vm = with_wait()
+    vm.state.collect_always()
+    vm.run("""
+        function read(name) return name .. wait(#name) end
+        -- A script that reads two files, and hands on each line. Another coroutine goes through them.
+        local function lines()
+            return coroutine.wrap(function()
+                for _, name in ipairs({ 'a', 'bb' }) do coroutine.yield(read(name)) end
+                return 'end'
+            end)
+        end
+        function main(first)
+            local next_line = lines()
+            local inner
+            local co = coroutine.create(function()
+                inner = coroutine.running()
+                local line = next_line()
+                coroutine.yield('mine')
+                return line, next_line(), coroutine.status(outer)
+            end)
+            outer = coroutine.running()
+            print(first, coroutine.resume(co))
+            print(coroutine.status(co), co == inner)
+            print(coroutine.resume(co))
+            print(next_line(), pcall(next_line))
+            return 'done'
+        end
+    """, "ai.lua")?
+    let main = vm.spawn("main")?
+    assert vm.resume(main, "go")? == .Yielded(.Number(1.0))
+    // Meanwhile others may run, also on the same coroutines.
+    vm.run("print(coroutine.status(outer), coroutine.resume(coroutine.create(function() return 1 end)))", "b.lua")?
+    assert vm.resume(main, 10.0f64)? == .Yielded(.Number(2.0))
+    let .Done(value) = vm.resume(main, 20.0f64)? else { std.r#test.fail_msg("it isn't done"); return }
+    std.r#test.assert_eq("answer", vm.explain(Error { value }), "done")
+    std.r#test.assert_eq("output", vm.take_output(), """
+        suspended\ttrue\t1
+        go\ttrue\tmine
+        suspended\ttrue
+        true\ta10\tbb20\tnormal
+        end\tfalse\tcannot resume dead coroutine
+
+        """)
+    vm.state.collect()
+    assert vm.state.audit() == 0
+    assert_at_rest(vm)
+}
+
+test "errors find their way through coroutines that waited" {
+    let vm = with_wait()
+    vm.run("""
+        function fails_after_wait(catches)
+            local co = coroutine.create(function() wait(1) error('oops') end)
+            if catches then print(coroutine.resume(co)) wait(2) return end
+            coroutine.wrap(function() wait(1) error('oops') end)()
+        end
+    """, "ai.lua")?
+    let caught = vm.spawn("fails_after_wait")?
+    let _ = vm.resume(caught, true)?
+    assert vm.resume(caught, ())? == .Yielded(.Number(2.0))
+    assert vm.resume(caught, ())? == .Done(.Nil)
+    std.r#test.assert_eq("output", vm.take_output(), "false\tai.lua:2: oops\n")
+    let not_caught = vm.spawn("fails_after_wait")?
+    let _ = vm.resume(not_caught, false)?
+    let result = try vm.resume(not_caught, ())
+    std.r#test.assert_eq("not caught", message_of(mut vm, move result), "ai.lua:4: ai.lua:4: oops")
+    assert vm.pinned(not_caught).is_nil()
+    // One that nobody goes on with is garbage in the end, with the two that it has made.
+    let forgotten = vm.spawn("fails_after_wait")?
+    let _ = vm.resume(forgotten, false)?
+    vm.state.collect()
+    let before = vm.state.heap.coroutines.count()
+    vm.unpin(forgotten)
+    vm.state.collect()
+    assert vm.state.heap.coroutines.count() == before - 3
+    assert vm.state.audit() == 0
+    assert_at_rest(vm)
+}
+
+test "a program can ask whether a script can wait" {
+    let vm = with_wait()
+    vm.register("can") { mut vm => try { vm.give(vm.can_wait())? } }
+    vm.run("""
+        function guard()
+            local in_sort, in_gsub, in_run
+            table.sort({ 2, 1 }, function() in_sort = can() return false end)
+            run(function() in_run = can() end)
+            run(function() in_run = in_run or coroutine.wrap(can)() end)
+            print(can(), coroutine.wrap(can)(), select(2, pcall(can)), in_sort, in_run)
+        end
+        print(can(), coroutine.wrap(can)())
+        guard()
+    """, "ai.lua")?
+    let _ = vm.resume(vm.spawn("guard")?, ())?
+    std.r#test.assert_eq("output", vm.take_output(),
+        "false\tfalse\nfalse\tfalse\tfalse\tfalse\tfalse\ntrue\ttrue\ttrue\tfalse\tfalse\n")
+    // Without asking there's an error, at the same places.
+    let result = try vm.run("coroutine.wrap(function() wait(1) end)()", "b.lua")
+    assert message_of(mut vm, move result).ends_with("attempt to yield from outside a coroutine")
+    assert_at_rest(vm)
+}
+
 test "a script runs in parts, and other calls may come in between" {
     let vm = with_wait()
     vm.start("n = 0 for i = 1, 1000 do n = n + 1 end function double(x) for i = 1, 500 do end return x * 2 end for i = 1, 1000 do n = n + 1 end", "long.lua")?

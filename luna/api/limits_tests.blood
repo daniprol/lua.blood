@@ -20,7 +20,7 @@ test "pcall can't catch the end of the steps" {
         let result = try vm.run(script, "a.lua")
         let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
         std.r#test.assert_eq(script, vm.explain(error), "a.lua:1: too many steps")
-        assert error.is_limit
+        assert error.limit == .Some(.Steps)
         assert_at_rest(vm)
         // Each call gets the whole budget again.
         vm.run("for i = 1, 4000 do end x = 1", "b.lua")?
@@ -109,9 +109,67 @@ test "long work of library functions counts as steps" {
     for script in scripts {
         let result = try vm.run(script, "a.lua")
         let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
-        if !error.is_limit { std.r#test.assert_eq(script, vm.explain(error), "a limit") }
+        if error.limit.is_none() { std.r#test.assert_eq(script, vm.explain(error), "a limit") }
         assert_at_rest(vm)
     }
+}
+
+test "a script stops when its time is over" {
+    let vm = with_limits(Limits { milliseconds: 20 })
+    with_coroutines(mut vm)
+    vm.register("twice") { mut vm => try {
+        for _ in 0..2 { let _: () = vm.call_value(vm.state.argument(1), ())? }
+    } }
+    let scripts: Vec<str> = [
+        "while true do end"
+        "while true do pcall(function() while true do end end) end"
+        "coroutine.wrap(function() while true do end end)()"
+        // The function that a library function calls, and one of ours.
+        "table.sort({ 2, 1 }, function() while true do end end)"
+        "twice(function() while true do end end)"
+        // Each call is short, and written in Blood.
+        "local s = ('x'):rep(100000) while true do s:gsub('.', tostring) end"
+        // One call takes days. The first has to go through all of the pattern, the second through all of the text.
+        "('a'):rep(3000):match('.-.-.-.-b')"
+        "pcall(string.find, ('a'):rep(30), ('a?'):rep(30) .. ('a'):rep(30) .. 'b') ('a'):rep(3000):gsub('a*a*a*a*b', '')"
+        "for _ in ('a'):rep(3000):gmatch('a*a*a*a*b') do end"
+    ]
+    for script in scripts {
+        let start = std.perf.now_ns()
+        let result = try vm.run(script, "a.lua")
+        let milliseconds = (std.perf.now_ns() - start) / 1_000_000
+        let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
+        std.r#test.assert_eq(script, vm.explain(error), "a.lua:1: took too long")
+        assert error.limit == .Some(.Time)
+        // The tests run without optimization, and sometimes on a busy computer.
+        if milliseconds < 20 || milliseconds > 2000 { std.r#test.fail_msg("$milliseconds ms: $script") }
+        assert_at_rest(vm)
+        // Each call has the whole time again.
+        vm.run("for i = 1, 4000 do end x = 1", "b.lua")?
+    }
+}
+
+test "limit_time counts from the next call on" {
+    let vm = with_limits(Limits { milliseconds: 0 })
+    let loop_forever = "x = 1\nwhile true do end"
+    // It ends at the first step that counts, which is the call of the script itself.
+    let result = try vm.run(loop_forever, "a.lua")
+    std.r#test.assert_eq("now", message_of(mut vm, move result), "a.lua:1: took too long")
+    vm.limit_time(std.u64.MAX)
+    vm.run("for i = 1, 100000 do end", "a.lua")?
+    // Without a limit for the time, the one for steps still counts, and the other way round.
+    vm.limit_steps(50_000)
+    let result = try vm.run(loop_forever, "a.lua")
+    std.r#test.assert_eq("steps", message_of(mut vm, move result), "a.lua:2: too many steps")
+    vm.limit_time(10_000)
+    let result = try vm.run(loop_forever, "a.lua")
+    std.r#test.assert_eq("both", message_of(mut vm, move result), "a.lua:2: too many steps")
+    // A script in parts has no time limit.
+    vm.limit_steps(std.u64.MAX)
+    vm.limit_time(0)
+    vm.start("for i = 1, 100000 do end", "a.lua")?
+    while !vm.go_on(30_000)? {}
+    assert_at_rest(vm)
 }
 
 test "ordinary work costs few steps" {
@@ -136,7 +194,7 @@ test "pcall can't catch the end of the memory" {
         let result = try vm.run(script, "a.lua")
         let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
         std.r#test.assert_eq(script, vm.explain(error), "not enough memory")
-        assert error.is_limit
+        assert error.limit == .Some(.Memory)
         assert_at_rest(vm)
         let again = try vm.run("local t = {} for i = 1, 1000 do t[i] = i end", "b.lua")
         std.r#test.assert_eq(script, message_of(mut vm, move again), "no error")
@@ -160,7 +218,7 @@ test "library functions ask for room first" {
         let result = try vm.run(script, "a.lua")
         let .Err(error) = result else { std.r#test.fail_msg("it ended: $script"); return }
         let message = vm.explain(error)
-        if !error.is_limit && !message.contains("bad argument") { std.r#test.assert_eq(script, message, "a limit") }
+        if error.limit.is_none() && !message.contains("bad argument") { std.r#test.assert_eq(script, message, "a limit") }
         assert_at_rest(vm)
         assert vm.state.held == 0
         vm.run("x = 1", "b.lua")?

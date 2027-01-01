@@ -9,6 +9,14 @@
 ///
 ///     resume(co)    state.thread <-> thread of co       the arguments are in `results`
 ///     yield(v)      the same back                       v is in `results`
+///
+/// **Waiting for the program.** When a script calls `wait(2)`, it waits for the program, and not for the script that
+/// resumed it. So everything down to the coroutine that the program itself has resumed pauses at once, and later goes
+/// on where it was. The coroutines in between don't notice:
+///
+///     program --resumes--> A --resumes--> B       B calls wait(2)
+///     program                                     A is suspended, and A.paused_in is B
+///     program --resumes--> A --resumes--> B       wait has returned
 namespace luna
 
 pub struct Coroutine {
@@ -26,6 +34,8 @@ pub struct Coroutine {
     pub then_resumer: Then = Then.Discard
     /// What to do with the values that the next `resume` passes: they are the results of `yield`.
     pub then_yield: Then = Then.Discard
+    /// If it is suspended because one that it resumed waits for the program: which one. That goes on first.
+    pub paused_in: Option<CoroutineId> = Option.None
     /// How many coroutines wait for this one: who resumed it, who resumed that one, and so on.
     pub depth: u64 = 0
     /// How many bytes of its thread `Heap.bytes` knows about.
@@ -99,8 +109,13 @@ pub fn State.resume(mut state: State, id: CoroutineId, then: Then) -> Step fails
     let start = state.heap.coroutines.items[id.index].start
     state.switch_to(id, .Normal)
     if start.is_nil() {
+        let waiting = id
+        if state.heap.coroutines.items[id.index].paused_in.take() is .Some(inner) {
+            state.switch_to(inner, .Normal)
+            waiting = inner
+        }
         // It waits in a `yield`, which returns now.
-        return state.finish(state.heap.coroutines.items[id.index].then_yield)?
+        return state.finish(state.heap.coroutines.items[waiting.index].then_yield)?
     }
     state.heap.coroutines.items[id.index].start = .Nil
     let count = state.result_count()
@@ -129,9 +144,47 @@ pub fn State.can_yield(state: State) -> bool { state.current.index != 0 && state
 /// Pauses the running coroutine. The values for the resumer are in `results`, and `then` is for those that
 /// come back.
 pub fn State.yield_results(mut state: State, then: Then) -> Step fails { Error } {
-    if state.current.index == 0 { fail state.error("attempt to yield from outside a coroutine") }
-    if !state.can_yield() { fail state.error("attempt to yield across metamethod/C-call boundary") }
+    if state.current.index == 0 { fail state.error(OUTSIDE) }
+    if !state.can_yield() { fail state.error(ACROSS) }
     state.heap.coroutines.items[state.current.index].then_yield = then
     let next = state.leave_coroutine(.Suspended)
     state.finish(next)?
+}
+
+priv const OUTSIDE: str = "attempt to yield from outside a coroutine"
+priv const ACROSS: str = "attempt to yield across metamethod/C-call boundary"
+
+/// The same for a function of the program that waits. The values go to the program, also if the running coroutine
+/// was resumed by a script.
+pub fn State.wait_for_program(mut state: State, then: Then) -> Step fails { Error } {
+    let inner = state.current
+    let outer = match state.coroutine_of_program() {
+        .Ok(id) => id
+        .Err(problem) => fail state.error(problem)
+    }
+    state.heap.coroutines.items[inner.index].then_yield = then
+    if outer != inner {
+        // Those in between still have the status `Normal`: they wait for another one, as before.
+        state.switch_to(outer, .Normal)
+        state.heap.coroutines.items[outer.index].paused_in = .Some(inner)
+    }
+    let next = state.leave_coroutine(.Suspended)
+    state.finish(next)?
+}
+
+/// The coroutine that the program resumed, and for which the running one works. Or why there is none that could
+/// pause now.
+pub fn State.coroutine_of_program(state: State) -> Result<CoroutineId, str> {
+    let id = state.current
+    let boundaries = state.thread.boundaries
+    loop {
+        if id.index == 0 { return .Err(OUTSIDE) }
+        if boundaries > 0 { return .Err(ACROSS) }
+        let resumer = state.heap.coroutines.items[id.index].resumer
+        let thread: view Thread = state.heap.coroutines.items[resumer.index].thread
+        // `Vm.resume` leaves this mark on top of whatever ran before. A script that resumes has a function there.
+        if thread.frame().kind == .Boundary { return .Ok(id) }
+        boundaries = thread.boundaries
+        id = resumer
+    }
 }

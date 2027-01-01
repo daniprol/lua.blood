@@ -60,7 +60,7 @@ priv fn load_file<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Stdio } 
     match (try load_script(mut vm, path)) {
         .Ok(main) => vm.give(main)?
         .Err(error) => {
-            if error.is_limit { fail error }
+            if error.limit.is_some() { fail error }
             vm.give((luna.Value.Nil, error.value))?
         }
     }
@@ -95,7 +95,7 @@ priv fn search_files<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Fs, s
         if !(std.sys.Fs.exists(file) catch { std.sys.IoError { .. } => false }) { places.push("\n\tno file '$file'"); continue }
         match (try load_script(mut vm, .Some(file.clone()))) {
             .Ok(main) => vm.give(main)?
-            .Err(error) if error.is_limit => fail error
+            .Err(error) if error.limit.is_some() => fail error
             .Err(error) => fail vm.fault("error loading module '$name' from file '$file':\n\t${vm.explain(error)}")
         }
         return

@@ -119,7 +119,7 @@ pub fn Vm.go_on_with<World>(
 pub fn Vm.abandon<World>(mut vm: Vm<World>) {
     if !vm.is_paused || vm.nesting > 0 { return }
     // An error that nobody can catch already does all that is needed.
-    let step = try vm.state.unwind(Error { value: .Nil, is_limit: true }, .Discard)
+    let step = try vm.state.unwind(Error { value: .Nil, limit: .Some(.Exit) }, .Discard)
     if step.is_err() { vm.end_parts() }
 }
 
@@ -131,7 +131,7 @@ priv fn Vm.next_part<World>(
     vm.nesting = 1
     vm.has_host = has_host
     // If the whole budget is used up, `drive` turns this into an error.
-    let step: Step = if grant_steps(mut vm, steps) { .Continue } else { .OutOfSteps }
+    let step: Step = if vm.state.grant_steps(steps).is_none() { .Continue } else { .OutOfSteps }
     let done = try drive(mut vm, step, true, host)
     let flushed: Result<(), Error> = .Ok(())
     if has_host { flushed = try flush(mut vm, host) }

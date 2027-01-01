@@ -33,8 +33,8 @@
 /// there. The items that stand for one byte are in `pattern_items.blood`.
 ///
 /// For some patterns there are more ways to try than anybody can wait for: `a*a*a*a*a*b` on a row of 1000 `a`s
-/// takes days. So everything here counts its work in `Captures.work_left`, and gives up when that is used up;
-/// see `work.blood`.
+/// takes days. So everything here counts its work with `Captures.spend`, and gives up when a limit is reached; see
+/// `work.blood`.
 namespace luna
 
 pub struct PatternError { pub message: str }
@@ -62,20 +62,44 @@ pub struct Captures {
     priv items: [Captured; 32]
     /// How many captures the pattern has. `items` beyond that is left over from earlier matches.
     pub count: u64
-    /// How many bytes and items the matcher may still look at. Normally there is no limit.
-    pub work_left: u64
+    /// How many bytes and items the matcher may look at before the next look at the clock, and after that.
+    priv work_now: u64 = std.u64.MAX
+    priv work_later: u64 = 0
+    /// When it has to be done; see `State.deadline`.
+    priv deadline: u64 = NEVER
 }
 
-pub fn Captures.new() -> Captures { Captures { items: [Captured.Position(0); 32], count: 0, work_left: std.u64.MAX } }
+pub fn Captures.new() -> Captures { Captures { items: [Captured.Position(0); 32], count: 0 } }
+
+/// Normally the matcher may do what it likes. This changes that.
+pub fn Captures.limit_work(mut captures: Captures, work: u64, deadline: u64) {
+    captures.deadline = deadline
+    captures.work_now = if deadline == NEVER { work } else { std.num.min(work, WORK_PER_LOOK) }
+    captures.work_later = work - captures.work_now
+}
+
+pub fn Captures.work_left(captures: Captures) -> u64 { captures.work_now + captures.work_later }
+
+/// That much work takes about a millisecond.
+priv const WORK_PER_LOOK: u64 = 500_000
 
 /// Counts work, and fails if it's more than what is left.
 @inline
 priv fn Captures.spend(mut captures: Captures, work: u64) fails { PatternError } {
-    if work > captures.work_left {
-        captures.work_left = 0
+    if work > captures.work_now { captures.ask_for_more(work)? }
+    captures.work_now -= work
+}
+
+@cold
+priv fn Captures.ask_for_more(mut captures: Captures, work: u64) fails { PatternError } {
+    let left = captures.work_left()
+    if work > left {
+        captures.limit_work(0, NEVER)
         fail PatternError { message: "too much work" }
     }
-    captures.work_left -= work
+    if captures.deadline != NEVER && std.perf.now_ns() >= captures.deadline { fail PatternError { message: "took too long" } }
+    captures.work_now = std.num.min(left, work + WORK_PER_LOOK)
+    captures.work_later = left - captures.work_now
 }
 
 /// Capture number `index`, counted from 0. A pattern without captures has one, the whole match. Lua

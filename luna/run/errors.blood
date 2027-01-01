@@ -31,18 +31,29 @@ pub fn State.position(state: State, level: u64) -> str {
     "${state.place_of(frame.function, frame.next)}: "
 }
 
+/// The level of the topmost function that is written in Lua, for `position`. Above it there may be a `pcall`, or the
+/// mark of a call from Blood.
+pub fn State.nearest_script(state: State) -> Option<u64> {
+    let count = state.thread.frames.len()
+    for level in 1..=count { if state.thread.frames[count - level].kind == .Script { return .Some(level) } }
+    .None
+}
+
 /// `game.lua:3` for the instruction before `next`.
 pub fn State.place_of(state: State, function: FunctionId, next: u32) -> str {
     let prototype = state.prototype_of(function)
-    "${prototype.chunk}:${prototype.lines[std.num.max(next, 1) - 1]}"
+    "${prototype.chunk}:${prototype.line_before(next)}"
 }
+
+/// The line of the instruction before `next`, which is the one that runs.
+pub fn Prototype.line_before(prototype: Prototype, next: u32) -> u32 { prototype.lines[std.num.max(next, 1) - 1] }
 
 @cold
 pub fn State.stack_overflow(mut state: State) -> Error { state.error("stack overflow") }
 
 /// `pcall` doesn't catch this one, because a script that is out of memory can't do anything sensible.
 @cold
-pub fn State.out_of_memory(state: State) -> Error { Error { value: .Text(OUT_OF_MEMORY), is_limit: true } }
+pub fn State.out_of_memory(state: State) -> Error { Error { value: .Text(OUT_OF_MEMORY), limit: .Some(.Memory) } }
 
 /// The heap makes this text at the start, after the names of the events. When memory is out, it's too late.
 pub const OUT_OF_MEMORY: TextId = TextId { index: 22 }

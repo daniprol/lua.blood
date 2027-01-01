@@ -108,6 +108,15 @@ pub fn State.collect(mut state: State) {
         std.num.min(std.num.max(state.heap.bytes * 2, FIRST_COLLECTION), std.num.max(state.max_bytes, state.heap.bytes))
     }
     state.collections += 1
+    state.bytes_kept = state.heap.bytes
+}
+
+/// Collects garbage if there may be much of it: a quarter of what was left the last time, and at least so much that
+/// it's worth looking for.
+pub fn State.tidy(mut state: State) {
+    let new = state.heap.bytes.saturating_sub(state.bytes_kept)
+    if new < FIRST_COLLECTION / 4 || new < state.bytes_kept / 4 || state.collector_stopped { return }
+    state.collect()
 }
 
 // ---- Mark ----
@@ -193,6 +202,7 @@ priv fn State.visit(mut state: State, object: Value, mut marking: Marking) {
             state.heap.mark(state.heap.coroutines.items[i].start, mut marking)
             state.heap.mark_table(state.heap.coroutines.items[i].globals, mut marking)
             state.heap.mark(.Coroutine(state.heap.coroutines.items[i].resumer), mut marking)
+            if state.heap.coroutines.items[i].paused_in is .Some(inner) { state.heap.mark(.Coroutine(inner), mut marking) }
             let used = state.heap.coroutines.items[i].thread.used()
             for n in 0..used { state.heap.mark(state.heap.coroutines.items[i].thread.stack[n], mut marking) }
             for n in used..state.heap.coroutines.items[i].thread.stack.len() { state.heap.coroutines.items[i].thread.stack[n] = .Nil }
@@ -359,6 +369,7 @@ pub fn State.audit(state: State) -> u64 {
     }
     for i in 0..heap.coroutines.items.len() {
         wrong += heap.count_freed([heap.coroutines.items[i].start]) + heap.count_freed_in(heap.coroutines.items[i].thread)
+        if heap.coroutines.items[i].paused_in is .Some(inner) { wrong += heap.count_freed([.Coroutine(inner)]) }
     }
     for i in 0..state.prototypes.items.len() {
         wrong += heap.count_freed(state.prototypes.items[i].constants)

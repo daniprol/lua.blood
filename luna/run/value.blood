@@ -65,9 +65,22 @@ pub const NO_KIND: u32 = 0xffffffff
 @derive(Copy, Eq)
 pub struct Error {
     pub value: Value
-    /// A limit of the host was reached, such as `Limits.steps`. `pcall` does not catch these, or
+    /// What stopped the script for good, if something did. `pcall` does not catch these, or
     /// `while true do pcall(f) end` could never be stopped.
-    pub is_limit: bool = false
+    pub limit: Option<Limit> = .None
+}
+
+/// What can stop a script for good.
+@derive(Copy, Eq, Show)
+pub enum Limit {
+    /// It did more than `Limits.steps`.
+    Steps
+    /// It took longer than `Limits.milliseconds`.
+    Time
+    /// It needed more than `Limits.memory`.
+    Memory
+    /// It reached no limit, but it has to end: with `Vm.abandon`, or because it called `os.exit`.
+    Exit
 }
 
 /// In Lua only `nil` and `false` count as false. `0` and `""` are true.

@@ -18,8 +18,8 @@ fn run_guarded(source: str) -> str {
         vm.run(source, "guest.lua")?
         vm.take_output()
     } catch {
-        // `is_limit` tells "it did too much" from an ordinary mistake.
-        error => "${if error.is_limit { "stopped" } else { "failed" }}: ${vm.explain(error)}\n"
+        // `limit` tells "it did too much" from an ordinary mistake.
+        error => "${if error.limit.is_some() { "stopped" } else { "failed" }}: ${vm.explain(error)}\n"
     }
 }
 
