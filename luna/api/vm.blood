@@ -51,6 +51,10 @@ pub struct Vm<World> {
     /// While the block does that. `called` then answers `(flush)`.
     priv is_flushing: bool = false
 
+    /// The error of the last call from Blood, if it failed. If the function that made the call fails with the same
+    /// one, `State.trace` is still right.
+    priv last_failure: Option<Value> = .None
+
     /// Whether a script from `start` isn't done yet.
     priv is_paused: bool = false
     /// The number for the next `pin`.

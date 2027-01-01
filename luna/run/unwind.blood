@@ -12,11 +12,17 @@ namespace luna
 /// Goes on after an error. If there's nobody to catch it, it fails with the same error. `called_for` says what the
 /// function that failed was called for, if it's one of Blood, which has no frame. Otherwise it's `.Discard`.
 pub fn State.unwind(mut state: State, failure: Error, called_for: Then) -> Step fails { Error } {
+    state.trace_error()
+    state.unwind_traced(failure, called_for)?
+}
+
+/// The same for an error that `State.trace` is already about. It comes from a call that a function such as `sort`
+/// made, and the functions that failed are gone by now. Tracing it again would lose them.
+pub fn State.unwind_traced(mut state: State, failure: Error, called_for: Then) -> Step fails { Error } {
     let error = failure
     let handler_failed = called_for is .Handled
     // Results that were on their way are of no use now.
     state.results.truncate(state.results_start)
-    state.trace_error()
     loop {
         // The search doesn't change anything yet, because of the message handler.
         let i = state.thread.frames.len()

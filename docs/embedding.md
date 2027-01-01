@@ -311,6 +311,9 @@ fn run_guarded(source: str) -> str needs { std.sys.Random } {
 | `depth` | Lua functions that wait for each other | 200,000 | Yes, as `stack overflow` |
 | `nesting` | Blood and Lua that call each other in turn | 200, which is also the most | Yes |
 
+`vm.limit_steps(10_000_000)` changes `steps` for the calls that come after it. So the same `Vm` can give a settings file more time than
+a key press. What runs already keeps the budget that it has.
+
 What is safe without any limit: a script can't reach files, the network, the clock or the environment, unless you hand it a function that
 does. It can't load machine code, and it can't see the memory of your program.
 

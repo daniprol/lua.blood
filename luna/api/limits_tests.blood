@@ -37,6 +37,51 @@ test "a nested call uses the budget of the outer one" {
     std.r#test.assert_eq("message", message_of(mut vm, move result), "a.lua:1: too many steps")
 }
 
+test "limit_steps counts from the next call on" {
+    let vm = with_limits(Limits { steps: 1000 })
+    let loop_5000 = "for i = 1, 5000 do end"
+    assert (try vm.run(loop_5000, "a.lua")).is_err()
+    vm.limit_steps(10_000)
+    vm.run(loop_5000, "a.lua")?
+    vm.limit_steps(1000)
+    assert (try vm.run(loop_5000, "a.lua")).is_err()
+
+    // What runs already keeps its budget: the call around this one, and a script from `start`.
+    vm.register("limit") { mut vm => try { vm.limit_steps(vm.arg(1)?) } }
+    assert (try vm.run("limit(10000) for i = 1, 5000 do end", "a.lua")).is_err()
+    vm.run(loop_5000, "a.lua")?
+    vm.start(loop_5000, "a.lua")?
+    vm.limit_steps(10)
+    while !vm.go_on(1000)? {}
+    assert (try vm.run(loop_5000, "a.lua")).is_err()
+    assert_at_rest(vm)
+}
+
+test "too many steps names a line of the loop" {
+    let vm = with_limits(Limits { steps: 5000 })
+    let cases: Vec<(str, str)> = [
+        ("x = 1\nwhile true do end", "a.lua:2")
+        ("x = 1\nrepeat until false", "a.lua:2")
+        ("x = 1\nfor i = 1, 1e300 do end", "a.lua:2")
+        ("x = 1\nfor _ in function() return 1 end do end", "a.lua:2")
+        ("local x = 1\nwhile x < 2 do\nlocal y = x\nend", "a.lua:2")
+        ("x = 1\nwhile true do\nx = 2\nend", "a.lua:3")
+        ("x = 1\nfor i = 1, 1e300 do\nx = 2\nend", "a.lua:3")
+        ("x = 1\nlocal function f()\nreturn f()\nend\nf()", "a.lua:3")
+    ]
+    for case in cases {
+        let result = try vm.run(case.0, "a.lua")
+        std.r#test.assert_eq(case.0, message_of(mut vm, move result), "${case.1}: too many steps")
+        // The traceback agrees.
+        assert vm.traceback().split("\n")[1].starts_with("\t${case.1}: in ")
+        assert_at_rest(vm)
+    }
+    // The same for a script in parts.
+    vm.start("x = 1\nwhile true do end", "a.lua")?
+    let result = try { while !vm.go_on(700)? {} }
+    std.r#test.assert_eq("in parts", message_of(mut vm, move result), "a.lua:2: too many steps")
+}
+
 // One call of these does as much as millions of turns of a loop, so the call alone can't be all that counts.
 test "long work of library functions counts as steps" {
     let vm = with_limits(Limits { steps: 200_000 })
