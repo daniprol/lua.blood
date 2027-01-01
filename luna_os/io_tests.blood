@@ -2,7 +2,7 @@
 namespace luna_os
 
 /// Runs a script with everything that this package has. The global `dir` is the folder for its files.
-fn run_script(source: str, dir: str) -> str needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
+fn run_script(source: str, dir: str) -> str needs { Files, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } {
     let vm = luna.Vm.new(())
     install(mut vm)
     // `nested` calls the script back from Blood.
@@ -19,14 +19,14 @@ fn run_script(source: str, dir: str) -> str needs { std.sys.Fs, std.sys.Stdio, s
 }
 
 /// Runs each script and wants it to end well.
-fn check_scripts(scripts: Vec<str>) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
+fn check_scripts(scripts: Vec<str>) needs { Files, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { std.sys.IoError } {
     let folder = std.r#test.TempDir.with_prefix("luna")?
     defer std.r#test.TempDir.close_quiet(move folder)
     for script in scripts { assert run_script(script, folder.path()) == "ok" }
 }
 
 test "what is written to a file can be read in every way" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "local f = assert(io.open(dir .. '/a.txt', 'w'))
         assert(f:write('one\\n', 2, '\\nthree 4.5 0x10\\nlast') == true)
         assert(io.type(f) == 'file')
@@ -54,7 +54,7 @@ test "what is written to a file can be read in every way" {
 }
 
 test "one file can be read and written in turn" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "local f = assert(io.open(dir .. '/b.txt', 'w+'))
         f:write('hello world')
         assert(f:seek('cur') == 11 and f:seek('set', 6) == 6 and f:read('*a') == 'world')
@@ -70,7 +70,7 @@ test "one file can be read and written in turn" {
 }
 
 test "a large file goes through the buffers unchanged" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "local f = io.open(dir .. '/big.txt', 'w')
         for i = 1, 30000 do f:write('line number ', i, '\\n') end
         f:close()
@@ -85,7 +85,7 @@ test "a large file goes through the buffers unchanged" {
 }
 
 test "a file that can't be used gives nil and a message, or an error" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "local function fails(want, ...) local ok, got = ... if got ~= want then error(tostring(got) .. ' instead of ' .. want, 2) end end
         fails(dir .. '/no: No such file or directory', io.open(dir .. '/no'))
         assert(select(3, io.open(dir .. '/no')) == 2)
@@ -108,7 +108,7 @@ test "a file that can't be used gives nil and a message, or an error" {
 }
 
 test "the default files can be changed" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "io.output(dir .. '/d.txt') io.write('a', 1, '\\n', 'b') io.close()
         assert(not pcall(io.write, 'x'))
         io.output(io.stdout)
@@ -122,7 +122,7 @@ test "the default files can be changed" {
 }
 
 test "files work inside a call from Blood as far as the buffer goes" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "local f = io.open(dir .. '/e.txt', 'w')
         nested(function() f:write('written inside\\n') f:flush() io.write('') io.stdout:flush() end)
         f:close()
@@ -136,7 +136,7 @@ test "files work inside a call from Blood as far as the buffer goes" {
 }
 
 test "what is written stays in order, and arrives before input is asked for" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Stdio.Capture } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Stdio.Capture, Files.Live } {
         std.sys.Stdio.Capture.feed_text("Ann\n7 8\nrest")
         let result = run_script("
             print('name?') io.write('> ')
@@ -157,7 +157,7 @@ test "what is written stays in order, and arrives before input is asked for" {
 
 // Neither what a script does to the registry, nor what it puts in `package`, may stop the program.
 test "a script can't take away what io and require need" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "local f = io.open(dir .. '/d.txt', 'w') f:write('one\\n') f:close()
         debug.getregistry()['luna_os.next_line'] = math.floor
         pcall(io.lines, dir .. '/d.txt')
@@ -173,7 +173,7 @@ test "a script can't take away what io and require need" {
 }
 
 test "files that the script forgot are closed, so that it can go on opening more" {
-    provide { std.sys.Host } { check_scripts([
+    provide { std.sys.Host, Files.Live } { check_scripts([
         "local kept = io.open(dir .. '/kept.txt', 'w')
         for i = 1, 3000 do io.open(dir .. '/f.txt', 'w'):write('number ', i) end
         collectgarbage() collectgarbage() io.open(dir .. '/other.txt', 'w'):close()
@@ -185,7 +185,7 @@ test "files that the script forgot are closed, so that it can go on opening more
 }
 
 test "file objects survive garbage collection" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, Files.Live } {
         let folder = std.r#test.TempDir.with_prefix("luna")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let vm = luna.Vm.new(())

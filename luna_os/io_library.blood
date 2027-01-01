@@ -12,7 +12,7 @@ priv fn install_io<World>(mut vm: luna.Vm<World>) {
     let file = vm.new_kind("FILE*")
     vm.streams.kind = file
     vm.state.heap.file_kind = .Some(file)
-    vm.streams.list = [luna.Stream.new(0, .Read), luna.Stream.new(1, .Write), luna.Stream.new(2, .Write)]
+    vm.streams.list = [luna.Stream.new(luna.STDIN, .Read), luna.Stream.new(luna.STDOUT, .Write), luna.Stream.new(luna.STDERR, .Write)]
     vm.streams.list[luna.STDERR].buffering = .None
 
     vm.allow("io.open")
@@ -85,7 +85,7 @@ priv fn type_of_file<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> {
 // ---- Opening and closing ----
 
 /// `io.open(path, mode)`
-priv fn open_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn open_file<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Stdio } fails { luna.Error } {
     let path: str = vm.arg(1)?
     let mode: Option<str> = vm.arg(2)?
     match (try open_for_script(mut vm, path, mode ?? "r")) {
@@ -96,7 +96,7 @@ priv fn open_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Std
 
 /// `io.tmpfile()`: a file that is gone when it's closed.
 priv fn open_temporary_file<World>(mut vm: luna.Vm<World>)
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error }
+    needs { Files, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env } fails { luna.Error }
 {
     let path = make_temporary_file(mut vm)?
     match (try open_for_script(mut vm, path, "w+")) {
@@ -118,7 +118,7 @@ priv fn add_stream<World>(mut vm: luna.Vm<World>, move stream: luna.Stream) -> u
 
 /// Opens the file whose name is argument 1. If that fails, it's an error for the script, and not a nil.
 priv fn open_or_fail<World>(mut vm: luna.Vm<World>, mode: str) -> u32
-    needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error }
+    needs { Files, std.sys.Stdio } fails { luna.Error }
 {
     let path: str = vm.arg(1)?
     match (try open_for_script(mut vm, path, mode)) {
@@ -138,7 +138,7 @@ priv fn default_file<World>(mut vm: luna.Vm<World>, current: u32) fails { luna.E
 }
 
 priv fn open_default<World>(mut vm: luna.Vm<World>, is_input: bool)
-    needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error }
+    needs { Files, std.sys.Stdio } fails { luna.Error }
 {
     let id = open_or_fail(mut vm, if is_input { "r" } else { "w" })?
     set_default(mut vm, id, is_input)?
@@ -146,7 +146,7 @@ priv fn open_default<World>(mut vm: luna.Vm<World>, is_input: bool)
 
 /// Many scripts leave closing files to the garbage collector. If there are too many open files, let it run now.
 priv fn open_for_script<World>(mut vm: luna.Vm<World>, path: str, mode: str) -> luna.Stream
-    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+    needs { Files, std.sys.Stdio } fails { std.sys.IoError }
 {
     match (try open_stream(path, mode)) {
         .Ok(stream) => return move stream
@@ -158,7 +158,7 @@ priv fn open_for_script<World>(mut vm: luna.Vm<World>, path: str, mode: str) -> 
 }
 
 /// Closes the files that no script can reach any more, if garbage was collected since the last time.
-priv fn close_lost_files<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } {
+priv fn close_lost_files<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Stdio } {
     let now = vm.state.collections
     if vm.streams.checked_at == now { return }
     vm.streams.checked_at = now
@@ -177,7 +177,7 @@ priv fn set_default<World>(mut vm: luna.Vm<World>, id: u32, is_input: bool) fail
 }
 
 /// `file:close()`, and `io.close()` for the default output.
-priv fn close_file<World>(mut vm: luna.Vm<World>, default: u32) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn close_file<World>(mut vm: luna.Vm<World>, default: u32) needs { Files, std.sys.Stdio } fails { luna.Error } {
     let id = if vm.arg_count() == 0 { default } else { open_file_arg(mut vm)? }
     if id <= luna.STDERR { vm.give((luna.Value.Nil, "cannot close standard file"))?; return }
     match (try close_stream(mut vm.streams.list[id])) {
@@ -232,7 +232,7 @@ priv fn read_from_buffer<World>(mut vm: luna.Vm<World>, id: u32, formats: [luna.
 
 /// The same with the file at hand.
 priv fn read_from_file<World>(mut vm: luna.Vm<World>, id: u32, formats: [luna.ReadFormat])
-    needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error }
+    needs { Files, std.sys.Stdio } fails { luna.Error }
 {
     if !vm.streams.list[id].can_read { give_bad_descriptor(mut vm)?; return }
     // Whoever is asked for input should see the question first.
@@ -250,7 +250,7 @@ priv fn give_bad_descriptor<World>(mut vm: luna.Vm<World>) fails { luna.Error } 
 /// The next line of the standard input, for the program itself. It shares the buffer with `io.read`, so
 /// neither takes away what belongs to the other. `.None` is the end.
 pub fn read_line<World>(mut vm: luna.Vm<World>) -> Option<str>
-    needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError }
+    needs { Files, std.sys.Stdio } fails { std.sys.IoError }
 {
     loop {
         match vm.streams.list[luna.STDIN].read(.Line { keeps_end: false }) {
@@ -275,7 +275,7 @@ priv fn give_lines<World>(mut vm: luna.Vm<World>, id: u32, closes: bool, first: 
 }
 
 /// `io.lines(path)`
-priv fn lines_of_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn lines_of_file<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Stdio } fails { luna.Error } {
     let id = open_or_fail(mut vm, "r")?
     give_lines(mut vm, id, true, 2)?
 }
@@ -315,7 +315,7 @@ priv fn next_line<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> {
     }
 }
 
-priv fn next_line_of_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn next_line_of_file<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Stdio } fails { luna.Error } {
     let id = remembered_file(mut vm)?
     read_from_file(mut vm, id, remembered_formats(vm))?
     if !vm.state.result(0).is_nil() { return }
@@ -366,7 +366,7 @@ priv fn flush<World>(mut vm: luna.Vm<World>) fails { luna.Error } {
 }
 
 /// Writes the buffer to the file. The script has got its `true` already, but if this fails that was wrong.
-priv fn write_to_file<World>(mut vm: luna.Vm<World>, id: u32) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn write_to_file<World>(mut vm: luna.Vm<World>, id: u32) needs { Files, std.sys.Stdio } fails { luna.Error } {
     let done = if id == luna.STDOUT {
         try std.sys.Stdio.write_out(vm.take_output_bytes())
     } else {
@@ -376,7 +376,7 @@ priv fn write_to_file<World>(mut vm: luna.Vm<World>, id: u32) needs { std.sys.Fs
 }
 
 /// Writes everything that waits anywhere.
-priv fn flush_all<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn flush_all<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Stdio } fails { luna.Error } {
     let output = vm.take_output_bytes()
     if output.len() > 0 { std.sys.Stdio.write_out(output) catch { e => fail vm.fault("$e") } }
     for i in 0..vm.streams.list.len() { empty(mut vm.streams.list[i]) catch { e => fail vm.fault("$e") } }
@@ -400,7 +400,7 @@ priv fn set_buffering<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error> {
 // ---- Positions ----
 
 /// `file:seek(whence, offset)`
-priv fn seek_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Stdio } fails { luna.Error } {
+priv fn seek_file<World>(mut vm: luna.Vm<World>) needs { Files, std.sys.Stdio } fails { luna.Error } {
     let id = open_file_arg(mut vm)?
     let whence: Option<str> = vm.arg(2)?
     let offset: Option<i64> = vm.arg(3)?
@@ -416,14 +416,14 @@ priv fn seek_file<World>(mut vm: luna.Vm<World>) needs { std.sys.Fs, std.sys.Std
 priv const ILLEGAL_SEEK: i32 = 29
 
 priv fn seek(mut stream: luna.Stream, from: str, offset: i64) -> u64
-    needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError }
+    needs { Files, std.sys.Stdio } fails { std.sys.IoError }
 {
     if !stream.is_regular { fail std.sys.io_of(ILLEGAL_SEEK, "") }
     empty(mut stream)?
     let base: u64 = match from {
         "set" => 0
-        "end" => size_of(stream)?
-        _ if stream.appends && stream.unread() == 0 && !stream.can_read => size_of(stream)?
+        "end" => Files.size(stream.file)?
+        _ if stream.appends && stream.unread() == 0 && !stream.can_read => Files.size(stream.file)?
         _ => stream.position - stream.unread()
     }
     // Both numbers are at most 2^53 here, so this can't overflow.

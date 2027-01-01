@@ -77,7 +77,7 @@ pub fn main() -> u8
             _ => return complain("unknown option '$word'")
         }
     }
-    run_command(move command)
+    provide { luna_os.Files.Live } { run_command(move command) }
 }
 
 /// For mistakes in how `luna` was called.
@@ -90,7 +90,7 @@ fn complain(problem: str) -> u8 needs { std.sys.Stdio } {
 
 /// Runs everything that the command asks for, and answers the exit code.
 fn run_command(move command: Command) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random }
+    needs { luna_os.Files, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Random }
 {
     let vm = luna.Vm.with_options((), luna.Options { seed: random_seed(), limits: luna.Limits { memory: MEMORY } })
     luna_os.install(mut vm)
@@ -125,7 +125,7 @@ fn run_command(move command: Command) -> u8
 
 /// Compiles and runs a text.
 fn run_text(mut vm: luna.Vm<()>, source: [u8], name: str, arguments: [std.bytes.Bytes])
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { luna.Error }
+    needs { luna_os.Files, std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Clock } fails { luna.Error }
 {
     let main = vm.load(source, name)?
     let given: Vec<luna.Value> = []

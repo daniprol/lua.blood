@@ -36,8 +36,8 @@ pub struct Stream {
     pub is_open: bool = true
     /// `State.collections` when it was opened. Only a collection after that says whether it's still in use.
     pub opened_at: u64 = 0
-    /// The number that the operating system gave it.
-    pub handle: i32
+    /// The number that `luna_os` gave it. `STDIN`, `STDOUT` and `STDERR` are the files of the program itself.
+    pub file: u32
     pub can_read: bool
     pub can_write: bool
     /// All writes go to the end of the file.
@@ -67,9 +67,9 @@ pub enum Buffering { None, Line, Full }
 @derive(Copy, Eq)
 pub enum Access { Read, Write, Both }
 
-pub fn Stream.new(handle: i32, access: Access) -> Stream {
+pub fn Stream.new(file: u32, access: Access) -> Stream {
     let (can_read, can_write) = (access != .Write, access != .Read)
-    Stream { handle, can_read, can_write, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new() }
+    Stream { file, can_read, can_write, input: std.bytes.Bytes.new(), output: std.bytes.Bytes.new() }
 }
 
 /// What `file:read` can be asked for.

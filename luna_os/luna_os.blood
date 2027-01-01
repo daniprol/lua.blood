@@ -4,9 +4,10 @@
 ///     luna_os.install(mut vm)
 ///     vm.run_with(source, "main.lua") { mut vm => luna_os.answer(mut vm) }?
 ///
-/// A program opts in at three places, and each can be seen: its `package.blood` grants `caps` to this
-/// package, `install` puts the functions in the `Vm`, and the block passes their calls on to `answer`.
-/// What `answer` needs then shows in the `needs` of the program's own functions.
+/// A program opts in at four places, and each can be seen: its `package.blood` grants `caps` to this
+/// package, `install` puts the functions in the `Vm`, the block passes their calls on to `answer`, and around
+/// all of it `provide { luna_os.Files.Live }` keeps the files that scripts open. What `answer` needs then shows
+/// in the `needs` of the program's own functions.
 ///
 /// For functions of your own beside these, match your names first:
 ///
@@ -15,7 +16,7 @@
 /// Where the functions are:
 ///
 ///     io_library.blood     io.open, file:read and so on
-///     files.blood          the calls of the operating system behind them
+///     files.blood          the open files behind them, and filling and emptying their buffers
 ///     os_library.blood     os.time, os.remove and so on
 ///     date.blood           calendar dates, for os.date and os.time
 ///     modules.blood        dofile, loadfile, and require for files
@@ -39,7 +40,7 @@ pub fn install<World>(mut vm: luna.Vm<World>) {
 
 /// Does the call of one of our functions. For the block of `run_with`, `call_with` and so on.
 pub fn answer<World>(mut vm: luna.Vm<World>) -> Result<(), luna.Error>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env }
+    needs { Files, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Env }
 {
     close_lost_files(mut vm)
     try {
@@ -91,6 +92,7 @@ priv fn give_failure<World>(mut vm: luna.Vm<World>, path: str, error: std.sys.Io
 /// The numbers that Linux and macOS have for the common errors.
 priv fn number_of(kind: std.sys.IoKind) -> i32 {
     match kind {
+        .NotPermitted => 1
         .NotFound => 2
         .WouldBlock => 11
         .Denied => 13

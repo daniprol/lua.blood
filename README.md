@@ -34,10 +34,10 @@ A sword does 24.0 damage.
 
 ## Add it to your project
 
-Install Blood 0.0.22, on macOS or Linux. On Linux you also need Clang 16 or newer.
+Install Blood 0.0.30, on macOS or Linux. On Linux you also need Clang 16 or newer.
 
 ```sh
-curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.22
+curl -fsSLO https://github.com/anomalyco/blood/raw/HEAD/tools/install/install.sh && sh install.sh --version 0.0.30
 export PATH="$HOME/.blood/bin:$PATH"
 ```
 
@@ -122,6 +122,7 @@ target/luna --help                          # everything else
 ## Try and test it
 
 ```sh
+tools/check.sh                        # what must pass before a change is merged
 blood test                            # all tests
 blood run examples.hello.main         # also: config, game, sandbox, waiting, reload
 compat/run.sh                         # Lua's own tests and 11 libraries; fetches them from GitHub
